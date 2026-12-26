@@ -99,6 +99,8 @@ class PayoutPeriodOut(BaseModel):
     source_to_date: date
     last_checked_at: datetime | None
     unknown_months: list[str]
+    unresolved_dates: list[date]
+    earlier_unresolved_dates: list[date]
     passive_income: MoneyValue
     redemption_principal: MoneyValue
     deposit_interest: MoneyValue
@@ -202,6 +204,8 @@ def cash_flow_ladder_to_out(result: CashFlowLadderResult) -> CashFlowLadderOut:
             source_to_date=period.source_to_date,
             last_checked_at=period.last_checked_at,
             unknown_months=list(period.unknown_months),
+            unresolved_dates=list(period.unresolved_dates),
+            earlier_unresolved_dates=list(period.earlier_unresolved_dates),
             passive_income=_money(period.passive_income),
             redemption_principal=_money(period.redemption_principal),
             deposit_interest=_money(period.deposit_interest),

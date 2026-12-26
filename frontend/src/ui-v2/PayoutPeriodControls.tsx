@@ -84,6 +84,7 @@ export function PayoutDates({
       )}
       <span>
         {selection.historical ? "План из отчёта" : "Снимок"} на {formatDate(ladder.as_of_date)}
+        {selection.version !== "v1" && ` · версия «${selection.version}»`}
         {!selection.historical &&
           period &&
           (period.last_checked_at
@@ -110,28 +111,42 @@ export function EarlierPayments({ ladder, today }: { ladder: CashFlowLadder; tod
   const earlier = [...ladder.period.earlier_items, ...yearEvents(ladder)].filter(
     (item) => item.expected_date < today,
   );
-  if (!earlier.length) return null;
+  const unresolved = [
+    ...(ladder.period.earlier_unresolved_dates ?? []),
+    ...(ladder.period.unresolved_dates ?? []),
+  ].filter((day) => day < today);
+  if (!earlier.length && !unresolved.length) return null;
   return (
-    <details className={styles.earlier}>
-      <summary>Дата прошла, поступление не подтверждено · {earlier.length}</summary>
-      <p>Даты и суммы из прогноза. Фактические зачисления проверяются по выпискам.</p>
-      <ul className={styles.timeline}>
-        {earlier.map((item) => (
-          <li className={styles.line} key={`${item.source_kind}-${item.source_id}`}>
-            <div>
-              {formatDate(item.expected_date)} ·{" "}
-              {item.short_name ?? item.instrument_name ?? item.account_name}
-              <small>
-                {eventLabel(item.component)} · {item.account_name}
-              </small>
-            </div>
-            <span title={moneyText(item.expected_net_amount)}>
-              {item.is_approximate && "≈ "}
-              {wholeMoneyText(item.expected_net_amount)}
-            </span>
-          </li>
-        ))}
-      </ul>
-    </details>
+    <>
+      {!!unresolved.length && (
+        <p className={styles.earlier}>
+          Прошлые выплаты требуют сверки с поступлениями за{" "}
+          {unresolved.map((day) => formatDate(day)).join(", ")}. Спорные суммы в прогноз не входят.
+        </p>
+      )}
+      {!!earlier.length && (
+        <details className={styles.earlier}>
+          <summary>Дата прошла, поступление не подтверждено · {earlier.length}</summary>
+          <p>Даты и суммы из прогноза. Фактические зачисления проверяются по выпискам.</p>
+          <ul className={styles.timeline}>
+            {earlier.map((item) => (
+              <li className={styles.line} key={`${item.source_kind}-${item.source_id}`}>
+                <div>
+                  {formatDate(item.expected_date)} ·{" "}
+                  {item.short_name ?? item.instrument_name ?? item.account_name}
+                  <small>
+                    {eventLabel(item.component)} · {item.account_name}
+                  </small>
+                </div>
+                <span title={moneyText(item.expected_net_amount)}>
+                  {item.is_approximate && "≈ "}
+                  {wholeMoneyText(item.expected_net_amount)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </>
   );
 }

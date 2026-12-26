@@ -6,8 +6,9 @@ export function getCashFlowLadder(
   signal?: AbortSignal,
   current = false,
   fromDate?: string,
+  forecastVersion = "v1",
 ): Promise<CashFlowLadder> {
-  const params = new URLSearchParams({ forecast_version: "v1" });
+  const params = new URLSearchParams({ forecast_version: forecastVersion });
   if (current) params.set("current", "true");
   if (fromDate) params.set("from_date", fromDate);
   return apiRequest<CashFlowLadder>(

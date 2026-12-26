@@ -1157,6 +1157,19 @@ def test_current_forecast_empty_without_mapping_and_actual_exclusion(database):
         )
     (bucket,) = client.get(url).json()
     assert bucket["actual_attribution_coverage"] == "unknown" and bucket["items"] == []
+    ladder_url = f"/api/months/{month}/cash-flow-ladder?current=true&from_date="
+    for day, active, prior in [
+        ("2030-02-01", ["2030-02-15"], []),
+        ("2030-02-15", ["2030-02-15"], []),
+        ("2030-02-16", [], ["2030-02-15"]),
+        ("2031-04-16", [], ["2030-02-15"]),
+    ]:
+        ladder = client.get(ladder_url + day).json()
+        assert ladder["period"]["unresolved_dates"] == active
+        assert ladder["period"]["earlier_unresolved_dates"] == prior
+        assert not any("сверка" in warning for warning in ladder["warnings"])
+        assert ladder["period"]["earlier_items"] == []
+        assert ladder["upcoming_30_days"]["items"] == []
     assert update()["items"][0]["reason_codes"] == ["actual_payout_review_required"]
     with database.session_factory() as session:
         from hermes_finance.persistence import InstrumentMarketMapping, InvestmentCashFlow

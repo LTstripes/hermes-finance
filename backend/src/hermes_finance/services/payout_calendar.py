@@ -90,6 +90,7 @@ class MergedPayoutCalendarMonth:
     total_net: RubleAmount
     items: tuple[MergedPayoutCalendarItem, ...]
     actual_attribution_coverage: str = "complete"
+    unresolved_dates: tuple[date, ...] = ()
 
 
 @coherent_read_operation
@@ -99,18 +100,20 @@ def merged_payout_calendar(
     reporting_month_id: int,
     forecast_version: str,
     from_date: date | None = None,
+    before_date: date | None = None,
     current: bool = False,
 ) -> tuple[MergedPayoutCalendarMonth, ...]:
     """Reuse the same calendar only inside this immutable read snapshot."""
     return snapshot_read_result(
         session,
         "merged_payout_calendar",
-        (reporting_month_id, forecast_version, from_date, current),
+        (reporting_month_id, forecast_version, from_date, before_date, current),
         lambda: _merged_payout_calendar(
             session,
             reporting_month_id=reporting_month_id,
             forecast_version=forecast_version,
             from_date=from_date,
+            before_date=before_date,
             current=current,
         ),
     )
@@ -122,6 +125,7 @@ def _merged_payout_calendar(
     reporting_month_id: int,
     forecast_version: str,
     from_date: date | None = None,
+    before_date: date | None = None,
     current: bool = False,
 ) -> tuple[MergedPayoutCalendarMonth, ...]:
     """Merge countable manual and applied-provider expected payouts read-only."""
@@ -135,7 +139,7 @@ def _merged_payout_calendar(
         if month is None:
             raise ReportingMonthNotFoundError(f"reporting month {reporting_month_id} was not found")
         start = from_date or month.snapshot_date
-        end_exclusive = _one_year_after(start)
+        end_exclusive = before_date or _one_year_after(start)
         if current:
             from hermes_finance.services.draft_payouts import latest_closed_id
 
@@ -205,13 +209,13 @@ def _merged_payout_calendar(
     from hermes_finance.services.actual_payouts import future_states
 
     actual_states = future_states(session, reporting_month_id)
-    incomplete_periods = set()
+    unresolved_dates: set[date] = set()
     for (kind, ident), state in actual_states.items():
         if state == "unresolved":
             row = session.get(AppliedProviderPayout if kind == "app" else ExpectedCashFlow, ident)
             day = row.payment_date if kind == "app" else row.expected_date
             if start <= day < end_exclusive:
-                incomplete_periods.add((day.year, day.month))
+                unresolved_dates.add(day)
 
     if current:
         from hermes_finance.services.actual_payouts import current_provider_state, event_key
@@ -240,7 +244,7 @@ def _merged_payout_calendar(
             if state is not None:
                 actual_states["app", payout.id] = state
             if state == "unresolved":
-                incomplete_periods.add((day.year, day.month))
+                unresolved_dates.add(day)
 
     manual_by_id = {flow.id: flow for flow, _, _ in manual_rows}
     manual_version_by_id = {flow.id: flow for flow in manual_duplicate_pool}
@@ -409,12 +413,12 @@ def _merged_payout_calendar(
             item.source_id,
         )
     )
-    return _bucket_items(items, incomplete_periods)
+    return _bucket_items(items, unresolved_dates)
 
 
 def _bucket_items(
     items: list[MergedPayoutCalendarItem],
-    incomplete_periods: set[tuple[int, int]] | None = None,
+    unresolved_dates: set[date],
 ) -> tuple[MergedPayoutCalendarMonth, ...]:
     buckets: dict[tuple[int, int], dict[str, object]] = {}
     for item in items:
@@ -434,8 +438,10 @@ def _bucket_items(
         bucket[flow_type] = int(bucket[flow_type]) + item.expected_net_amount.kopecks
         bucket["items"].append(item)  # type: ignore[union-attr]
 
-    incomplete_periods = incomplete_periods or set()
-    for period in incomplete_periods:
+    incomplete_periods: dict[tuple[int, int], list[date]] = {}
+    for day in sorted(unresolved_dates):
+        period = day.year, day.month
+        incomplete_periods.setdefault(period, []).append(day)
         buckets.setdefault(
             period,
             {"coupon": 0, "dividend": 0, "interest": 0, "redemption": 0, "other": 0, "items": []},
@@ -463,6 +469,7 @@ def _bucket_items(
                 actual_attribution_coverage="unknown"
                 if (year, month) in incomplete_periods
                 else "complete",
+                unresolved_dates=tuple(incomplete_periods.get((year, month), ())),
             )
         )
     return tuple(result)

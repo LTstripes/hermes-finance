@@ -117,6 +117,8 @@ class PayoutPeriod:
     source_to_date: date
     last_checked_at: datetime | None
     unknown_months: tuple[str, ...]
+    unresolved_dates: tuple[date, ...]
+    earlier_unresolved_dates: tuple[date, ...]
     passive_income: RubleAmount
     redemption_principal: RubleAmount
     deposit_interest: RubleAmount
@@ -324,7 +326,11 @@ def build_cash_flow_ladder(
         )
 
     warnings: list[str] = []
-    if any(bucket.actual_attribution_coverage == "unknown" for bucket in merged):
+    # Explicit periods carry dates so a year-wide caveat won't be shown for
+    # a 14/30-day selection that does not contain the unresolved payment.
+    if from_date is None and any(
+        bucket.actual_attribution_coverage == "unknown" for bucket in merged
+    ):
         warnings.append(INCOMPLETE_PAYOUT_WARNING)
     if start < as_of_date:
         warnings.append("Снимок позже начала периода. Оценка процентов недоступна.")
@@ -340,13 +346,15 @@ def build_cash_flow_ladder(
 
     period = None
     if from_date is not None:
-        # A separate selection for the original schedule keeps past plans out
-        # of all future totals. Income already read it in this same snapshot.
+        # Reuse C04's calendar within the original year. For older snapshots
+        # extend just this read to include later manual plans in a single pass.
+        source_end = _one_year_after(as_of_date)
         earlier = (
             merged_payout_calendar(
                 session,
                 reporting_month_id=reporting_month_id,
                 forecast_version=version,
+                before_date=start if start > source_end else None,
                 current=current,
             )
             if start > as_of_date
@@ -366,12 +374,16 @@ def build_cash_flow_ladder(
         period = PayoutPeriod(
             from_date=start,
             to_date=_one_year_after(start),
-            source_to_date=_one_year_after(as_of_date),
+            source_to_date=source_end,
             last_checked_at=checked,
             unknown_months=tuple(
                 f"{row.year:04}-{row.month:02}"
                 for row in merged
                 if row.actual_attribution_coverage == "unknown"
+            ),
+            unresolved_dates=tuple(day for row in merged for day in row.unresolved_dates),
+            earlier_unresolved_dates=tuple(
+                day for row in earlier for day in row.unresolved_dates if day < start
             ),
             passive_income=RubleAmount(sum(row.passive_net.kopecks for row in merged)),
             redemption_principal=RubleAmount(sum(row.redemption.kopecks for row in merged)),

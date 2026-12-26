@@ -16776,16 +16776,27 @@ upper bounds. The UI displays the preceding day as the inclusive end date.
 The annual dated totals include `final_month_items` from a possible thirteenth
 calendar month. Deposit estimates cover the twelve ladder buckets separately.
 An interval starting before the selected snapshot cannot use its deposit
-estimate. Unsettled plans before the selected start in the original schedule
-are listed in `earlier_items`, outside all selected totals.
+estimate. Unsettled saved plans before the selected start are listed in
+`earlier_items`, outside all selected totals. For older snapshots the internal
+C9 read uses a single exclusive `before_date` to include manual plans beyond
+the first year. The normal one-year calendar contract remains unchanged.
 
 `source_to_date` is the exclusive boundary of the original snapshot year.
 Neither that boundary nor the most recent matching position check in
 `last_checked_at` proves full coverage. `unknown_months` reflects C9's
-attribution gaps. `is_confirmed` describes the plan only. An unknown
+attribution gaps. `unresolved_dates` and `earlier_unresolved_dates` retain the
+planned days without disclosing disputed amounts. Explicit windows use these
+dates instead of applying a year-wide warning to each short selection.
+Missing dated income and missing principal are evaluated independently in
+partial windows. An included estimate remains labelled separately.
+`is_confirmed` describes the plan only. An unknown
 `expected_tax_amount` stays null. The chosen forecast, origin and horizon
 travel with the route in `forecast`, `payoutStart` and `payoutRange`.
-`payoutMonth` preserves the detailed month within the calendar.
+`payoutMonth` preserves the detailed month within the calendar. A manual
+`payoutVersion` travels with the selected window and reads the stored ladder
+for that version. Current provider overlays and the other Income indicators
+remain on v1. The calendar uses the per-month ladder cache prefix, so refresh
+retires previous dates and revisions even if its response cannot be verified.
 
 <a id="returns-month-projection-reuse"></a>
 ### Returns and Month projection reuse

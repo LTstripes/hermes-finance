@@ -19,7 +19,7 @@ import {
 } from "./incomeForecast";
 import { fromKopecks, moneySharePercent, rub, toKopecks } from "../lib/money";
 import { IncomeColumns, type IncomeColumn } from "./IncomeColumns";
-import { type PayoutSelection, periodInfo } from "./payoutPeriod";
+import { type PayoutSelection, incompleteMonth, payoutEvidence, periodInfo } from "./payoutPeriod";
 import { MetricStrip } from "./MetricStrip";
 import { Segmented } from "./SelectionIndicator";
 import { UiV2Loading, UiV2WidgetState } from "./UiV2StateBlocks";
@@ -277,7 +277,7 @@ function forecastNote(
   loading: boolean,
 ) {
   if (!period) return loading ? "Загружаем выплаты…" : "Нет данных";
-  if (period.missing)
+  if (period.missingIncome)
     return period.income ? "Только оценка процентов по вкладам" : "Нет подтверждённого прогноза";
   const upcoming = period.window;
   if (!upcoming) return "Без возврата капитала и оценок по вкладам";
@@ -340,7 +340,9 @@ export function IncomeOverview({
     ? forecastRows.map((row) => {
         const label = formatMonth(row.year, row.month);
         const key = `${row.year}-${String(row.month).padStart(2, "0")}`;
-        const dated = row.items.length ? datedMonthlyIncome(row) : null;
+        const dated = payoutEvidence(row.items, incompleteMonth(ladder, key)).income
+          ? datedMonthlyIncome(row)
+          : null;
         const content = (
           <>
             <b>{label}</b>

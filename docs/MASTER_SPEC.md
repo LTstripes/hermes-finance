@@ -231,6 +231,11 @@ months. The ladder supplies estimates for its own twelve monthly buckets only.
 Dated interest and monthly deposit estimates stay separate where they may
 overlap. An absent deposit snapshot is distinct from a known zero rate. Explicit
 selections survive navigation between views and a visit to a linked instrument.
+The selected saved forecast version follows the payout window. The rest of
+Income uses the latest CLOSED plan. A disputed receipt flags only the affected
+dates. Past disputes remain visible without including their amounts in totals.
+For incomplete periods, a principal-only event cannot establish zero income
+and an income-only event cannot establish zero principal.
 
 Concentration and largest payers use the report's twelve-month schedule. The caveat names the snapshot date and tax limitation. Without an explicit month, the page selects the latest CLOSED report; invalid explicit month parameters never fall back silently. **Требует внимания** lists missing mappings, conflicts, incomplete or unavailable forecasts; the last forecast date comes from backend evidence and stays explicitly unknown when absent. Failed reloads retain the previously loaded calendar and its date in the same month/version. **Обновить прогноз Т-Инвест** uses eligible saved positions from the latest CLOSED snapshot or the selected DRAFT. It shows the quantity date, last successful check and position-specific issues. A verified calendar with no events is a valid result. The latest CLOSED page opens the current reference forecast by default and links to the forecast saved at Close. Current Income planning and the cash-flow ladder use the reference schedule. **Перечитать календарь** reloads saved data locally; provider preview, explicit selected-row Apply, diagnostics and manual editing live in the one-click disclosure. Monthly broker statements and payout PDFs are uploaded only through the Month workspace's **Брокерские выписки** intake. The forecast page retains its separate multi-month statement preview and selected-row apply at #statement-import; this route is not a second monthly upload point. The importer keeps its explicit month scope and CLOSED protection.
 

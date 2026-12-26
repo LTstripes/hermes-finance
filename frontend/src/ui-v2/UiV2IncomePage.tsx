@@ -2,9 +2,12 @@ import { datedMonthlyIncome, hasDatedInterest } from "./incomeForecast";
 import { DepositEstimates } from "./DepositEstimates";
 import {
   eventStatus,
+  incompleteMonth,
+  payoutEvidence,
   localDay,
   payoutLink,
   payoutSelection,
+  payoutVersion,
   periodInfo,
   type PayoutSelection,
 } from "./payoutPeriod";
@@ -458,14 +461,17 @@ function WindowSummary({
   ladder: CashFlowLadder;
   selection: PayoutSelection;
 }) {
-  const { items, income, principal, window, missing } = periodInfo(ladder, selection.range);
+  const { items, income, principal, window, missingIncome, incomplete } = periodInfo(
+    ladder,
+    selection.range,
+  );
   const dated = window?.passive_income ?? ladder.period?.passive_income;
   return (
     <div className={incomeStyles.windowSummary} data-testid={`income-window-${selection.range}`}>
       <PayoutDates selection={selection} ladder={ladder} />
       <p className={incomeStyles.windowTotals}>
         <span>
-          {missing && income
+          {missingIncome && income
             ? "Только оценка процентов по вкладам"
             : window
               ? "Прогноз дохода"
@@ -473,7 +479,7 @@ function WindowSummary({
           <strong title={money(income)}>{income ? `≈ ${whole(income)}` : "—"}</strong>
         </span>
         {window &&
-          !missing &&
+          !missingIncome &&
           window.deposit_interest_estimate &&
           !isZeroMoney(window.deposit_interest_estimate) && (
             <span>
@@ -483,11 +489,11 @@ function WindowSummary({
         {!window && ladder.period && ladder.upcoming_30_days.deposit_estimates?.length ? (
           <span>Вклады отдельно · ≈ {whole(ladder.period.deposit_interest)}</span>
         ) : null}
-        {principal && !isZeroMoney(principal) && (
+        {(incomplete || (principal && !isZeroMoney(principal))) && (
           <span>
             Возврат номинала ·{" "}
             <strong data-principal title={money(principal)}>
-              {whole(principal)}
+              {principal ? whole(principal) : "—"}
             </strong>
           </span>
         )}
@@ -504,10 +510,12 @@ function LadderMonth({
   month,
   max,
   estimates,
+  incomplete,
 }: {
   month: CashFlowLadderMonth;
   max: number;
   estimates: boolean;
+  incomplete: boolean;
 }) {
   const withInterest = hasDatedInterest(month);
   const value = coordinate(month.passive_income) ?? 0;
@@ -524,7 +532,9 @@ function LadderMonth({
             ≈{" "}
           </abbr>
         ) : null}
-        {month.items.length || estimates ? money(month.passive_income) : "—"}
+        {payoutEvidence(month.items, incomplete).income || estimates
+          ? money(month.passive_income)
+          : "—"}
         {withInterest && <small> · прогноз</small>}
       </strong>
       <span className={incomeStyles.monthPrincipal}>
@@ -610,6 +620,10 @@ function LadderSection({
                       key={`${month.year}-${month.month}`}
                       max={monthMax}
                       month={month}
+                      incomplete={incompleteMonth(
+                        ladder,
+                        `${month.year}-${String(month.month).padStart(2, "0")}`,
+                      )}
                       estimates={!!ladder.upcoming_30_days.deposit_estimates?.length}
                     />
                   ))}
@@ -773,7 +787,7 @@ export default function UiV2IncomePage() {
   const factSelection = resolveFactSelection(params.getAll("month"), closedMonths);
   const factId = factSelection.month?.id ?? null;
 
-  const historical = params.get("forecast") === "history";
+  const historical = params.get("forecast") === "history" || payoutVersion(params) !== "v1";
   const payoutMonth = historical ? factSelection.month : latestClosed;
   const selection = payoutSelection(params, payoutMonth, historical, 30);
   const calendar = payoutMonth
@@ -805,9 +819,20 @@ export default function UiV2IncomePage() {
   });
   const ladderFallback = useQuery({
     enabled: !!payoutMonth && (historical || overview.isError),
-    queryKey: [...queryKeys.cashFlowLadder(payoutMonth?.id ?? null), !historical, selection.from],
+    queryKey: [
+      ...queryKeys.cashFlowLadder(payoutMonth?.id ?? null),
+      !historical,
+      selection.from,
+      selection.version,
+    ],
     queryFn: ({ signal }) =>
-      getCashFlowLadder(payoutMonth?.id as number, signal, !historical, selection.from),
+      getCashFlowLadder(
+        payoutMonth?.id as number,
+        signal,
+        !historical,
+        selection.from,
+        selection.version,
+      ),
   });
   const budgetQuery = useQuery({
     enabled: planningId !== null,
@@ -844,7 +869,7 @@ export default function UiV2IncomePage() {
   const ladderReady =
     planningId !== null &&
     isQueryReady(ladderQuery) &&
-    ladder?.forecast_version === "v1" &&
+    ladder?.forecast_version === selection.version &&
     ladder.as_of_date === payoutMonth?.snapshot_date &&
     (!ladder.period || ladder.period.from_date === selection.from);
   const budgetReady = isQueryReady(budgetQuery);

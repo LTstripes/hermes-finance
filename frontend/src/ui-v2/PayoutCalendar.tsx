@@ -4,7 +4,15 @@ import { getCashFlowLadder } from "../api/cashFlowLadder";
 import { getRiskAllocation, type RiskConcentrationMetric } from "../api/riskAllocation";
 import { DepositEstimates } from "./DepositEstimates";
 import { IncomeColumns } from "./IncomeColumns";
-import { eventStatus, localDay, periodInfo, type PayoutSelection } from "./payoutPeriod";
+import {
+  eventStatus,
+  localDay,
+  incompleteMonth,
+  payoutEvidence,
+  periodInfo,
+  type PayoutSelection,
+} from "./payoutPeriod";
+import { queryKeys } from "../queryClient";
 import { EarlierPayments, PayoutDates } from "./PayoutPeriodControls";
 import { isQueryReady, UiV2WidgetState, UiV2Loading } from "./UiV2StateBlocks";
 import { moneyText } from "./valueFormat";
@@ -239,7 +247,7 @@ export function PayoutCalendar({
   const [params] = useSearchParams();
   const location = useLocation();
   const navigate = useNavigate();
-  const short = version === "v1" && selection.range !== 12;
+  const short = selection.range !== 12;
   const key = params.get("payoutMonth");
   function show(next: string) {
     const query = new URLSearchParams(params);
@@ -250,13 +258,14 @@ export function PayoutCalendar({
     );
   }
   const ladderQuery = useQuery({
-    enabled: version === "v1",
-    queryKey: ["payout-ladder", month.id, version, current, revision, selection.from],
-    queryFn: ({ signal }) => getCashFlowLadder(month.id, signal, current, selection.from),
+    // The revision is local to this mount. A write must retire all older
+    // revisions and anchors, including those reused after another entry.
+    queryKey: [...queryKeys.cashFlowLadder(month.id), current, selection.from, version, revision],
+    queryFn: ({ signal }) => getCashFlowLadder(month.id, signal, current, selection.from, version),
     staleTime: 0,
   });
   const risk = useQuery({
-    queryKey: ["payout-concentration", month.id, version, revision],
+    queryKey: [...queryKeys.riskAllocation(month.id, 5, version), revision],
     queryFn: ({ signal }) => getRiskAllocation(month.id, 5, version, signal),
     staleTime: 0,
   });
@@ -275,7 +284,7 @@ export function PayoutCalendar({
       : null;
   const info = ladder && periodInfo(ladder, selection.range);
   const window = info?.window;
-  const waiting = version === "v1" && (ladderQuery.isPending || ladderQuery.isFetching);
+  const waiting = ladderQuery.isPending || ladderQuery.isFetching;
   // The calendar is sparse. The ladder supplies the complete 12-month axis
   // and estimates. Do not invent event dates, or add an estimate to dated interest.
   const calendarByKey = new Map(calendar.map((entry) => [keyOf(entry), entry]));
@@ -317,20 +326,25 @@ export function PayoutCalendar({
   const amount = short ? window?.passive_income : selectedEntry?.passive_net;
   const repayment = short ? window?.redemption_principal : selectedEntry?.redemption;
   const partial = short
-    ? calendar.some(
+    ? (info?.unresolved ??
+      calendar.some(
         (entry) =>
           entry.actual_attribution_coverage === "unknown" &&
           window &&
           keyOf(entry) >= window.from_date.slice(0, 7) &&
           keyOf(entry) <= (info?.last ?? window.to_date).slice(0, 7),
-      )
+      ))
     : selectedEntry?.actual_attribution_coverage === "unknown";
   const estimates = hasSnapshots && !!ladder?.months.length;
   const columns = periods.map((row) => {
     const title = formatMonth(row.year, row.month);
     const entry = calendarByKey.get(keyOf(row));
     const deposit = "deposit_interest" in row ? row.deposit_interest : null;
-    const paid = entry?.items.length ? entry.passive_net : null;
+    const evidence = payoutEvidence(
+      entry?.items ?? [],
+      entry?.actual_attribution_coverage === "unknown" || incompleteMonth(ladder, keyOf(row)),
+    );
+    const paid = evidence.income ? entry?.passive_net : null;
     return {
       key: keyOf(row),
       label: title,
@@ -341,7 +355,9 @@ export function PayoutCalendar({
           <b>{title}</b>
           <strong>{paid ? `≈ ${moneyText(paid)} по датам` : "Нет датированных выплат"}</strong>
           {deposit && estimates && <span>Вклады без даты · ≈ {moneyText(deposit)}</span>}
-          {!!entry?.items.length && <span>Возврат капитала · {moneyText(entry.redemption)}</span>}
+          {evidence.principal && entry && (
+            <span>Возврат капитала · {moneyText(entry.redemption)}</span>
+          )}
           {entry?.actual_attribution_coverage === "unknown" && <span>Известная часть</span>}
         </>
       ),
@@ -360,7 +376,17 @@ export function PayoutCalendar({
   const redemptions = window
     ? [window.redemption_principal]
     : calendar.map((entry) => entry.redemption);
-  const unknown = short ? !dated.length : !calendar.some((entry) => entry.items.length);
+  const evidence = short
+    ? payoutEvidence(dated, !!partial || !!info?.incomplete)
+    : payoutEvidence(
+        calendar.flatMap((entry) => entry.items),
+        !!info?.incomplete ||
+          calendar.some((entry) => entry.actual_attribution_coverage === "unknown"),
+      );
+  const selectedIncome = short
+    ? evidence.income
+    : payoutEvidence(dated, partial || !!(selected && incompleteMonth(ladder, keyOf(selected))))
+        .income;
   const separateEstimate = window?.deposit_estimates?.some((row) => !row.included_in_forecast);
   const range = ladder?.months;
   const coverage = range?.length
@@ -375,8 +401,8 @@ export function PayoutCalendar({
         {(!short || window) && (
           <div>
             <dt>{short || broader ? "Доход по датам" : "Прогноз дохода · купоны и дивиденды"}</dt>
-            <dd title={unknown ? undefined : calendarTotal(datedIncome)}>
-              {unknown ? "—" : `≈ ${calendarTotal(datedIncome, true)}`}
+            <dd title={evidence.income ? calendarTotal(datedIncome) : undefined}>
+              {evidence.income ? `≈ ${calendarTotal(datedIncome, true)}` : "—"}
             </dd>
           </div>
         )}
@@ -393,8 +419,8 @@ export function PayoutCalendar({
         {(!short || window) && (
           <div>
             <dt>Возврат номинала · не доход</dt>
-            <dd title={unknown ? undefined : calendarTotal(redemptions)}>
-              {unknown ? "—" : calendarTotal(redemptions, true)}
+            <dd title={evidence.principal ? calendarTotal(redemptions) : undefined}>
+              {evidence.principal ? calendarTotal(redemptions, true) : "—"}
             </dd>
           </div>
         )}
@@ -409,7 +435,9 @@ export function PayoutCalendar({
         info?.income &&
         window.deposit_estimates?.some((row) => row.included_in_forecast) && (
           <div className={styles.rank}>
-            <strong>{unknown ? "Только оценка процентов по вкладам" : "Прогноз дохода"}</strong>
+            <strong>
+              {evidence.income ? "Прогноз дохода" : "Только оценка процентов по вкладам"}
+            </strong>
             <strong title={moneyText(info.income)}>≈ {wholeMoneyText(info.income)}</strong>
           </div>
         )}
@@ -467,8 +495,7 @@ export function PayoutCalendar({
               </select>
             </label>
           )}
-          {version === "v1" &&
-            !ladder &&
+          {!ladder &&
             (waiting ? (
               <UiV2Loading label="Уточняем проценты и выплаты…" />
             ) : (
@@ -483,9 +510,7 @@ export function PayoutCalendar({
                 <span>
                   По датам · {passive.length} {payoutCountLabel(passive.length)}
                 </span>
-                {amount && !unknown && !(partial && !passive.length) && (
-                  <strong>≈ {wholeMoneyText(amount, "—")}</strong>
-                )}
+                {amount && selectedIncome && <strong>≈ {wholeMoneyText(amount, "—")}</strong>}
               </div>
               {partial && (
                 <p className="muted tiny">Полнота неизвестна. Показаны только известные выплаты.</p>
@@ -530,7 +555,7 @@ export function PayoutCalendar({
             </>
           ) : (
             !short &&
-            (version !== "v1" || ladder) && (
+            ladder && (
               <p>
                 {calendar.length
                   ? "Выбранного месяца нет в календаре."

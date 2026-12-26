@@ -315,6 +315,19 @@ async function seedPayoutPlan(request: APIRequestContext) {
       is_confirmed: day === "01-02",
     });
   }
+  await post("expected-flows", {
+    reporting_month_id: month.id,
+    account_id: 1,
+    instrument_id: instrument.id,
+    flow_type: "interest",
+    expected_date: "2031-01-06",
+    source_as_of_date: snapshot,
+    gross_amount: money("777.00"),
+    expected_tax_amount: money("0.00"),
+    expected_net_amount: money("777.00"),
+    source: "manual",
+    forecast_version: "v2",
+  });
   await post(`months/${month.id}/close`, {});
   return month.id;
 }
@@ -409,6 +422,22 @@ test("income and payout calendar share dates, identities and full totals on a cl
   await expect(forecast).toContainText("Оценка процентов и прогноз по дням недоступны");
   await forecast.getByRole("button", { name: "Повторить" }).click();
   await expect(forecast).toContainText(dates);
+  await openForecastDetails(page);
+  await page.getByLabel("Версия прогноза", { exact: true }).fill("v2");
+  await expect(forecast).toContainText(dates);
+  await expect(forecast.locator("dd").first()).toHaveText("≈ 777 ₽");
+  await page
+    .getByRole("navigation", { name: "Разделы дохода и планов" })
+    .getByRole("link", { name: "Обзор" })
+    .click();
+  await expect(panel).toContainText("версия «v2»");
+  await expect(panel).toContainText(dates);
+  await expect(panel).toContainText("Прогноз дохода ≈ 777 ₽");
+  await panel.getByRole("link", { name: "Все выплаты →" }).click();
+  await expect(forecast.locator("dd").first()).toHaveText("≈ 777 ₽");
+  await expect(forecast).toContainText(dates);
+  await page.getByRole("link", { name: "Текущий прогноз" }).click();
+  await expect(forecast.locator("dd").first()).toHaveText("≈ 487 ₽");
   expect(writes).toEqual([]);
   expect(errors).toEqual([]);
 });

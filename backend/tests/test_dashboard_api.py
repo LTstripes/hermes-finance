@@ -556,6 +556,11 @@ def test_income_plan_overview_builds_one_calendar_and_matches_both_panels(
     assert response.json() == {"summary": summary, "ladder": ladder}
     calendar_builder.assert_called_once()
     forecast_builder.assert_called_once()
+    # The shifted view reuses the report calendar for earlier dated plans.
+    calendar_builder.reset_mock()
+    shifted = client.get(f"{url}/income-plan-overview?from_date=2031-03-01")
+    assert shifted.status_code == 200, shifted.text
+    assert calendar_builder.call_count == 2
 
 
 def test_payout_view_date_keeps_closed_snapshot_and_matches_both_reads(client: TestClient) -> None:

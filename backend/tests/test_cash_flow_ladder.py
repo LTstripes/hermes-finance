@@ -397,6 +397,15 @@ def test_calendar_period_has_exact_edges_and_no_thirteenth_estimate(tmp_path):
         assert [item.expected_date for item in year.final_month_items] == [date(2031, 12, 19)]
         assert [item.expected_date for item in year.earlier_items] == [date(2030, 12, 19)]
         assert year.earlier_items[0].expected_tax_amount is None
+        # A manual event outside the snapshot year remains an overdue plan.
+        before = build_cash_flow_ladder(session, month, from_date=date(2031, 12, 19))
+        assert [item.expected_date for item in before.upcoming_14_days.items] == [
+            date(2031, 12, 19),
+            date(2031, 12, 20),
+        ]
+        after = build_cash_flow_ladder(session, month, from_date=date(2031, 12, 20))
+        assert after.period.earlier_items[-1].expected_date == date(2031, 12, 19)
+        assert [item.expected_date for item in after.upcoming_14_days.items] == [date(2031, 12, 20)]
         leap = build_cash_flow_ladder(session, month, from_date=date(2032, 2, 29))
         assert leap.upcoming_30_days.to_date == date(2032, 3, 30)
         assert leap.period.to_date == date(2033, 2, 28)

@@ -22,6 +22,7 @@ export function IncomeTabs({
   return (
     <UiV2Tabs
       label="Разделы дохода и планов"
+      inheritMonth={!payoutLink && !overviewLink}
       tabs={sections.map(([id, label, path]) => ({
         label,
         to:

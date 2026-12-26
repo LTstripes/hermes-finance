@@ -245,6 +245,27 @@ export function MonthDraftPayouts({
     }
   }
 
+  async function retireForecastReads() {
+    // A lost reply or a failed readback can still follow a committed update.
+    // Cancel first so a pending pre-write GET cannot refill a retired key.
+    const calendarReads = [
+      queryKeys.cashFlowLadder(monthId),
+      ...(!current ? [queryKeys.riskAllocation(monthId)] : []),
+    ];
+    const summaryReads = current
+      ? [queryKeys.incomePlanOverview(monthId), queryKeys.incomePlanSummary(monthId)]
+      : [];
+    await Promise.all(
+      [...calendarReads, ...summaryReads].map((queryKey) => client.cancelQueries({ queryKey })),
+    );
+    // Calendar rows are reread explicitly. Fetch the matching totals only
+    // when those rows arrive, never against the preceding calendar.
+    for (const queryKey of calendarReads)
+      void client.invalidateQueries({ queryKey, refetchType: "none" });
+    for (const queryKey of summaryReads)
+      void client.invalidateQueries({ queryKey, refetchType: "active" });
+  }
+
   async function refresh() {
     const currentOperation = client.getQueryData<PayoutOperation>(operationKey);
     if (
@@ -280,14 +301,10 @@ export function MonthDraftPayouts({
     try {
       const saved = await (current
         ? refreshDraftPayouts(monthId, context.data.context_digest, true)
-        : refreshDraftPayouts(monthId, context.data.context_digest));
+        : refreshDraftPayouts(monthId, context.data.context_digest)
+      ).finally(retireForecastReads);
       setOperation({ unknownResult: priorUnknown });
       const readback = await readSaved();
-      if (current) {
-        void client.invalidateQueries({ queryKey: queryKeys.incomePlanOverview(monthId) });
-        void client.invalidateQueries({ queryKey: queryKeys.incomePlanSummary(monthId) });
-        void client.invalidateQueries({ queryKey: queryKeys.cashFlowLadder(monthId) });
-      }
       if (
         !saved.readback_digest ||
         readback.view_digest !== saved.readback_digest ||

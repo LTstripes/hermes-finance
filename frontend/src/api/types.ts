@@ -619,6 +619,8 @@ export type CashFlowLadder = {
     source_to_date: string;
     last_checked_at: string | null;
     unknown_months: string[];
+    unresolved_dates?: string[];
+    earlier_unresolved_dates?: string[];
     passive_income: MoneyValue;
     redemption_principal: MoneyValue;
     deposit_interest: MoneyValue;
