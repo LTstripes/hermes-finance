@@ -33,6 +33,7 @@ export function PortfolioTitle({
             next.set("month", event.target.value);
             for (const name of [
               "instrument",
+              "page",
               "holding_kind",
               "holding_label",
               "holding_value",

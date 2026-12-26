@@ -59,6 +59,28 @@ export type InvestmentInstrument = InvestmentBreakdown & {
   closed: boolean | null;
 };
 export type InvestmentContribution = { id: string; label: string; amount_kopecks: string };
+type MissingValue =
+  | "missing_value"
+  | "date_mismatch"
+  | "conflict"
+  | "bond_basis"
+  | "valuation_mismatch";
+export type CapitalCoverage = {
+  valuation_date: string;
+  covered_kopecks: string | null;
+  total_kopecks: string | null;
+  share_percent: string | null;
+  bound: "lt" | "gt" | null;
+  reason: MissingValue | "no_positions" | "zero_base" | "incomplete_scope" | null;
+  missing_accounts?: string[];
+  parts: {
+    position_id: string;
+    value_kopecks: string | null;
+    basis?: "snapshot" | "statement" | null;
+    return_value_kopecks?: string | null;
+    status: MissingValue | "closed" | "included" | "partial" | "estimate" | "missing_result";
+  }[];
+};
 export type InvestmentWindow = {
   months: InvestmentMonths;
   period: ReturnPeriod;
@@ -69,6 +91,7 @@ export type InvestmentWindow = {
   sign_counts: Record<InvestmentSign, number>;
   leaders: InvestmentContribution[];
   others: { amount_kopecks: string | null; count: number; unranked_count: number };
+  capital_coverage?: CapitalCoverage | null;
   positions?: InvestmentPosition[] | null;
   classes?: InvestmentBreakdown[] | null;
   accounts?: InvestmentBreakdown[] | null;

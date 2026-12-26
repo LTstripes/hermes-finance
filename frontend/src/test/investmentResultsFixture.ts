@@ -182,3 +182,142 @@ export function investmentResultsFixture(
     windows,
   };
 }
+
+// 27 positive contributions. The largest ("Север") moves between pages when order flips.
+export function pagedResults(year: InvestmentWindow) {
+  if (year.months !== 12 || !year.instruments || !year.positions) return;
+  const position = year.positions[2];
+  const group = year.instruments[1];
+  for (let i = 10; i < 34; i++) {
+    const isin = `RU000SYN00${i}`;
+    const label = `Акция ${i}`;
+    const id = `${position.scope}:${isin}`;
+    year.positions.push({ ...position, label, id, isin, instrument_id: 100 + i });
+    year.instruments.push({ ...group, id: `isin:${isin}`, label, position_ids: [id] });
+  }
+  year.sign_counts.positive += 24;
+  year.totals = subtotal(year.positions);
+}
+
+// Six annual contributions, seven account positions. Both deposits have the same name.
+export function mixedResults(w: InvestmentWindow, noLeaders = false) {
+  if (w.months !== 12 || !w.instruments || !w.positions) return;
+  const [north, east, west] = w.instruments;
+  const [first, second, unknown, loss] = w.positions;
+  const amount = (
+    known_kopecks: string | null,
+    coverage: InvestmentAmount["coverage"] = "complete",
+    estimate = false,
+  ): InvestmentAmount => ({ known_kopecks, coverage, estimate, reason_codes: [] });
+  const missing = amount(null, "unavailable");
+  const na = amount(null, "not_applicable");
+  const goldResult = amount("-40000098", "partial", true);
+  const gold: InvestmentPosition = {
+    ...first,
+    id: "gold:1:501",
+    label: "Золото",
+    isin: null,
+    asset_class: "gold",
+    instrument_id: 501,
+    closed: null,
+    method: "clean_gold_history",
+    components: {},
+    totals: { result: goldResult, payouts: na, price_change: goldResult },
+  };
+  function deposit(
+    snapshot_id: number,
+    start: string,
+    end: string,
+    interest: string,
+  ): InvestmentPosition {
+    return {
+      ...first,
+      id: `deposit:${snapshot_id}`,
+      label: "Вклад",
+      isin: null,
+      asset_class: "deposit",
+      instrument_id: null,
+      snapshot_id,
+      closed: null,
+      method: "deposit_received_interest",
+      period: { start, end },
+      components: { interest },
+      totals: { result: amount(interest), payouts: amount(interest), price_change: na },
+    };
+  }
+  const end = (offset: number) => {
+    const date = new Date(w.period.end);
+    date.setUTCMonth(date.getUTCMonth() - offset + 1, 0);
+    return date.toISOString().slice(0, 10);
+  };
+  const previousDeposit = deposit(71, end(2), end(1), "50001");
+  const currentDeposit = deposit(72, end(1), end(0), "0");
+  const noResult = { result: missing, payouts: missing, price_change: missing };
+  w.positions = [
+    first,
+    second,
+    { ...unknown, totals: noResult },
+    { ...loss, closed: true },
+    gold,
+    previousDeposit,
+    currentDeposit,
+  ];
+  const single = (p: InvestmentPosition) => ({
+    id: p.id,
+    position_ids: [p.id],
+    label: p.label,
+    closed: p.closed,
+    totals: p.totals,
+    rank_eligible: false,
+  });
+  w.instruments = [
+    north,
+    { ...east, rank_eligible: false, sign: "unknown", totals: noResult },
+    { ...west, closed: true },
+    { ...single(gold), sign: "negative" },
+    { ...single(previousDeposit), sign: "positive" },
+    { ...single(currentDeposit), sign: "zero" },
+  ];
+  w.sign_counts = { positive: 2, negative: 2, zero: 1, unknown: 1 };
+  if (noLeaders) {
+    for (const row of [north, west, first, second, loss]) row.totals.result.coverage = "partial";
+    for (const row of w.instruments) row.rank_eligible = false;
+  }
+  const bond = totals(25500000n, 17000000n);
+  if (noLeaders) bond.result.coverage = "partial";
+  const byClass: Record<string, InvestmentTotals> = {
+    stock: noResult,
+    bond,
+    gold: gold.totals,
+    deposit: previousDeposit.totals,
+  };
+  const positions = w.positions;
+  w.classes = Object.entries(byClass).map(([id, totals]) => ({
+    id,
+    label: id,
+    position_ids: positions.filter((p) => p.asset_class === id).map((p) => p.id),
+    totals,
+  }));
+  w.class_results = Object.fromEntries(w.classes.map((c) => [c.id, c.totals.result]));
+  w.accounts = w.accounts?.map((account) => ({
+    ...account,
+    position_ids: positions.filter((p) => p.account === account.id).map((p) => p.id),
+    totals:
+      account.id === second.account
+        ? second.totals
+        : {
+            result: amount("-27450097", "partial", true),
+            payouts: amount("13550001", "partial"),
+            price_change: amount("-41000098", "partial", true),
+          },
+  }));
+  w.leaders = noLeaders ? [] : w.leaders.filter(({ id }) => id === north.id || id === west.id);
+  w.others = noLeaders
+    ? { count: 5, unranked_count: 5, amount_kopecks: "-14450097" }
+    : { count: 3, unranked_count: 3, amount_kopecks: "-39950097" };
+  w.totals = {
+    result: amount("-14450097", "partial", true),
+    payouts: amount("17050001", "partial"),
+    price_change: amount("-31500098", "partial", true),
+  };
+}

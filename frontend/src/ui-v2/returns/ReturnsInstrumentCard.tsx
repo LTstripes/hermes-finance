@@ -29,6 +29,8 @@ import {
   displayWhole,
   isPartialResult,
   type Metric,
+  type Period,
+  periodLabel,
   tone,
   unavailable,
 } from "./model";
@@ -111,6 +113,7 @@ export function ReturnsInstrumentCard({
   selectedScope,
   selectedStart,
   selectedEnd,
+  resultPeriod,
   close,
   standalone = false,
   accountLabels = {},
@@ -124,6 +127,7 @@ export function ReturnsInstrumentCard({
   selectedScope?: string | null;
   selectedStart?: string | null;
   selectedEnd?: string | null;
+  resultPeriod?: Period;
   close: () => void;
   standalone?: boolean;
   accountLabels?: Record<string, string>;
@@ -314,6 +318,12 @@ export function ReturnsInstrumentCard({
               </button>
               <span className={styles.periodChip}>{periodText(data, !!selectedScope)}</span>
             </div>
+            {resultPeriod && (
+              <span className={styles.muted}>
+                В таблице выбран период {periodLabel(resultPeriod)}.
+                {selectedScope && " В карточке показана вся доступная история на выбранном счёте."}
+              </span>
+            )}
           </header>
           {capitalRequested && matches.length !== 1 && (
             <p className={styles.notice}>

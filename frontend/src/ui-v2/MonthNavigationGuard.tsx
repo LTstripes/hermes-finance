@@ -8,6 +8,7 @@ export function MonthNavigationGuard({
   dirty,
   pending,
   onDiscard,
+  stateForLink,
   discardTitle = "Несохранённые изменения",
   discardDescription = "Есть несохранённые изменения. Перейти и потерять их?",
   discardLabel = "Перейти без сохранения",
@@ -15,6 +16,8 @@ export function MonthNavigationGuard({
   dirty: boolean;
   pending: boolean;
   onDiscard?: (destination?: string) => void;
+  /** Preserve the route's in-memory return context when resuming a cancelled Link click. */
+  stateForLink?: (destination: string) => unknown;
   discardTitle?: string;
   discardDescription?: string;
   discardLabel?: string;
@@ -121,7 +124,10 @@ export function MonthNavigationGuard({
           allowPop.current = true;
           historyGuard.current = false;
           onDiscard?.(destination.to);
-          navigate(destination.to, { replace, state: destination.state });
+          navigate(destination.to, {
+            replace,
+            state: stateForLink?.(destination.to) ?? destination.state,
+          });
         }
         setDestination(null);
       }}

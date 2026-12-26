@@ -1,18 +1,28 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, useLocation } from "react-router";
+import {
+  MemoryRouter,
+  Router,
+  UNSAFE_createBrowserHistory as createBrowserHistory,
+  useLocation,
+} from "react-router";
 import { it, afterEach, beforeEach, vi, expect } from "vitest";
 import type {
   InvestmentMonths,
   InvestmentAssetClass,
   InvestmentWindow,
 } from "../../api/investmentResults";
-import { investmentResultsFixture } from "../../test/investmentResultsFixture";
+import {
+  investmentResultsFixture,
+  mixedResults,
+  pagedResults,
+} from "../../test/investmentResultsFixture";
 import { availableReserve } from "../availableReserve";
 import { overallFixture } from "../returns/overallFixtures";
 import { UiV2ReturnsEntry } from "../UiV2Entry";
 import { matchingRates } from "./ResultFigures";
+import { resultTableLink, selectResults } from "./resultTable";
 
 const reserve = {
   purpose: "liquid_reserve",
@@ -112,10 +122,10 @@ afterEach(() => {
   localStorage.clear();
   sessionStorage.clear();
 });
-function setup(
-  path = "/v2/returns",
+function setupApi(
   modify?: (w: InvestmentWindow) => void,
   monthly?: (data: unknown[]) => Promise<Response>,
+  catalogue?: () => Promise<Response>,
 ) {
   const reads: string[] = [];
   const reports = [12, 11, 10].map((id) => ({
@@ -132,6 +142,7 @@ function setup(
       reads.push(`${init?.method ?? "GET"} ${pathname}${search}`);
       let data: unknown;
       if (pathname === "/api/months") data = reports;
+      else if (pathname === "/api/instruments" && catalogue) return catalogue();
       else if (pathname === "/api/returns/overall") data = overallFixture();
       else if (pathname === "/api/returns/investment-results/monthly") {
         const values = p.getAll("reporting_month_id").map((id) => {
@@ -169,6 +180,10 @@ function setup(
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 10000 } },
   });
+  return { client, reads };
+}
+function setup(path = "/v2/returns", ...options: Parameters<typeof setupApi>) {
+  const { client, reads } = setupApi(...options);
   render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[path]}>
@@ -328,6 +343,60 @@ it("preserves the newly selected period while filters and sorting change in the 
   );
 });
 
+it("keeps search, sign, order and page when the browser has moved ahead of two intermediate renders", async () => {
+  const { client } = setupApi(pagedResults);
+  const original = { state: history.state, href: location.href };
+  try {
+    history.replaceState(null, "", "/v2/returns?view=results&month=11&months=12&order=impact");
+    const browser = createBrowserHistory();
+    // Commit older locations on purpose, independently of how fast React runs on CI.
+    const route = (entry = browser.location) => (
+      <QueryClientProvider client={client}>
+        <Router navigator={browser} location={entry} navigationType={browser.action}>
+          <UiV2ReturnsEntry />
+        </Router>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(route());
+    const input = await screen.findByRole("searchbox", { name: /тикеру/ }, { timeout: 4000 });
+    const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+    fireEvent.change(input, { target: { value: "syn" } });
+    const search = browser.location;
+    click("В плюсе 27");
+    const filtered = browser.location;
+    rerender(route(search));
+    click("Изменить направление сортировки");
+    rerender(route(filtered));
+    await screen.findByRole("button", { name: "Следующая страница" });
+    click("Следующая страница");
+    expect(Object.fromEntries(new URLSearchParams(browser.location.search))).toMatchObject({
+      q: "syn",
+      filter: "positive",
+      order: "impact",
+      asc: "1",
+      page: "2",
+    });
+    rerender(route());
+    expect(screen.getByRole("button", { name: /Север/ })).toBeVisible();
+    // An outgoing control must not overwrite an unrelated report link already in history.
+    const linked = "?view=results&month=10&months=1&filter=negative";
+    browser.replace(`/v2/returns${linked}`);
+    click("Изменить направление сортировки");
+    expect(browser.location.search).toBe(linked);
+    rerender(route());
+    expect(await screen.findByRole("button", { name: "В минусе 2" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByRole("searchbox")).toHaveValue("");
+    browser.replace("/v2/income?month=10");
+    click("Изменить направление сортировки");
+    expect(browser.location).toMatchObject({ pathname: "/v2/income", search: "?month=10" });
+  } finally {
+    history.replaceState(original.state, "", original.href);
+  }
+});
+
 it.each([
   ["instrument_result_date_mismatch", "Даты расчёта не совпадают с границами выбранного периода."],
   ["source_snapshot_overlap_unproven", "Данные по счёту могут пересекаться с уже учтёнными."],
@@ -406,4 +475,123 @@ it("does not silently replace an explicit draft with the latest closed report", 
   const reads = setup("/v2/returns?view=results&month=12");
   expect(await screen.findByText("Закрытый отчёт не найден")).toBeVisible();
   expect(reads.some((r) => r.includes("investment-results"))).toBe(false);
+});
+
+it("opens Home sign links on the same rows, keeps zero distinct and counts closed positions once", async () => {
+  const link = resultTableLink(11, 12, "negative");
+  expect(link).toBe(
+    "/v2/returns?view=results&month=11&months=12&filter=negative&order=impact#result-table",
+  );
+  const reads = setup(link, mixedResults);
+  const table = await screen.findByRole("table", { name: "Результат по инструментам" });
+  const filter = (name: string) => screen.getByRole("button", { name });
+  const rows = () => within(table).getAllByRole("row").slice(1, -2);
+  expect(filter("В минусе 2")).toHaveAttribute("aria-pressed", "true");
+  expect(rows()).toHaveLength(2);
+  expect(rows()[0]).toHaveTextContent(/Золото.*≈.*−400 001.*известная часть/);
+  expect(rows()[1]).toHaveTextContent(/Запад.*Позиция закрыта/);
+  const selected = () => within(table).getByRole("row", { name: /Итог выборки/ });
+  expect(selected()).toHaveTextContent(/25 000.*≈.*−435 001.*известная часть/);
+  expect(within(selected()).getByTitle(/435\s000,98/)).toBeVisible();
+  expect(within(table).getByRole("row", { name: /Итог периода/ })).toHaveTextContent("−144 501");
+  fireEvent.click(filter("Закрытые 1"));
+  expect(rows()).toHaveLength(1);
+  expect(rows()[0]).toHaveTextContent("Запад");
+  fireEvent.click(filter("Без оценки 1"));
+  expect(rows()[0]).toHaveTextContent(/Восток.*Без оценки/);
+  expect(selected()).not.toHaveTextContent("0 ₽");
+  fireEvent.click(filter("Ноль 1"));
+  expect(rows()[0]).toHaveTextContent(/Вклад.*Отчёт 30.11.2031.*0 ₽/);
+  expect(selected()).toHaveTextContent("0 ₽");
+  fireEvent.click(filter("В плюсе 2"));
+  expect(rows()[0]).toHaveTextContent(/Север.*2 счёта/);
+  expect(rows()[1]).toHaveTextContent(/Вклад.*31.10.2031/);
+  expect(selected()).toHaveTextContent(/145 500.*290 500/);
+  expect(screen.getByText(/каждая запись на дату отчёта/)).toBeVisible();
+  fireEvent.click(filter("Известные 5"));
+  expect(rows()).toHaveLength(5);
+  expect(rows()[4]).toHaveTextContent("0 ₽");
+  fireEvent.click(filter("Все 6"));
+  const order = screen.getByRole("combobox", { name: "Сортировать по" });
+  expect(order).toHaveValue("impact");
+  fireEvent.click(filter("Изменить направление сортировки"));
+  expect(within(table).getAllByRole("row")[1]).toHaveTextContent("0 ₽");
+  expect(within(table).getAllByRole("row")[6]).toHaveTextContent("Без оценки");
+  expect(reads.filter((read) => read.includes("view=detail"))).toHaveLength(1);
+  expect(reads).not.toContain("GET /api/instruments");
+});
+
+it("retains window-level gaps when search matches every present row", async () => {
+  setup("/v2/returns?view=results&month=11&months=12&q=syn", (w) => {
+    w.totals.result.coverage = "partial";
+  });
+  const selected = await screen.findByRole("row", { name: /Итог выборки/ });
+  expect(selected).toHaveTextContent(/5 строк.*425 000.*известная часть/);
+});
+
+it("searches by ticker, label or ISIN, resets an empty match and retries catalogue failures", async () => {
+  const hold = deferred();
+  let fail = true;
+  const reads = setup(resultTableLink(11, 1, "positive"), undefined, undefined, async () => {
+    await hold.promise;
+    return fail
+      ? new Response(null, { status: 503 })
+      : Response.json([{ id: 101, name: "Северные акции", ticker: "SYN1", isin: "RU000SYN0001" }]);
+  });
+  const input = await screen.findByRole("searchbox", { name: /тикеру/ });
+  const search = (value: string) => fireEvent.change(input, { target: { value } });
+  search("syn1");
+  expect(await screen.findByText(/Ищем в справочнике/)).toBeVisible();
+  expect(screen.queryByText(/Совпадений нет/)).toBeNull();
+  hold.resolve();
+  const warning = await screen.findByRole("alert");
+  expect(warning).toHaveTextContent(/Поиск по тикерам/);
+  fail = false;
+  fireEvent.click(within(warning).getByRole("button", { name: "Повторить" }));
+  const table = await screen.findByRole("table", { name: "Результат по инструментам" });
+  expect(table).toHaveTextContent(/Север.*2 счёта/);
+  expect(table).not.toHaveTextContent("Восток");
+  search("вОСТ");
+  expect(table).toHaveTextContent("Восток");
+  search("ru000syn0005");
+  expect(table).toHaveTextContent("Центр");
+  search("запад");
+  expect(screen.getByText(/Совпадений нет/)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Сбросить поиск и фильтр" }));
+  expect(input).toHaveValue("");
+  expect(screen.getByTestId("location")).toHaveTextContent("month=11&months=1&order=impact");
+  expect(screen.getByRole("button", { name: "Все 5" })).toHaveAttribute("aria-pressed", "true");
+  expect(reads.filter((r) => r.includes("view=detail"))).toHaveLength(1);
+});
+
+it("keeps integer kopecks beyond safe Number precision on every page, including partial offsets", () => {
+  const source = investmentResultsFixture().windows[0].instruments?.[0];
+  if (!source) throw Error("missing fixture");
+  const rows = Array.from({ length: 27 }, (_, i) => ({
+    group: {
+      ...source,
+      id: String(i),
+      sign: i === 0 ? ("negative" as const) : ("positive" as const),
+      totals: {
+        ...source.totals,
+        result: {
+          ...source.totals.result,
+          known_kopecks: i === 0 ? "-9007199254740993" : i === 1 ? "9007199254740992" : "1",
+          coverage: i === 0 ? ("partial" as const) : ("complete" as const),
+        },
+      },
+    },
+    holdings: [],
+  }));
+  const page = (n: number) =>
+    selectResults(rows, new URLSearchParams(`filter=known&order=impact&page=${n}`), []);
+  expect(
+    page(1)
+      .visible.slice(0, 2)
+      .map((r) => r.group.id),
+  ).toEqual(["0", "1"]);
+  expect(page(1).visible).toHaveLength(25);
+  expect(page(2).visible).toHaveLength(2);
+  expect(page(2).totals).toEqual(page(1).totals);
+  expect(page(2).totals?.result).toMatchObject({ known_kopecks: "24", coverage: "partial" });
 });

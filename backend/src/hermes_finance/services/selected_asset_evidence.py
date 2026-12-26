@@ -25,6 +25,7 @@ class AssetValues:
     opening: int
     closing: int
     movements: tuple[XirrCashFlow, ...] = ()
+    account_ids: tuple[int, ...] = ()
 
 
 def security_values(session, cls, sources, account_ids, start, end):
@@ -104,7 +105,7 @@ def security_values(session, cls, sources, account_ids, start, end):
                             movements.append(XirrCashFlow(leg.date, leg.account_cash_kopecks))
             if closing - opening + sum(m.amount_kopecks for m in movements) != analysis.pnl.value:
                 return None
-            streams.append(AssetValues(opening, closing, tuple(movements)))
+            streams.append(AssetValues(opening, closing, tuple(movements), (account,)))
     q = (
         select(
             PositionSnapshot.account_id,
@@ -220,7 +221,7 @@ def deposit_values(session, account_ids, start, end):
                 return None
             movements.extend(legs)
             prior = current
-        streams.append(AssetValues(opening, prior.balance_kopecks, tuple(movements)))
+        streams.append(AssetValues(opening, prior.balance_kopecks, tuple(movements), (account_id,)))
     return streams
 
 
@@ -349,5 +350,5 @@ def gold_values(session, account_ids, start, end, *, match_full_snapshots=False)
                     return None
                 amount = int(event["amount_kopecks"]) * (-1 if event["side"] == "BUY" else 1)
                 movements.append(XirrCashFlow(day, amount - int(event["separate_fee_kopecks"])))
-        streams.append(AssetValues(opening, closing, tuple(movements)))
+        streams.append(AssetValues(opening, closing, tuple(movements), (key[0],)))
     return streams

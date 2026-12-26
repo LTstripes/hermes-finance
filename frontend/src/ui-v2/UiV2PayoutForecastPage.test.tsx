@@ -1,10 +1,11 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router";
+import { BrowserRouter, MemoryRouter } from "react-router";
 import { beforeEach, expect, it, vi } from "vitest";
 
 import { listAccounts } from "../api/accounts";
+import { getCashFlowLadder } from "../api/cashFlowLadder";
 import { listExpectedFlows } from "../api/expectedFlows";
 import { getInstrumentMapping } from "../api/instrumentMappings";
 import { listInstruments } from "../api/instruments";
@@ -19,13 +20,16 @@ import {
   type PayoutPreview,
   previewPayouts,
   previewPayoutsBatch,
+  refreshDraftPayouts,
 } from "../api/payouts";
 import { listPositions } from "../api/positions";
 import type { CloseReadiness, PositionSnapshot, ReportingMonth } from "../api/types";
 import { createQueryClient } from "../queryClient";
 import UiV2PayoutForecastPage from "./UiV2PayoutForecastPage";
+import { localDay } from "./payoutPeriod";
 
 vi.mock("../api/accounts", () => ({ listAccounts: vi.fn() }));
+vi.mock("../api/cashFlowLadder", () => ({ getCashFlowLadder: vi.fn() }));
 vi.mock("../api/instrumentMappings", () => ({ getInstrumentMapping: vi.fn() }));
 vi.mock("../api/instruments", () => ({ listInstruments: vi.fn() }));
 vi.mock("../api/months", () => ({
@@ -42,6 +46,7 @@ vi.mock("../api/payouts", () => ({
   applyPayouts: vi.fn(),
   listPayoutCalendar: vi.fn(),
   getPayoutRefreshStatus: vi.fn(),
+  refreshDraftPayouts: vi.fn(),
 }));
 
 const draftMonth = {
@@ -189,6 +194,7 @@ const previewFixture: PayoutPreview = {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.mocked(getCashFlowLadder).mockRejectedValue(new Error("No synthetic ladder"));
   vi.mocked(getDraftPayoutContext).mockImplementation(async (monthId) => ({
     reporting_month_id: monthId,
     snapshot_date:
@@ -362,6 +368,228 @@ it("does not call the provider on mount; local calendar loads without preview", 
   expect(applyPayouts).not.toHaveBeenCalled();
   // Preview is still idle: explicit button is required.
   expect(screen.getByRole("button", { name: "Проверить выплаты T-Invest" })).toBeInTheDocument();
+});
+
+it.each([14, 30])(
+  "reopens the refreshed %i-day window on the same client without a global write notification",
+  async (days) => {
+    const client = createQueryClient();
+    const route = `/v2/data/payouts?month=8&payoutStart=report&payoutRange=${days}`;
+    window.history.replaceState(null, "", route);
+    const mount = () =>
+      render(
+        <QueryClientProvider client={client}>
+          <BrowserRouter>
+            <UiV2PayoutForecastPage />
+          </BrowserRouter>
+        </QueryClientProvider>,
+      );
+    let amount = "100.00";
+    const item = () => ({
+      ...calendarFixture[0].items[0],
+      expected_date: "2026-08-02",
+      expected_net_amount: money(amount),
+    });
+    vi.mocked(listPayoutCalendar).mockImplementation(
+      async () =>
+        [
+          {
+            ...calendarFixture[0],
+            month: 8,
+            coupon: money(amount),
+            passive_net: money(amount),
+            items: [item()],
+          },
+        ] as never,
+    );
+    vi.mocked(getCashFlowLadder).mockImplementation(async () => {
+      const window = {
+        from_date: closedMonth.snapshot_date,
+        to_date: days === 14 ? "2026-08-14" : "2026-08-30",
+        passive_income: money(amount),
+        redemption_principal: money("0.00"),
+        items: [item()],
+      };
+      return {
+        as_of_date: closedMonth.snapshot_date,
+        forecast_version: "v1",
+        months: [],
+        upcoming_14_days: window,
+        upcoming_30_days: window,
+      } as never;
+    });
+    vi.mocked(getDraftPayoutContext).mockResolvedValue({
+      reporting_month_id: 8,
+      status: "closed",
+      snapshot_date: closedMonth.snapshot_date,
+      eligible_positions: 1,
+      items: [],
+      context_digest: "a",
+      view_digest: "b",
+    });
+    vi.mocked(refreshDraftPayouts).mockImplementation(async () => {
+      amount = "300.00";
+      return {
+        reporting_month_id: 8,
+        readback_digest: "b",
+        items: [],
+        summary: { updated: 1, unchanged: 0, unsupported: 0, needs_review: 0, error: 0 },
+      };
+    });
+    const first = mount();
+    const total = () =>
+      screen.getByRole("region", { name: "Основной прогноз" }).querySelector("dd");
+    await waitFor(() => expect(total()).toHaveTextContent("100 ₽"));
+    fireEvent.click(screen.getByRole("button", { name: "Обновить прогноз Т-Инвест" }));
+    await waitFor(() => expect(total()).toHaveTextContent("300 ₽"));
+    first.unmount();
+    mount();
+    expect(await screen.findByRole("table", { name: /Выплаты за/ })).toHaveTextContent("300 ₽");
+    expect(total()).toHaveTextContent("300 ₽");
+    expect(refreshDraftPayouts).toHaveBeenCalledTimes(1);
+  },
+);
+
+it.each(["principal", "zero", "outside", "later"] as const)(
+  "only shows supported calendar amounts for %s",
+  async (mode) => {
+    const hasCoupon = mode === "zero";
+    const item = {
+      ...calendarFixture[0].items[hasCoupon ? 0 : 2],
+      expected_date: "2026-08-02",
+      expected_net_amount: money(hasCoupon ? "0.00" : "1000.00"),
+    };
+    const disputed = mode === "outside" ? [] : [mode === "later" ? "2026-08-14" : "2026-08-13"];
+    const principal = money(hasCoupon ? "0.00" : "1000.00");
+    const window = {
+      from_date: closedMonth.snapshot_date,
+      to_date: "2026-08-14",
+      passive_income: money("0.00"),
+      redemption_principal: principal,
+      items: [item],
+    };
+    vi.mocked(listPayoutCalendar).mockResolvedValue([
+      {
+        ...calendarFixture[0],
+        month: 8,
+        items: [item],
+        actual_attribution_coverage: disputed.length ? "unknown" : "complete",
+        passive_net: money("0.00"),
+        redemption: principal,
+      },
+    ] as never);
+    vi.mocked(getCashFlowLadder).mockResolvedValue({
+      as_of_date: closedMonth.snapshot_date,
+      forecast_version: "v1",
+      months: [],
+      upcoming_14_days: window,
+      upcoming_30_days: window,
+      period: {
+        from_date: closedMonth.snapshot_date,
+        to_date: "2027-07-31",
+        source_to_date: mode === "outside" ? "2026-08-05" : "2027-07-31",
+        unknown_months: disputed.length ? ["2026-08"] : [],
+        unresolved_dates: disputed,
+        earlier_items: [],
+        final_month_items: [],
+      },
+    } as never);
+    show("?month=8&payoutStart=report&payoutRange=14");
+    await screen.findByRole("table", { name: /за 14 дней/ });
+    const main = screen.getByRole("region", { name: "Основной прогноз" });
+    const totals = main.querySelectorAll("dd");
+    expect(totals[0]).toHaveTextContent(hasCoupon || mode === "later" ? "≈ 0 ₽" : "—");
+    expect(totals[2]).toHaveTextContent(hasCoupon ? "—" : "1 000 ₽");
+    if (mode === "later")
+      expect(main).not.toHaveTextContent(
+        /Полнота выплат неизвестна|Часть выплат требует сверки|Полнота неизвестна/,
+      );
+  },
+);
+
+it("opens another saved version without changing origin or range and carries it back to Income", async () => {
+  show("?month=8&payoutRange=14");
+  await openDetails();
+  fireEvent.change(screen.getByLabelText("Версия прогноза"), { target: { value: "v2" } });
+  await waitFor(() =>
+    expect(listPayoutCalendar).toHaveBeenLastCalledWith(8, "v2", undefined, false, localDay()),
+  );
+  await waitFor(() =>
+    expect(getCashFlowLadder).toHaveBeenLastCalledWith(
+      8,
+      expect.anything(),
+      false,
+      localDay(),
+      "v2",
+    ),
+  );
+  expect(screen.getByRole("button", { name: "14 дней" })).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByRole("button", { name: "От сегодня" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  expect(screen.getByText(/Сохранённая версия «v2»/)).toBeVisible();
+  const overview = within(
+    screen.getByRole("navigation", { name: "Разделы дохода и планов" }),
+  ).getByRole("link", { name: "Обзор" });
+  const params = new URL(overview.getAttribute("href") ?? "", "http://localhost").searchParams;
+  expect(Object.fromEntries(params)).toEqual({
+    month: "8",
+    forecast: "history",
+    payoutStart: "today",
+    payoutRange: "14",
+    payoutVersion: "v2",
+  });
+  expect(applyPayouts).not.toHaveBeenCalled();
+});
+
+it("keeps the selected range but starts another saved report on its own date", async () => {
+  show("?month=8&payoutRange=14&payoutStart=today");
+  await screen.findByRole("region", { name: "Основной прогноз" });
+  fireEvent.change(screen.getByLabelText("Отчётный месяц"), { target: { value: "7" } });
+  await waitFor(() => expect(listPayoutCalendar).toHaveBeenLastCalledWith(7, "v1"));
+  expect(await screen.findByRole("button", { name: "14 дней" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  expect(screen.getByRole("button", { name: "От даты отчёта" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+});
+
+it("ignores a late report-date calendar after returning to today", async () => {
+  vi.mocked(getPayoutRefreshStatus).mockResolvedValue({
+    reporting_month_id: 8,
+    positions_changed: 0,
+    items: [],
+  });
+  show("?month=8");
+  await screen.findByRole("table", { name: /^Выплаты/ });
+  let finish!: (rows: Awaited<ReturnType<typeof listPayoutCalendar>>) => void;
+  vi.mocked(listPayoutCalendar)
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    )
+    .mockResolvedValueOnce([]);
+  fireEvent.click(screen.getByRole("button", { name: "От даты отчёта" }));
+  await waitFor(() =>
+    expect(listPayoutCalendar).toHaveBeenLastCalledWith(8, "v1", undefined, true),
+  );
+  expect(screen.queryByRole("table", { name: /^Выплаты/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "От сегодня" }));
+  await waitFor(() => expect(listPayoutCalendar).toHaveBeenCalledTimes(3));
+  expect(listPayoutCalendar).toHaveBeenLastCalledWith(8, "v1", undefined, true, localDay());
+  await act(async () => finish(structuredClone(calendarFixture) as never));
+  expect(screen.getByRole("button", { name: "От сегодня" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  expect(screen.queryByRole("table", { name: /^Выплаты/ })).toBeNull();
+  expect(previewPayouts).not.toHaveBeenCalled();
+  expect(applyPayouts).not.toHaveBeenCalled();
 });
 
 it("shows payments while status is pending and ignores it after a report change", async () => {
@@ -1430,15 +1658,24 @@ it.each(["?month=8", "?month=8&from=monthly-close-v2&monthId=8&step=future_payou
     show(query);
     const calendar = await screen.findByRole("region", { name: "Основной прогноз" });
     expect(calendar).toBeVisible();
-    expect(within(calendar).getByText("Полнота неизвестна; известная часть")).toBeVisible();
+    expect(
+      within(calendar).getByText("Полнота неизвестна. Показаны только известные выплаты."),
+    ).toBeVisible();
     expect(calendar).toHaveTextContent("Июль 2026");
     expect(calendar).toHaveTextContent("0 выплат");
-    expect(calendar).toHaveTextContent("Прогноз дохода · купоны и дивиденды≈ 0");
-    expect(calendar).toHaveTextContent("≈ 0 ₽");
+    expect(calendar).toHaveTextContent("Прогноз дохода · купоны и дивиденды—");
+    expect(calendar).not.toHaveTextContent("≈ 0 ₽");
     expect(calendar).not.toHaveTextContent("999");
     if (query.includes("from="))
       expect(listPayoutCalendar).toHaveBeenCalledWith(closedMonth.id, "v1");
-    else expect(listPayoutCalendar).toHaveBeenCalledWith(closedMonth.id, "v1", undefined, true);
+    else
+      expect(listPayoutCalendar).toHaveBeenCalledWith(
+        closedMonth.id,
+        "v1",
+        undefined,
+        true,
+        localDay(),
+      );
     expect(screen.getByRole("button", { name: "Подробности" })).toHaveAttribute(
       "aria-expanded",
       "false",

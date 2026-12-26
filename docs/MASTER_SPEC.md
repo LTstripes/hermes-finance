@@ -150,10 +150,11 @@ Reporting month and snapshot date are separate identities. A month may contain a
 Повтор того же содержимого, в том числе после переименования, не меняет данные.
 Технические строки сохраняются и показываются свёрнутым количеством.
 После применения экран подтверждает результат отдельным чтением месяца.
-Открытые исключения доступны по действию «Разобрать». Из разбора можно перейти
-в «Настройки → Категории и правила», изменить тип и название категории,
-объединить категории, удалить правило продавца или отменить связь с записью
-месяца. Обратная ссылка восстанавливает выбранный месяц и фильтры разбора.
+Открытые исключения доступны по действию «Разобрать». Из разбора ссылка
+«Категории и правила» сразу открывает правила по продавцам. Действие
+«Изменить категорию» из расходов за месяц открывает строку этой категории.
+При возврате в расходы по ссылке или кнопкой «Назад» восстанавливаются
+месяц, фильтры, положение на странице и фокус на исходной ссылке.
 
 Для Сбера подходит исходный PDF с текстовым слоем за один или несколько месяцев.
 Предпросмотр проверяет весь документ, показывает остатки и обороты выбранного
@@ -241,7 +242,32 @@ previews and actual payout reconciliation retain their existing authority.
 
 В деталях ожидаемого дивиденда объявленная сумма сравнивается со стоимостью покупки оставшихся акций по FIFO и с последней сопоставимой рыночной оценкой на дату снимка. Для каждой базы нужны тот же счёт и количество. Проценты относятся к одной выплате. Дата оценки и дата количества показаны отдельно. Для свежих данных выберите «Проверить в Т-Инвестициях». Для купона и полученной выплаты также можно посмотреть долю к подтверждённой стоимости покупки и долю к рыночной оценке на указанную дату. Сравниваются позиции на одном счёте в одной валюте. Отдельная комиссия исключена. Учёт НКД в покупке и рыночной оценке показывается раздельно. При недоказанном составе суммы покупки процент относится к подтверждённой сумме сделки с пометкой о неизвестном учёте НКД. У каждой выплаты видны её статус и доступность данных для расчёта.
 
-Under **Доходы → Выплаты**, the saved calendar keeps all dated income and principal repayments in the rolling year starting on the snapshot date. The last partial month remains selectable even if the year spans thirteen calendar months. The ladder supplies estimates for its own twelve monthly buckets only. Dated interest and monthly deposit estimates stay separate where they may overlap. An absent deposit snapshot is distinct from a known zero rate. The 30-day view uses the backend window with its exclusive upper bound and account-level estimate exclusions. The selected month or 30-day view survives a visit to a linked instrument. Concentration and largest payers use the report's twelve-month schedule. The caveat names the snapshot date and tax limitation. Without an explicit month, the page selects the latest CLOSED report; invalid explicit month parameters never fall back silently. **Требует внимания** lists missing mappings, conflicts, incomplete or unavailable forecasts; the last forecast date comes from backend evidence and stays explicitly unknown when absent. Failed reloads retain the previously loaded calendar and its date in the same month/version. **Обновить прогноз Т-Инвест** uses eligible saved positions from the latest CLOSED snapshot or the selected DRAFT. It shows the quantity date, last successful check and position-specific issues. A verified calendar with no events is a valid result. The latest CLOSED page opens the current reference forecast by default and links to the forecast saved at Close. Current Income planning and the cash-flow ladder use the reference schedule. **Перечитать календарь** reloads saved data locally; provider preview, explicit selected-row Apply, diagnostics and manual editing live in the one-click disclosure. Monthly broker statements and payout PDFs are uploaded only through the Month workspace's **Брокерские выписки** intake. The forecast page retains its separate multi-month statement preview and selected-row apply at #statement-import; this route is not a second monthly upload point. The importer keeps its explicit month scope and CLOSED protection.
+Under **Доходы → Выплаты**, the latest CLOSED reference forecast starts on
+the browser's local day by default. Opening an archived forecast starts on the
+report's snapshot date. **От сегодня** and **От даты отчёта** change only the
+viewing interval. Both pages display its first and last calendar days, the source
+snapshot and available evidence of freshness. Overdue plans without evidence
+of receipt remain available separately. A confirmed plan or a past due date
+does not establish payment. An empty schedule with uncertain coverage has no
+known amount. Any part of the interval beyond the saved forecast horizon is flagged.
+
+The Income overview defaults to 30 days and shows up to five nearest dated
+payments. **Все выплаты** opens the same forecast, start and range. Both views
+total the entire selection and keep principal separate. The 14- and 30-day
+windows count the first day and use the backend's account-level exclusions for
+estimated interest. The standalone calendar defaults to a rolling year. Its
+last partial month remains selectable even if the year spans thirteen calendar
+months. The ladder supplies estimates for its own twelve monthly buckets only.
+Dated interest and monthly deposit estimates stay separate where they may
+overlap. An absent deposit snapshot is distinct from a known zero rate. Explicit
+selections survive navigation between views and a visit to a linked instrument.
+The selected saved forecast version follows the payout window. The rest of
+Income uses the latest CLOSED plan. A disputed receipt flags only the affected
+dates. Past disputes remain visible without including their amounts in totals.
+For incomplete periods, a principal-only event cannot establish zero income
+and an income-only event cannot establish zero principal.
+
+Concentration and largest payers use the report's twelve-month schedule. The caveat names the snapshot date and tax limitation. Without an explicit month, the page selects the latest CLOSED report; invalid explicit month parameters never fall back silently. **Требует внимания** lists missing mappings, conflicts, incomplete or unavailable forecasts; the last forecast date comes from backend evidence and stays explicitly unknown when absent. Failed reloads retain the previously loaded calendar and its date in the same month/version. **Обновить прогноз Т-Инвест** uses eligible saved positions from the latest CLOSED snapshot or the selected DRAFT. It shows the quantity date, last successful check and position-specific issues. A verified calendar with no events is a valid result. The latest CLOSED page opens the current reference forecast by default and links to the forecast saved at Close. Current Income planning and the cash-flow ladder use the reference schedule. **Перечитать календарь** reloads saved data locally; provider preview, explicit selected-row Apply, diagnostics and manual editing live in the one-click disclosure. Monthly broker statements and payout PDFs are uploaded only through the Month workspace's **Брокерские выписки** intake. The forecast page retains its separate multi-month statement preview and selected-row apply at #statement-import; this route is not a second monthly upload point. The importer keeps its explicit month scope and CLOSED protection.
 
 Start with the selected reporting month and its snapshot date. Manual facts, full source documents and provider observations have different authority. The supported source flow is: unchanged original → zero-write Preview → explicit identity/mapping review or durable non-economic journal → strict financial DRAFT Apply → ACK → independent GET → readiness review → explicit Close. A journal Save preserves observations and decisions; it creates no financial positions, cash, income, flows or accepted financial receipt.
 
@@ -276,9 +302,20 @@ and the application. Each card opens its existing action or detail screen.
 The overview also links to planning, taxes and benchmark comparison.
 Source diagnostics, backup confirmation and export choices stay available.
 Unavailable reads never become zero counts or an assertion that no backups exist.
-The existing detail pages keep **Обзор**, **Счета и инструменты**, **Источники данных**,
-**Экспорт и копии**, **Приложение**. Source intake remains at its existing address
-and is linked from **Приложение → Диагностика**. The source page keeps `/v2/data`.
+Each detail page links to **Обзор** and the same six card destinations, highlighting
+the current one on direct entry. **Резервная копия** and **Отчёт для AI** use
+the existing backup and export anchors on **Экспорт и копии**. Source intake
+remains linked from **Приложение → Диагностика** and highlights **Источники данных**.
+The source page keeps `/v2/data`.
+
+**Категории и правила** uses one page at `/v2/data/rules`. **Категории**
+supports search by name, type or bank alias, rename, type changes and merging.
+**Правила по продавцам** (`rules=merchants`) supports seller and category search
+and confirmed deletion. **Связи с месяцем** (`rules=links`) supports search by
+month or entry name and explicit unlinking. Each tab has its own local search
+and reset. An empty list and no matches are distinct. Navigation with an
+unfinished rename asks before discarding it. Selecting a tab submits no form.
+
 **Данные отчётного месяца →** links open `/v2/close?month=id`. The separate manual
 editor remains available while its explicit verified reread/remount action has
 no equivalent in the month panels.
@@ -526,6 +563,12 @@ backend-результат на дату снимка и ведёт к инст�
 Обзор месяца показывает «Результат бумаг за месяц» отдельным ленивым чтением, отдельно от
 изменения капитала и пассивного дохода. Неполный итог подписан «известная часть»,
 оценка — «оценка по выпискам», отсутствие данных — прочерк с одной причиной.
+Это результат бумаг по выпискам без процентов вкладов и физического золота.
+В закрытом месяце «Изменение капитала за месяц» раскрывает расчёт по отчёту
+и переходы к «Изменению» и сверке расходов. У долга по кредитке своя подпись,
+в том числе при нулевом остатке. Прочие долги не относятся к кредитке.
+Стоимость недвижимости, остаток ипотеки и ежемесячный платёж по договору
+показаны отдельно. Фактические списания проверяются по дневнику расходов.
 
 Если для включённой позиции известна только цена после даты снимка, история оставляет пропуск. Покрытие ипотеки, прогресс цели по капиталу и сценарии показывают, когда для расчёта не хватает оценки на нужную дату.
 
@@ -768,22 +811,36 @@ decomposition; Capital uses the flow bridge with a legacy fallback.
 В «Составе» раскрываются три показателя. «Ликвидный капитал» показывает активы и
 включённые обязательства. «Доступно сразу» использует тот же резерв на дату снимка,
 что и раздел доходов. В него входят доступный сразу ликвидный резерв и свободный
-остаток после подтверждённых обязательств. Неподтверждённые условия отмечаются.
+остаток после подтверждённых обязательств. В расшифровке видны учтённые суммы,
+исключённые вклады и денежные остатки с причинами исключения. При неполных
+сведениях видна только подтверждённая часть. Отсутствие данных отличается от нуля.
 В «Крупнейшей позиции» доступны пять крупнейших позиций по данным распределения.
 Деньги и вклады исключены из рейтинга, доли относятся ко всем ликвидным активам.
+При неполном охвате счетов карточка и её расшифровка показывают известные
+суммы и объясняют, почему доли позиций и всего топ-5 неизвестны.
 Недвижимость, ипотека и её покрытие показаны отдельно.
 
-Столбцы состава и таблица по месяцам переключаются между суммами и долями за
-3, 12 месяцев и всю историю. Пропуск остаётся видимым. Одна таблица «Счета и
-позиции» переключается между классами и счетами. Суммы и доли групп берутся
-из распределения. В группе раскрываются три крупнейшие ненулевые позиции
+В «Составе портфеля» по умолчанию открыта «История». Столбцы и таблица по месяцам
+переключаются между суммами и долями за 3, 12 месяцев и всю историю. Пропуск
+остаётся видимым. «На дату» показывает снимок выбранного отчёта. Кольцевая
+диаграмма и легенда используют те же классы, суммы и доли, что и таблица позиций.
+База долей — ликвидные активы до вычета долгов. При нулевой или неполной базе
+либо неполном распределении вместо кольца показаны доступные суммы и пояснение.
+Выбор сектора или строки легенды открывает позиции класса. Доступны стрелки,
+Enter и касание.
+
+Таблица «Счета и позиции» переключается между классами и счетами. Суммы и доли
+групп берутся из распределения. В группе раскрываются три крупнейшие ненулевые позиции
 и остальные по запросу. Ссылка с фильтром раскрывает подходящие группы.
 «Доли, выплаты и погашения» сохраняют прежние возможности распределения и месяц.
 
 Рядом со стоимостью и долей доступны денежные результаты за выбранный месяц и
 12 месяцев вплоть до позиции. У каждого периода свой итог. Нажатие на сумму
 открывает «Доходность» с тем же периодом и соответствующим фильтром или позицией.
-У выбывшей позиции может быть результат без текущей стоимости. Самостоятельные
+«Закрытые и пустые позиции» раскрываются отдельно. Счётчик показывает число
+строк, рядом отмечены периоды с известным результатом, включая ноль. Подтверждённое
+закрытие, нулевая стоимость и отсутствие оценки в снимке различаются. Переходы
+за оба периода и итоги сохраняются при группировке по классам и счетам. Самостоятельные
 снимки вклада различаются по счёту и дате, совпадение названий их не объединяет.
 Название бумаги открывает подробную карточку с возвратом к отбору и прокрутке.
 
@@ -795,17 +852,39 @@ decomposition; Capital uses the flow bridge with a legacy fallback.
 готовой разбивки изменений показываются доступные суммы на границах.
 В месячном графике отдельно видны личные накопления и результат активов.
 
+В «Разборе» Обзора, на вкладке «Изменение» и в закрытом месяце доходы
+и расходы раскрываются за один и тот же месяц. Заработок, кэшбэк и прочие
+поступления за вычетом расходов дают личные накопления. В этой разбивке
+пассивный доход, включая проценты вкладов, входит в «От активов» вместе
+с изменением брокерских счетов без повторного учёта выплат и переоценкой
+физического золота. В водопаде за месяц пассивный доход уже в потоке месяца.
+Разница оценки и необъяснённый остаток идут отдельно. При полной сверке
+достаточно короткого статуса с раскрытием. Итоги по инструментам и бумагам
+могут иметь другой охват и не прибавляются к изменению капитала.
+
+Изменение остатков по классам показано до вычета долгов, даже если результат
+по инструменту неизвестен. В сверке по связанным счетам за последний месяц
+суммы счетов, связанных с кредиткой на обе даты, исключены из строк денег и
+депозитов и показаны вместе с долгом один раз. Эти две разбивки не складываются.
+
 Home keeps reconciliation in «Разбор» and
 shows readable RUB vertical axes on portfolio/passive-income graphs, including
 zero and negative observations with unchanged exact tooltips.
 
-Income opens with **Доход в месяц**, **Покрытие расходов** and **Ждём за 30 дней**.
+Income opens with **Доход в месяц**, **Покрытие обязательных расходов** and **Ждём за 30 дней**.
 The selection switches one chart. Monthly facts, coverage and payments share
-keyboard navigation, exact tooltips and drill-downs. Coverage compares actual
-passive income with mandatory expenses in the latest closed month. The panel
-separates actual C03 coverage, projected coverage and the monthly shortfall.
+keyboard navigation, exact tooltips and drill-downs. Coverage compares passive
+income with recorded mandatory expenses in the latest closed month. **За месяц**
+uses one monthly fact, **В среднем** the actual C03 window and **Прогноз** the
+monthly C04 estimate. The headline shows the average and the monthly shortfall
+or surplus. A missing mandatory fact is shown as a dash. A recorded zero or
+offsetting adjustments show zero. Neither gives a coverage percentage.
+Statement dates alone do not establish complete expense classification.
+When diary expenses include other items, coverage refers only to those marked
+mandatory. Detail lists the reporting months, categories, matching monthly
+sources and annual forecast components as of the snapshot.
 The passive-income history retains its average and goal lines, month selection
-and sources. The 30-day total separates dated income from estimates included
+and sources. The selected payout total separates dated income from estimates included
 by the backend. Principal stays separate. The monthly forecast uses the ladder's
 snapshot-based estimate in place of dated interest. Its detail states the
 dated amount independently. Overview, payouts, goals, tax/IIS and scenarios
@@ -876,7 +955,25 @@ Exact historical performance uses historical membership, dated cash/in-kind cove
 сверка учитывает копейки до округления. Итог за период остаётся самостоятельным.
 
 Сортируемая таблица бумаг, вкладов и золота начинается с крупнейшего денежного
-результата. Полностью пустые колонки скрыты. В карточке видны стоимость и
+результата. «По влиянию» сравнивает известные суммы по модулю с сохранением
+знака. Суммы без оценки остаются внизу в обоих направлениях этой сортировки.
+Поиск по названию, тикеру из справочника или ISIN сочетается с фильтрами.
+«В плюсе», «В минусе», «Ноль» и «Без оценки» делят строки по знаку известной
+части до раскрытия счетов. «Известные» включает ноль. «Закрытые» показывает
+только подтверждённое закрытие по всем счетам бумаги или позиции в золоте.
+Эти строки уже входят в счётчики по знаку. Один ISIN даёт одну строку,
+каждая запись вклада на дату отчёта считается отдельно.
+
+Итог периода сохраняет выбранные счёт и класс активов. При поиске или
+фильтрации таблицы рядом показан итог выборки по всем её страницам. Строка
+без оценки не добавляет ноль. Ссылки из Обзора сохраняют отчёт и период,
+например `/v2/returns?view=results&month=7&months=12&filter=negative&order=impact#result-table`.
+Для `filter` доступны `positive`, `negative`, `zero`, `unknown`, `known` и `closed`.
+Без фильтра открываются все строки. Поиск `q`, порядок `order`, направление
+`asc` и страница `page` сохраняются в адресе. Полная карточка показывает
+границы выбранного в таблице периода рядом с охватом всей истории.
+
+Полностью пустые колонки скрыты. В карточке видны стоимость и
 её дата, купоны, дивиденды или проценты, «Изменение цены» с пояснением о
 продажах и итог. Выплаты учитываются один раз. Для одной бумаги на нескольких
 счетах доступны денежная сводка и расшифровка каждого счёта без общего процента
@@ -887,13 +984,30 @@ Exact historical performance uses historical membership, dated cash/in-kind cove
 границ периода и возможный двойной учёт объясняются отдельно. Если причина
 неизвестна, карточка сообщает только об исключении суммы.
 
-Годовая XIRR выбранного состава показывается при совпадении дат, классов,
-счетов и позиций с данными расчёта. Для интервала короче 365 дней рядом
-есть предупреждение о приведении к году и о том, что это не прогноз.
+В сводке при совпадении дат, классов, счетов и позиций видна TWRR за
+выбранный период. При расхождении количества бумаг или золота обе ставки
+скрыты до сверки. Сам по себе пропуск в истории выплат не мешает показать
+подтверждённые ставки. Рядом указаны обе даты оценок. Годовая XIRR доступна
+независимо от TWRR. Для интервала короче 365 дней у XIRR есть предупреждение
+о приведении к году и о том, что это не прогноз. Если точная TWRR
+недоступна, сводка сохраняет доступную годовую ставку и поясняет ограничение.
 Ставка вклада относится к условиям договора. «Подробнее о расчёте» показывает
 границы и охват XIRR и TWRR, причины пропусков, отдельно Дитца по выпискам
 всех брокерских счетов за отчётный месяц. Дополнительные действия ведут к
 обновлению сведений о бумагах, выбору состава и дат, истории и диагностике.
+
+«Доля вложений с полным результатом» показывает, какую часть стоимости
+выбранных бумаг, вкладов и золота на конец периода описывает полный денежный
+результат без допущений. Свободные деньги и долги исключены. В раскрытии
+видны обе суммы, позиции на каждом счёте, источники оценок и причины исключений.
+При неизвестной стоимости, пропущенном счёте или нулевой базе вместо процента
+видна причина. Если одна и та же позиция на одну дату по-разному оценена в
+закрытом отчёте и выписке, в расшифровке видны обе суммы. Доля недоступна.
+Денежный результат сохраняется, у доступных ставок указан источник оценки бумаг.
+Подтверждённое закрытие сохраняет денежный результат без веса на конец
+периода. У вклада учитывается конечный остаток, полнота процентов проверяется
+по счёту за все месяцы. Денежный остаток на счёте, даже нулевой, не заменяет
+остаток вклада. Поиск и фильтры таблицы не меняют сводку.
 
 **По составу** на экране «Доходность» показывает известный результат выбранных классов в рублях. Можно оставить все счета или выбрать один счёт, всю историю либо две даты оценок. Вклад каждого класса раскрывается до конкретной бумаги, записи вклада или позиции в физическом золоте. При переходе в карточку бумаги ссылка назад восстанавливает состав, счёт и период. Пустой выбор предлагает включить класс активов. Брокерский обзор и история по месяцам сохраняют собственный охват.
 
@@ -1431,6 +1545,13 @@ After preparing an Alfa depository income-payment PDF, the owner sees confirmed 
 
 Keep actual, forecast and hypothetical values visibly separate. Passive-income goal progress uses actual C03 eligible CLOSED-month rolling average; forecast shocks do not rewrite it. Goal target dates are deadlines, not evidence of a future trajectory; unchanged current value cannot justify an invented future achievement date. C8 owns formulas, eligibility, support states and scenario matrices.
 
+If C03 includes months after the selected snapshot, the passive-income card
+identifies the later observations and avoids dating attainment to the snapshot.
+Active capital and passive-income cards show the contribution needed by the
+deadline. A trial monthly amount on a card shares the same scenario with its
+calculator. Only a supplied amount can give a conditional date or difference
+from the required payment. Without a deadline a trial date is still possible.
+The inputs remain local to each card for the current report and reset on reload.
 The single contribution plan for an active capital or passive-income goal opens
 from its card or `/v2/income/goals?month=<report>&goal=<goal>`. It shows the selected-month base and
 snapshot, monthly payment (blank differs from zero), first date and explicit
@@ -1797,12 +1918,20 @@ Every read has explicit loading/error/empty/partial states. Failed or stale refr
 
 «Результат инвестиций» показывает известную часть результата по инструментам
 за последний закрытый месяц или 12 месяцев. Итог, выплаты и изменение цены
-раскрываются за один и тот же период. API отдаёт до двух положительных и двух
-отрицательных вкладов наибольшей величины, сумму остальных позиций и ограничения
-сопоставимости. Для одной бумаги доступны её счета. При переходе в «Портфель»
-передаются период и выбранный инструмент, при возврате восстанавливаются
-выбор и позиция на странице. У вклада активов в изменение капитала и у результата
-инвестиций разный охват. Складывать их нельзя.
+раскрываются за один и тот же период. «Вклад по классам» показывает суммы
+по бумагам, процентам по вкладам и золоту с точностью до копейки. Выплаты уже
+учтены. Признаки неполноты, оценки и пропусков объясняются вместе.
+
+Счётчики над рейтингом открывают в «Портфеле» строки за тот же отчёт и период
+по знаку известной суммы, включая ноль, либо строки без оценки. Единица
+подсчёта совпадает с таблицей «Доходность». Для одной бумаги доступны её
+счета. Переход из разбора бумаги в «Портфель» сохраняет выбранный инструмент
+и период. API отдаёт до двух сопоставимых положительных и двух отрицательных
+вкладов наибольшей величины и сумму остальных известных строк. Если рейтинг
+пуст, «Показать известные суммы» открывает все известные строки, включая
+частичные, оценочные и нулевые. При отсутствии оценок такой ссылки нет.
+Возврат восстанавливает выбор и позицию на странице. У вклада активов в
+изменение капитала и у результата инвестиций разный охват. Складывать их нельзя.
 
 Справа видны фактическая зарплата, премии и выплаты месяца в составе денежного
 дохода без подстановок, распределения премий и переоценки активов. Прочие

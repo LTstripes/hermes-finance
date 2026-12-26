@@ -8,6 +8,7 @@ import type {
   CapitalCompositionPoint,
   CapitalFlowBreakdown,
   ClosedReportComparison,
+  MonthlyCapitalChange,
   ReportingMonth,
 } from "../../api/types";
 import { SidePanel } from "../../components/ui/SidePanel";
@@ -15,11 +16,13 @@ import { formatDate, formatMonth } from "../../lib/format";
 import { queryKeys } from "../../queryClient";
 import { classMeta } from "../assetClasses";
 import { CapitalBridgeChart, type BridgeStep } from "../CapitalBridgeChart";
-import { GrowthBars, HistoryDetail, reasons } from "../CapitalGrowthHistory";
+import { CapitalScope } from "../CapitalContributions";
+import { assetPartial, GrowthBars, HistoryDetail, reasons } from "../CapitalGrowthHistory";
+import { capitalClassLabel, CapitalReconciliation } from "../CapitalReconciliation";
 import { useDiaryBasis } from "../DiaryBasis";
 import sheet from "../ReportSheet.module.css";
 import { Segmented } from "../SelectionIndicator";
-import { UiV2WidgetState } from "../UiV2StateBlocks";
+import { isQueryReady, UiV2WidgetState } from "../UiV2StateBlocks";
 import { moneyText, moneyDeltaText, moneyTone } from "../valueFormat";
 import { periodName } from "./investmentPresentation";
 import styles from "./Portfolio.module.css";
@@ -174,7 +177,7 @@ export function PortfolioChange({
   comparison,
   monthly,
   failed,
-  hasMonthly,
+  monthlyChange,
   previousId,
   loading,
   retry,
@@ -185,7 +188,7 @@ export function PortfolioChange({
   risk?: RiskAllocationResponse;
   deltas?: AssetAllocationPoint[] | null;
   comparison?: ClosedReportComparison;
-  hasMonthly: boolean;
+  monthlyChange?: MonthlyCapitalChange | null;
   previousId: number | null;
   failed: boolean;
   monthly: (basis: ReturnType<typeof useDiaryBasis>) => ReactNode;
@@ -206,15 +209,18 @@ export function PortfolioChange({
     context?.month === `${month.year}-${String(month.month).padStart(2, "0")}` ? context : null,
   );
   const data =
-    history.isSuccess && history.data.reporting_month_id === month.id ? history.data : undefined;
+    isQueryReady(history) && history.data?.reporting_month_id === month.id
+      ? history.data
+      : undefined;
   const last = data?.points.at(-1);
   const valid =
     last &&
+    last.months === 1 &&
     last.end_date === month.snapshot_date &&
     last.end.amount === current?.liquid_capital_net?.amount;
   const windows = valid ? (data?.windows.filter((w) => [6, 12].includes(w.months)) ?? []) : [];
   const period = months === 1 && valid ? last : windows.find((w) => w.months === months);
-  const monthlyReport = months === 1 && hasMonthly;
+  const monthlyReport = months === 1 && !!monthlyChange;
   const periods = [1, ...windows.map((w) => w.months)];
   const basis = monthlyReport
     ? monthBasis.adjusted
@@ -235,6 +241,22 @@ export function PortfolioChange({
       )
     : points.find((p) => p.snapshot_date === openingDate);
   const changes = monthlyReport ? deltas : null;
+  const growth = period?.[basis];
+  const flow = monthlyChange?.flow_breakdown;
+  const savings =
+    monthBasis.adjusted?.adjusted_personal_savings ?? comparison?.growth_sources?.personal_savings;
+  const residual = monthBasis.adjusted?.adjusted_unexplained ?? flow?.unexplained;
+  const assets = comparison?.growth_sources?.investment_and_passive_income_known_subtotal;
+  const matches =
+    !monthlyReport ||
+    ((!first ||
+      (period?.start_date === first.snapshot_date &&
+        period?.start.amount === first.liquid_capital_net?.amount)) &&
+      (!flow ||
+        (period?.start.amount === flow.start.amount && period.end.amount === flow.end.amount)) &&
+      (!savings || growth?.amounts.personal_savings.amount === savings.amount) &&
+      (!assets || growth?.amounts.assets_known.amount === assets.amount) &&
+      (!residual || growth?.amounts.unexplained.amount === residual.amount));
   const classes =
     changes?.map((d) => d.asset_class) ??
     (first ? current?.allocation.map((d) => d.asset_class) : []) ??
@@ -304,6 +326,28 @@ export function PortfolioChange({
           />
         </div>
       )}
+      {period && growth && matches && (
+        <details className={styles.options}>
+          <summary>
+            Личные накопления{growth.limitations.includes("expenses") && " (частично)"}{" "}
+            {moneyDeltaText(growth.amounts.personal_savings)} · От активов
+            {assetPartial(growth) && " (частично)"} {moneyDeltaText(growth.amounts.assets_known)} ·
+            Изменение{growth.limitations.includes("partial_capital") && " (частично)"}{" "}
+            {moneyDeltaText(period.change)}
+          </summary>
+          {monthlyReport && flow && (
+            <p>
+              На графике пассивный доход входит в доходы месяца. Здесь он перенесён из доходов в
+              результат активов. Итог тот же.
+            </p>
+          )}
+          <HistoryDetail period={period} growth={growth} />
+        </details>
+      )}
+      {monthlyReport && period && !matches && (
+        <p className={sheet.gapNote}>Данные месяца изменились. Обнови отчёт.</p>
+      )}
+      {(period || monthlyReport) && <CapitalScope />}
       {classes.length > 0 && (
         <section className={sheet.section}>
           <div className={sheet.sectionHead}>
@@ -312,18 +356,16 @@ export function PortfolioChange({
               Расчёт по счетам →
             </button>
           </div>
-          {first && (
-            <small className={sheet.muted}>
-              {formatDate(first.snapshot_date)} → {formatDate(month.snapshot_date)} · активы до
-              вычета долгов
-            </small>
-          )}
+          <small className={sheet.muted}>
+            {first && `${formatDate(first.snapshot_date)} → ${formatDate(month.snapshot_date)} · `}
+            Активы до вычета долгов. Остатки включают переводы и покупки.
+          </small>
           <dl className={styles.facts}>
             {classes.map((key) => (
               <div key={key}>
                 <dt>
                   <i className={styles.dot} style={{ backgroundColor: classMeta(key).color }} />
-                  {classMeta(key).label}
+                  {capitalClassLabel(key)}
                 </dt>
                 <dd>
                   {changes ? (
@@ -342,16 +384,19 @@ export function PortfolioChange({
               </div>
             ))}
           </dl>
+          {monthlyReport && comparison?.explanation && (
+            <CapitalReconciliation comparison={comparison} />
+          )}
         </section>
       )}
       <AccountDetails
         first={first}
         last={risk}
-        flow={monthlyReport ? comparison?.capital_change?.flow_breakdown : null}
+        flow={monthlyReport ? flow : null}
         open={accounts}
         onClose={() => showAccounts(false)}
       />
-      {bars.length > 0 && (
+      {matches && bars.length > 0 && (
         <section className={sheet.section}>
           <div className={sheet.sectionHead}>
             <h2>Накопления и результат активов</h2>

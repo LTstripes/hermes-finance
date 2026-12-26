@@ -484,7 +484,9 @@ describe("UiV2Shell native navigation", () => {
       ["Обзор", "/v2/data/overview"],
       ["Источники данных", "/v2/data"],
       ["Приложение", "/v2/data/app"],
-      ["Экспорт и копии", "/v2/data/files"],
+      ["Категории и правила", "/v2/data/rules"],
+      ["Резервная копия", "/v2/data/files#files-backups-title"],
+      ["Отчёт для AI", "/v2/data/files#files-exports-title"],
       ["Счета и инструменты", "/v2/data/catalogs"],
     ])
       expect(
@@ -493,9 +495,26 @@ describe("UiV2Shell native navigation", () => {
         }),
       ).toHaveAttribute("href", href);
     const settings = screen.getByRole("navigation", { name: "Разделы настроек" });
-    expect(within(settings).getAllByRole("link")).toHaveLength(5);
+    expect(within(settings).getAllByRole("link")).toHaveLength(7);
     for (const name of ["Отчётные месяцы", "Выплаты", "Разбор источника"])
       expect(within(settings).queryByRole("link", { name })).toBeNull();
+  });
+
+  it.each([
+    ["", "Резервная копия"],
+    ["#files-backups-title", "Резервная копия"],
+    ["#files-exports-title", "Отчёт для AI"],
+  ])("marks the exact files destination on direct entry %s", (hash, title) => {
+    render(
+      <MemoryRouter initialEntries={[`/v2/data/files?month=12${hash}`]}>
+        <UiV2DataSubnav active="files" />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole("link", { current: "page" })).toHaveTextContent(title);
+    expect(screen.getByRole("link", { name: "Категории и правила" })).toHaveAttribute(
+      "href",
+      "/v2/data/rules?month=12",
+    );
   });
 
   it.each(["?month=0", "?month=12&month=91"])(

@@ -7,11 +7,12 @@ import { SidePanel } from "../../components/ui/SidePanel";
 import { MetricStrip } from "../MetricStrip";
 import sheet from "../ReportSheet.module.css";
 import { displayCompactRate, periodLabel, samePeriod, unavailable } from "../returns/model";
-import { PortfolioRates, type SelectedRates } from "../returns/PortfolioRates";
+import { PortfolioRates, selectedRateReason, type SelectedRates } from "../returns/PortfolioRates";
 import { StatementReturns, type StatementMonth } from "../returns/StatementReturns";
 import { accountHref } from "../returns/overall";
 import { useReturnsInvalidated } from "../returns/useReturnsInvalidated";
 import { UiV2WidgetState } from "../UiV2StateBlocks";
+import { CoverageDetails, CoverageLabel } from "./CapitalCoverage";
 import { amountNote, amountText } from "./investmentPresentation";
 import styles from "./Portfolio.module.css";
 
@@ -68,11 +69,41 @@ type RateResponse = {
   performance?: SelectedRates;
   period: SelectedRates["period"];
   scopes: { id: string; account_id: number | null }[];
-  classes: { id: InvestmentAssetClass; items: { scope: string; isin: string | null }[] }[];
+  classes: {
+    id: InvestmentAssetClass;
+    items: {
+      id?: string;
+      scope: string;
+      isin: string | null;
+      period?: SelectedRates["period"];
+    }[];
+  }[];
 };
 
-/** The scope catalogue also includes unselected accounts. Only the grouped items
- * attest which classes and sources actually contributed to this response. */
+function compositionGap(window: InvestmentWindow) {
+  // The same ISIN and account can still describe different quantities.
+  // Partial income alone says nothing about which holdings were valued.
+  const reasons = new Set(window.totals.result.reason_codes);
+  for (const position of window.positions ?? []) {
+    for (const code of position.totals.result.reason_codes) reasons.add(code);
+  }
+  if (reasons.has("snapshot_return_quantity_conflict") || reasons.has("accepted_quantity_mismatch"))
+    return "Нужно сверить количество бумаг";
+  if (reasons.has("gold_quantity_mismatch") || reasons.has("gold_negative_running_quantity"))
+    return "Нужно сверить количество золота";
+  const coverage = window.capital_coverage;
+  if (
+    reasons.has("instrument_currency_or_type_conflict") ||
+    reasons.has("source_account_identity_mapping_conflict") ||
+    coverage?.reason === "conflict" ||
+    coverage?.parts.some((part) => part.status === "conflict")
+  )
+    return "Нужно сверить состав позиций";
+  return null;
+}
+
+/** The catalogue also includes unselected accounts. Match the calculation's
+ * actual participants and the items in the requested classes and sources. */
 export function matchingRates(
   data: RateResponse | undefined,
   window: InvestmentWindow,
@@ -86,10 +117,23 @@ export function matchingRates(
     !rates?.period ||
     !samePeriod(data.period, window.period) ||
     !samePeriod(rates.period, window.period) ||
-    !positions.length
+    !positions.length ||
+    compositionGap(window)
   )
     return null;
   if (asset && (data.classes.length !== 1 || data.classes[0].id !== asset)) return null;
+  // The historical selection can include an account with no instrument lines.
+  // Legacy responses lack this field. They still undergo all item checks below.
+  const members = new Set(positions.map((position) => position.account_id));
+  if (rates.twrr.value != null && rates.account_ids === null) return null;
+  if (
+    rates.account_ids &&
+    (members.has(null) ||
+      members.size !== rates.account_ids.length ||
+      new Set(rates.account_ids).size !== members.size ||
+      rates.account_ids.some((id) => !members.has(id)))
+  )
+    return null;
   const items = data.classes.flatMap((group) =>
     group.items.map((item) => ({ ...item, asset: group.id })),
   );
@@ -98,6 +142,9 @@ export function matchingRates(
     if (
       (account && position.account !== account) ||
       (asset && position.asset_class !== asset) ||
+      (rates.twrr.value != null &&
+        position.asset_class !== "deposit" &&
+        (!position.period || !samePeriod(position.period, window.period))) ||
       !data.scopes.some(
         (option) => option.id === position.scope && option.account_id === position.account_id,
       )
@@ -107,11 +154,16 @@ export function matchingRates(
       (item) =>
         item.scope === position.scope &&
         item.asset === position.asset_class &&
-        item.isin === position.isin,
+        item.isin === position.isin &&
+        (item.id === undefined ? item.isin !== null : item.id === position.id) &&
+        (item.period === undefined ||
+          (item.period && position.period && samePeriod(item.period, position.period))),
     );
     if (index < 0) return null;
     items.splice(index, 1);
   }
+  if (rates.twrr.value != null && rates.account_ids === undefined)
+    return { ...rates, twrr: { value: null, reason: "membership" } };
   return rates;
 }
 
@@ -126,8 +178,10 @@ export function ResultFigures({
   asset?: InvestmentAssetClass;
   children: React.ReactNode;
 }) {
-  const [panel, setPanel] = useState<"result" | "payouts" | "rates" | null>(null);
+  const [panel, setPanel] = useState<"result" | "payouts" | "rates" | "coverage" | null>(null);
   const { totals, period } = window;
+  const coverage =
+    window.capital_coverage?.valuation_date === period.end ? window.capital_coverage : null;
   const scopes = [...new Set(window.positions?.map((p) => p.scope))].sort();
   // The existing rate reader accepts native source scopes for securities.
   const search = new URLSearchParams();
@@ -149,6 +203,28 @@ export function ResultFigures({
   const matched =
     !invalidated && !rates.isError ? matchingRates(rates.data, window, account, asset) : null;
   const annual = matched?.xirr.value;
+  const twrr = matched?.twrr.value;
+  const valuationNote =
+    coverage?.parts.some((part) => part.status === "valuation_mismatch") &&
+    (twrr != null || annual != null)
+      ? matched?.security_basis === "statement"
+        ? "Оценка бумаг для ставок взята из выписок"
+        : matched?.security_basis === "snapshot"
+          ? "Оценка бумаг для ставок взята из закрытых отчётов"
+          : "Оценки бумаг в отчёте и выписке различаются"
+      : null;
+  const annualText =
+    annual == null
+      ? null
+      : (matched?.estimate ? "≈ " : "") +
+        displayCompactRate({ ...unavailable, value: annual, unit: "fraction" }, false);
+  const rateGap = rates.isError
+    ? "Не удалось загрузить ставки"
+    : matched
+      ? selectedRateReason(matched.twrr)
+      : scopes.length
+        ? (compositionGap(window) ?? "Не совпадают состав или даты расчёта")
+        : "Нет позиций за период";
   const shortPeriod =
     annual != null && Date.parse(period.end) - Date.parse(period.start) < 365 * 86400000;
   const monthStart = new Date(`${period.end}T00:00:00Z`);
@@ -235,34 +311,42 @@ export function ResultFigures({
             onSelect: () => setPanel("payouts"),
           },
           {
-            label: "Доходность · XIRR",
+            label:
+              twrr == null && annualText
+                ? "Доходность · XIRR годовых"
+                : "Доходность за период · TWRR",
             icon: <span aria-hidden="true">›</span>,
             value:
-              annual != null
-                ? (matched?.estimate ? "≈ " : "") +
-                  displayCompactRate({ ...unavailable, value: annual, unit: "fraction" }, false)
-                : rates.isFetching
-                  ? "…"
-                  : rates.isError
-                    ? "Ставка недоступна"
-                    : "По счетам",
-            note: shortPeriod
-              ? shortPeriodWarning
-              : annual != null
-                ? "Годовых · методы расчёта"
-                : "Ставки и охват расчёта",
+              twrr != null
+                ? displayCompactRate({ ...unavailable, value: twrr, unit: "fraction" })
+                : (annualText ?? (rates.isFetching ? "…" : "—")),
+            note: (
+              <>
+                <span>{periodLabel(period)}</span>
+                {twrr != null && annualText && <span>· XIRR годовых {annualText}</span>}
+                {valuationNote && <span>{valuationNote}</span>}
+                {twrr == null && !rates.isFetching && (
+                  <span>{annualText ? "TWRR за период недоступна" : rateGap}</span>
+                )}
+                {shortPeriod && <span>{shortPeriodWarning}</span>}
+              </>
+            ),
             onSelect: () => setPanel("rates"),
           },
         ]}
       >
+        <div className={styles.summaryActions}>
+          {coverage && (
+            <button type="button" className={styles.action} onClick={() => setPanel("coverage")}>
+              <CoverageLabel coverage={coverage} />
+            </button>
+          )}
+          <button type="button" className={styles.action} onClick={() => setPanel("rates")}>
+            Подробнее о расчёте →
+          </button>
+        </div>
         {children}
       </MetricStrip>
-      <div className={styles.footer}>
-        <button type="button" className={styles.action} onClick={() => setPanel("rates")}>
-          Подробнее о расчёте →
-        </button>
-        <small>Известный результат по активам. Выплаты повторно не прибавляются.</small>
-      </div>
       <SidePanel
         open={panel !== null}
         title={
@@ -270,17 +354,24 @@ export function ResultFigures({
             ? "Результат за период"
             : panel === "payouts"
               ? "Получено выплат"
-              : "Подробнее о расчёте"
+              : panel === "coverage"
+                ? "Доля вложений с полным результатом"
+                : "Подробнее о расчёте"
         }
         onClose={() => setPanel(null)}
       >
         <div className={styles.lines}>
-          <strong>Границы оценок · {periodLabel(period)}</strong>
-          {panel === "rates" ? (
+          {(panel !== "rates" || !matched) && (
+            <strong>Границы оценок · {periodLabel(period)}</strong>
+          )}
+          {panel === "coverage" && coverage ? (
+            <CoverageDetails window={window} coverage={coverage} />
+          ) : panel === "rates" ? (
             <>
               {matched ? (
                 <>
                   <PortfolioRates data={matched} />
+                  {valuationNote && <p>{valuationNote}.</p>}
                   {shortPeriod && <p>{shortPeriodWarning}</p>}
                 </>
               ) : rates.isFetching ? (
@@ -290,7 +381,8 @@ export function ResultFigures({
                   title={
                     rates.isError
                       ? "Не удалось загрузить ставки"
-                      : "Для XIRR и TWRR нужны подтверждённые оценки и движения выбранных счетов на эти даты."
+                      : (compositionGap(window) ??
+                        "Для XIRR и TWRR нужны подтверждённые оценки и движения выбранных счетов на эти даты.")
                   }
                   retry={rates.isError ? () => void rates.refetch() : undefined}
                 />
@@ -356,25 +448,26 @@ export function ResultFigures({
               подтверждённые данные за период.
             </p>
           )}
-          <h3>По счетам</h3>
-          {window.accounts?.map((group) => {
-            const amount = panel === "payouts" ? group.totals.payouts : group.totals.result;
-            const positions = window.positions?.filter((p) => p.account === group.id) ?? [];
-            const members = [...new Set(positions.map((p) => p.scope))];
-            return (
-              <div key={group.id}>
-                <div className={styles.footer}>
-                  <strong>{group.label}</strong>
-                  <ResultValue amount={amount} signed={panel !== "payouts"} />
+          {panel !== "coverage" && !!window.accounts?.length && <h3>По счетам</h3>}
+          {panel !== "coverage" &&
+            window.accounts?.map((group) => {
+              const amount = panel === "payouts" ? group.totals.payouts : group.totals.result;
+              const positions = window.positions?.filter((p) => p.account === group.id) ?? [];
+              const members = [...new Set(positions.map((p) => p.scope))];
+              return (
+                <div key={group.id}>
+                  <div className={styles.footer}>
+                    <strong>{group.label}</strong>
+                    <ResultValue amount={amount} signed={panel !== "payouts"} />
+                  </div>
+                  {members.map((scope) => (
+                    <Link key={scope} to={accountHref(scope, period)}>
+                      {scope.startsWith("source:") ? "Выписки и ставки" : "Расчёт по счёту"} →{" "}
+                    </Link>
+                  ))}
                 </div>
-                {members.map((scope) => (
-                  <Link key={scope} to={accountHref(scope, period)}>
-                    {scope.startsWith("source:") ? "Выписки и ставки" : "Расчёт по счёту"} →{" "}
-                  </Link>
-                ))}
-              </div>
-            );
-          })}
+              );
+            })}
         </div>
       </SidePanel>
     </>

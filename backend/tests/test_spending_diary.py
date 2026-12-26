@@ -200,6 +200,9 @@ def test_close_approved_diary_receipt_only_once_with_templates_refunds_and_reope
         after = client.get(path).json()
         assert after["changed"] and after["expense_delta_kopecks"] == 450
         assert after["report_kopecks"] == 100933
+        plan = client.get(f"/api/months/{month.id}/income-plan-overview").json()["summary"]
+        assert plan["expense_report_partial"] is True
+        assert plan["coverage"]["mandatory_expenses"]["amount"] == "300.00"
         assert diary_close.expense_comparisons(session, [month])[
             MONTH
         ] == diary_close.expense_comparison(session, month)

@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { type APIRequestContext, expect, type Page, test } from "@playwright/test";
 import type { PayoutCalendarMonth } from "../src/api/payouts";
 
 async function openForecastDetails(page: Page) {
@@ -265,3 +265,179 @@ for (const width of [1366]) {
     );
   });
 }
+
+async function seedPayoutPlan(request: APIRequestContext) {
+  const post = async (path: string, data: object) => {
+    const response = await request.post(`/api/${path}`, { data });
+    expect(response.ok(), await response.text()).toBe(true);
+    return response.json();
+  };
+  const money = (amount: string) => ({ amount, currency: "RUB" });
+  const snapshot = "2030-12-31";
+  const month = await post("months", { year: 2030, month: 12, snapshot_date: snapshot });
+  const instrument = await post("instruments", {
+    name: "Бумага для прогноза",
+    instrument_type: "bond",
+    isin: "RU000A000000",
+  });
+  const account = await post("accounts", { name: "Второй счёт", account_type: "iis" });
+  await post("deposits", {
+    reporting_month_id: month.id,
+    account_id: 1,
+    name: "Вклад с датой",
+    deposit_type: "deposit",
+    balance: money("100000.00"),
+    annual_rate: "12.00",
+  });
+  for (const [day, kind, id] of [
+    ["01-01", "coupon", 1],
+    ["01-02", "coupon", 1],
+    ["01-02", "coupon", account.id],
+    ["01-04", "interest", 1],
+    ["01-05", "redemption", 1],
+    ["01-06", "coupon", 1],
+    ["01-31", "coupon", 1],
+    ["02-01", "coupon", 1],
+  ]) {
+    const amount = kind === "redemption" ? "1000.00" : "100.00";
+    await post("expected-flows", {
+      reporting_month_id: month.id,
+      account_id: id,
+      instrument_id: instrument.id,
+      flow_type: kind,
+      expected_date: `2031-${day}`,
+      source_as_of_date: snapshot,
+      gross_amount: money(amount),
+      expected_tax_amount: money(day === "01-31" ? "13.00" : "0.00"),
+      expected_net_amount: money(day === "01-31" ? "87.00" : amount),
+      source: "manual",
+      forecast_version: "v1",
+      is_confirmed: day === "01-02",
+    });
+  }
+  await post("expected-flows", {
+    reporting_month_id: month.id,
+    account_id: 1,
+    instrument_id: instrument.id,
+    flow_type: "interest",
+    expected_date: "2031-01-06",
+    source_as_of_date: snapshot,
+    gross_amount: money("777.00"),
+    expected_tax_amount: money("0.00"),
+    expected_net_amount: money("777.00"),
+    source: "manual",
+    forecast_version: "v2",
+  });
+  await post(`months/${month.id}/close`, {});
+  return month.id;
+}
+
+test("income and payout calendar share dates, identities and full totals on a closed report", async ({
+  page,
+  request,
+}, testInfo) => {
+  test.setTimeout(90000);
+  const id = await seedPayoutPlan(request);
+  await page.clock.setFixedTime(new Date("2031-01-02T12:00:00Z"));
+  const writes: string[] = [];
+  const errors: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET" && request.url().includes("/api/")) writes.push(request.url());
+  });
+  page.on("pageerror", (error) => errors.push(error.message));
+  const panel = page.getByTestId("income-ladder-panel");
+  const forecast = page.getByRole("region", { name: "Основной прогноз" });
+  const dates = "02.01.2031 — 31.01.2031 включительно";
+  const checkWidth = async () =>
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1),
+    ).toBe(true);
+  for (const width of [1280, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.emulateMedia({
+      colorScheme: width === 1280 ? "light" : "dark",
+      reducedMotion: width === 1280 ? "no-preference" : "reduce",
+    });
+    await page.goto("/v2/income");
+    await expect(panel).toContainText(dates);
+    await expect(panel).toContainText("Первые 5 из 6");
+    await expect(panel.locator('[data-testid^="income-event-"]')).toHaveCount(5);
+    await expect(panel).toContainText("Прогноз дохода ≈ 487 ₽");
+    await expect(panel).toContainText("План подтверждён");
+    await expect(panel).toContainText("Второй счёт");
+    await expect(panel).toContainText("Дата прошла, поступление не подтверждено · 1");
+    await checkWidth();
+    await panel.screenshot({ path: testInfo.outputPath(`period-${width}.png`) });
+    const all = panel.getByRole("link", { name: "Все выплаты →" });
+    await all.focus();
+    await page.keyboard.press("Enter");
+    await expect(forecast).toContainText(dates);
+    const table = forecast.getByRole("table", { name: "Выплаты за 30 дней" });
+    await expect(table.locator("tbody tr")).toHaveCount(5);
+    await expect(table).toContainText("Налог 13 ₽");
+    await expect(table).not.toContainText("01.02.2031");
+    await expect(
+      forecast.getByRole("table", { name: "Возврат капитала за 30 дней" }),
+    ).toContainText("1 000 ₽");
+    await expect(forecast.locator("dd").first()).toHaveText("≈ 487 ₽");
+    await checkWidth();
+    await forecast.screenshot({ path: testInfo.outputPath(`calendar-${width}.png`) });
+    const security = table.getByRole("link").first();
+    await security.hover();
+    await security.click();
+    await page.waitForURL("**/v2/returns/instrument/RU000A000000?*");
+    await page.goBack();
+    await expect(forecast).toContainText(dates);
+    await page.reload();
+    await expect(forecast).toContainText(dates);
+    await page.goBack();
+    await expect(panel).toContainText(dates);
+    const short = panel.getByRole("button", { name: "14 дней" });
+    await short.focus();
+    await page.keyboard.press("Enter");
+    await expect(short).toBeFocused();
+    await expect(panel).toContainText("02.01.2031 — 15.01.2031");
+    await all.click();
+    await expect(forecast.locator("dd").first()).toHaveText("≈ 400 ₽");
+    await page.getByRole("link", { name: "Прогноз на момент закрытия" }).click();
+    await expect(forecast).toContainText("31.12.2030 — 13.01.2031");
+    await expect(forecast.locator("dd").first()).toHaveText("≈ 500 ₽");
+    await page.goBack();
+    await expect(forecast).toContainText("02.01.2031 — 15.01.2031");
+    await forecast.getByRole("button", { name: "От даты отчёта" }).click();
+    await expect(forecast).toContainText("31.12.2030 — 13.01.2031");
+    await page
+      .getByRole("navigation", { name: "Разделы дохода и планов" })
+      .getByRole("link", { name: "Обзор" })
+      .click();
+    await expect(panel).toContainText("31.12.2030 — 13.01.2031");
+    await expect(panel).toContainText("Прогноз дохода ≈ 500 ₽");
+  }
+  await page.route(
+    "**/api/months/*/cash-flow-ladder?*",
+    (route) => route.fulfill({ status: 503 }),
+    { times: 1 },
+  );
+  await page.goto(`/v2/data/payouts?month=${id}&payoutRange=30`);
+  await expect(forecast).toContainText("Оценка процентов и прогноз по дням недоступны");
+  await forecast.getByRole("button", { name: "Повторить" }).click();
+  await expect(forecast).toContainText(dates);
+  await openForecastDetails(page);
+  await page.getByLabel("Версия прогноза", { exact: true }).fill("v2");
+  await expect(forecast).toContainText(dates);
+  await expect(forecast.locator("dd").first()).toHaveText("≈ 777 ₽");
+  await page
+    .getByRole("navigation", { name: "Разделы дохода и планов" })
+    .getByRole("link", { name: "Обзор" })
+    .click();
+  await expect(panel).toContainText("версия «v2»");
+  await expect(panel).toContainText(dates);
+  await expect(panel).toContainText("Прогноз дохода ≈ 777 ₽");
+  await panel.getByRole("link", { name: "Все выплаты →" }).click();
+  await expect(forecast.locator("dd").first()).toHaveText("≈ 777 ₽");
+  await expect(forecast).toContainText(dates);
+  await page.getByRole("link", { name: "Текущий прогноз" }).click();
+  await expect(forecast.locator("dd").first()).toHaveText("≈ 487 ₽");
+  expect(writes).toEqual([]);
+  expect(errors).toEqual([]);
+});

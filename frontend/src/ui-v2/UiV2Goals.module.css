@@ -173,3 +173,35 @@
 .content :global(.goal-card__values) {
   grid-template-columns: repeat(auto-fit, minmax(min(108px, 100%), 1fr));
 }
+
+.trial {
+  display: grid;
+  margin-top: 10px;
+  gap: 8px;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+  font-size: var(--t-sm);
+}
+.trial label,
+.result > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+.trial label > span {
+  width: 132px;
+}
+.result {
+  display: grid;
+  gap: 6px;
+  color: var(--muted);
+}
+.result strong {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.result small {
+  font-size: var(--t-xs);
+}

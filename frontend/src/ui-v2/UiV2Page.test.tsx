@@ -1,4 +1,4 @@
-import { investmentResultsFixture } from "../test/investmentResultsFixture";
+import { investmentResultsFixture, mixedResults } from "../test/investmentResultsFixture";
 import { homeSpendingFixture } from "../test/homeSpendingFixture";
 import { totalIncomeFixture } from "../test/totalIncomeFixture";
 import { onlineManager, QueryClientProvider } from "@tanstack/react-query";
@@ -248,7 +248,7 @@ it("uses backend leaders and remainder and keeps the two window controls indepen
     "/v2/returns?view=results&month=91&months=12&instrument=isin%3ARU000SYN0001",
   );
   fireEvent.click(dialog.getByText("Закрыть"));
-  fireEvent.click(panel.getByRole("button", { name: /Ещё 1 позиция/ }));
+  fireEvent.click(panel.getByRole("button", { name: /Ещё 1 строка/ }));
   const others = within(screen.getByRole("dialog", { name: "Другие инструменты" }));
   expect(await others.findByText(/Центр/)).toBeVisible();
   expect(others.queryByText("Север")).toBeNull();
@@ -263,15 +263,92 @@ it("does not substitute a portfolio total for an instrument missing after a refr
   expect(dialog.queryByText("+12 600 ₽")).toBeNull();
 });
 
-it("rejects a changed leaderboard even when the later detail still has the same total", async () => {
-  const { mount, state } = setup();
+it.each(["leaders", "classes", "counts"])(
+  "rejects changed %s even when the later detail still has the same total",
+  async (field) => {
+    const { mount, state } = setup();
+    mount();
+    const panel = within(await screen.findByRole("region", { name: "Результат инвестиций" }));
+    const opener = await panel.findByText("Север");
+    const month = state.investments.windows[0];
+    if (field === "leaders") month.leaders.reverse();
+    if (field === "classes") delete month.class_results.stock;
+    if (field === "counts") {
+      month.sign_counts.positive--;
+      month.sign_counts.zero++;
+    }
+    fireEvent.click(opener);
+    expect(await screen.findByText(/Данные изменились/)).toBeVisible();
+    expect(screen.queryByText("Счёт 1")).toBeNull();
+  },
+);
+
+it("uses summary class amounts and row counts including unranked, closed and unknown rows", async () => {
+  const { mount, reads, state } = setup("/v2?homeResult=12");
+  const year = state.investments.windows[1];
+  mixedResults(year);
+  delete year.instruments;
+  delete year.positions;
+  delete year.accounts;
+  delete year.classes;
   mount();
   const panel = within(await screen.findByRole("region", { name: "Результат инвестиций" }));
-  const opener = await panel.findByText("Север");
-  state.investments.windows[0].leaders.reverse();
-  fireEvent.click(opener);
-  expect(await screen.findByText(/Данные изменились/)).toBeVisible();
-  expect(screen.queryByText("Счёт 1")).toBeNull();
+  const total = await panel.findByTestId("v2-home-returns-total");
+  expect(total).toHaveTextContent("≈ −144 501 ₽*");
+  expect(total).toHaveAccessibleName(/известная часть.*оценка/);
+  expect(panel.getByTitle(/−144\s500,97/)).toBeVisible();
+  const expand = panel.getByText("Вклад по классам");
+  fireEvent.click(expand);
+  if (!expand.parentElement) throw new Error("Missing class disclosure");
+  const classes = within(expand.parentElement);
+  expect(classes.getByText(/31.07.2030.*31.07.2031/)).toBeVisible();
+  expect(classes.getByText("Облигации").parentElement).toHaveTextContent("+255 000 ₽");
+  expect(classes.getByText("Проценты по вкладам").parentElement).toHaveTextContent("+500,01 ₽");
+  expect(classes.getByText("Золото").parentElement).toHaveTextContent("≈ −400 000,98 ₽*");
+  expect(classes.getByText("Акции").parentElement).toHaveTextContent("— нет данных");
+  expect(classes.queryByText("Прочее")).toBeNull();
+  expect(panel.getAllByRole("listitem")).toHaveLength(2);
+  expect(panel.getByRole("button", { name: /Ещё 3 строки/ })).toHaveTextContent("≈ −399 501 ₽");
+  const status = panel.getByText(/известная часть.*оценка.*нет данных/i, { selector: "summary" });
+  fireEvent.click(status);
+  expect(panel.getByText(/Нет закрытых отчётов за 1 мес/)).toBeVisible();
+  expect(panel.getByText(/В рейтинг входят только/)).toBeVisible();
+  expect(panel.getByText("6 строк")).toBeVisible();
+  expect(panel.getByText(/Каждая запись вклада/)).toBeVisible();
+  for (const [name, filter] of [
+    ["В плюсе 2", "positive"],
+    ["В минусе 2", "negative"],
+    ["Ноль 1", "zero"],
+    ["Без оценки 1", "unknown"],
+  ]) {
+    expect(panel.getByRole("link", { name })).toHaveAttribute(
+      "href",
+      `/v2/returns?view=results&month=91&months=12&filter=${filter}&order=impact#result-table`,
+    );
+  }
+  expect(reads.some((row) => row.includes("view=detail"))).toBe(false);
+});
+
+it("opens all known amounts without leaders and clears limitations when returning to a complete month", async () => {
+  const { mount, state } = setup("/v2?homeResult=12");
+  mixedResults(state.investments.windows[1], true);
+  mount();
+  const panel = within(await screen.findByRole("region", { name: "Результат инвестиций" }));
+  expect(await panel.findByText(/Для рейтинга нужны/)).toBeVisible();
+  expect(panel.queryByRole("list")).toBeNull();
+  expect(panel.queryByRole("button", { name: /Ещё/ })).toBeNull();
+  expect(panel.getByRole("link", { name: /Показать известные суммы/ })).toHaveAttribute(
+    "href",
+    "/v2/returns?view=results&month=91&months=12&filter=known&order=impact#result-table",
+  );
+  fireEvent.click(panel.getByRole("button", { name: "Июль" }));
+  expect(panel.getAllByRole("listitem")).toHaveLength(4);
+  expect(panel.queryByText(/Для рейтинга|известная часть|Нет закрытых отчётов/)).toBeNull();
+  expect(panel.queryByRole("link", { name: /Показать известные/ })).toBeNull();
+  expect(panel.getByRole("link", { name: "В плюсе 3" })).toHaveAttribute(
+    "href",
+    "/v2/returns?view=results&month=91&months=1&filter=positive&order=impact#result-table",
+  );
 });
 
 it("keeps a loss, one sign, unknown and estimated zero distinct without manufacturing a ranking", async () => {
@@ -280,20 +357,46 @@ it("keeps a loss, one sign, unknown and estimated zero distinct without manufact
   month.leaders = month.leaders.filter((row) => row.amount_kopecks.startsWith("-"));
   month.totals.result = { ...month.totals.result, known_kopecks: "-2460000", coverage: "partial" };
   month.others = { count: 0, amount_kopecks: null, unranked_count: 0 };
+  month.sign_counts = { positive: 0, negative: 2, zero: 0, unknown: 0 };
   year.leaders = [];
   year.others = { count: 1, amount_kopecks: "0", unranked_count: 1 };
+  year.sign_counts = { positive: 0, negative: 0, zero: 1, unknown: 0 };
   year.totals.result = { ...year.totals.result, known_kopecks: "0", estimate: true };
   year.totals.payouts = { ...year.totals.payouts, known_kopecks: null, coverage: "unavailable" };
   mount();
   const panel = within(await screen.findByRole("region", { name: "Результат инвестиций" }));
-  expect(await panel.findByText("−24 600 ₽")).toBeVisible();
+  expect(await panel.findByTestId("v2-home-returns-total")).toHaveTextContent("−24 600 ₽*");
   expect(panel.getAllByRole("listitem")).toHaveLength(2);
-  expect(panel.getByText("Частично")).toBeVisible();
+  expect(panel.getByText(/известная часть/, { selector: "summary" })).toBeVisible();
   fireEvent.click(panel.getByText("12 мес."));
   expect(panel.queryByRole("list")).toBeNull();
-  expect(panel.getByText(/Нет сопоставимых/)).toBeVisible();
-  expect(panel.getByRole("button", { name: /Выплаты/ })).toHaveTextContent("Нет данных");
-  expect(panel.getByTestId("v2-home-returns-total")).toHaveTextContent("0 ₽По оценке");
+  expect(panel.getByText("Все известные результаты равны нулю.")).toBeVisible();
+  expect(panel.getByRole("link", { name: "Ноль 1" })).toBeVisible();
+  expect(panel.getByRole("button", { name: /Выплаты/ })).toHaveTextContent("— нет данных");
+  expect(panel.getByTestId("v2-home-returns-total")).toHaveTextContent("≈ 0 ₽");
+});
+
+it("distinguishes rows without results from an empty window and never suggests known amounts", async () => {
+  const { mount, state } = setup();
+  for (const w of state.investments.windows) {
+    w.leaders = [];
+    w.others = { count: 0, amount_kopecks: null, unranked_count: 0 };
+    w.sign_counts = { positive: 0, negative: 0, zero: 0, unknown: w.months === 1 ? 1 : 0 };
+    for (const amount of Object.values(w.totals)) {
+      amount.known_kopecks = null;
+      amount.coverage = "unavailable";
+    }
+    w.class_results = w.months === 1 ? { stock: w.totals.result } : {};
+  }
+  mount();
+  const panel = within(await screen.findByRole("region", { name: "Результат инвестиций" }));
+  expect(await panel.findByRole("link", { name: "Без оценки 1" })).toBeVisible();
+  expect(panel.queryByText(/Показать известные суммы/)).toBeNull();
+  expect(panel.getByTestId("v2-home-returns-total")).not.toHaveTextContent("0 ₽");
+  fireEvent.click(panel.getByText("12 мес."));
+  expect(panel.getByText("Нет данных о позициях за этот период.")).toBeVisible();
+  expect(panel.queryByRole("link")).toBeNull();
+  expect(panel.queryByText("Вклад по классам")).toBeNull();
 });
 
 it("keeps Returns failure local, retries and hides cached success after invalidation or failure", async () => {
@@ -575,6 +678,54 @@ function growthSetup() {
   };
   return { ...app, sources: basic.growth_sources, change: basic.capital_change, rub };
 }
+
+it("opens the matching report's income and spending on demand, retaining kopecks", async () => {
+  const { state, mount, reads, sources, change } = growthSetup();
+  const history = growthHistory();
+  const point = history.points[1];
+  point.start = rub("2763900");
+  point.change = rub("40000");
+  const a = point.report.amounts;
+  a.earned = rub("60000");
+  a.other_income = rub("30.01");
+  a.expenses = rub("10035.01");
+  a.personal_savings = sources.personal_savings;
+  a.assets_known = sources.investment_and_passive_income_known_subtotal;
+  a.passive_income = rub("0");
+  a.gold = rub("0");
+  a.market = rub("-10000");
+  a.valuation_difference = rub("0");
+  point.report.limitations = [];
+  state.history = { ...history, points: [point] };
+  mount();
+  await waitFor(() => expect(reads).toContain(fullRead));
+  expect(reads.some((url) => url.includes("capital-growth-history"))).toBe(false);
+  const detail = await breakdown();
+  expect((await detail.findByText("Прочие поступления")).nextElementSibling).toHaveTextContent(
+    "30,01 ₽",
+  );
+  expect(detail.getByText("Минус расходы").nextElementSibling).toHaveTextContent("10 035,01 ₽");
+  expect(detail.getByText("Изменение капитала").nextElementSibling).toHaveTextContent("+40 000 ₽");
+  expect(detail.getByText("Суммы сходятся.")).toBeVisible();
+  expect(detail.getByRole("link", { name: "Сверить с расходами месяца →" })).toHaveAttribute(
+    "href",
+    `/v2/close?month=${change.reporting_month_id}&panel=close#diary-close`,
+  );
+});
+
+it("rejects mismatched savings despite matching month, dates and endpoint values", async () => {
+  const { state, mount } = growthSetup();
+  const history = growthHistory();
+  history.points[1].start = rub("2763900");
+  history.points[1].change = rub("40000");
+  state.history = history;
+  mount();
+  const detail = await breakdown();
+  expect(await detail.findByText(/Данные месяца изменились/)).toBeVisible();
+  expect(detail.queryByText("Суммы сходятся.")).toBeNull();
+  expect(detail.queryByText("Прочие поступления")).toBeNull();
+  expect(detail.getByText("Накопления").nextElementSibling).toHaveTextContent("+50 000 ₽");
+});
 
 it("separates positive payouts from negative gold and an unknown broker revaluation", async () => {
   const { sources, change, mount, rub } = growthSetup();
@@ -1051,6 +1202,52 @@ it("renders a backend pair once, with gross endpoints and a zero net delta", asy
   fireEvent.click(screen.getByRole("button", { name: "Почему часть счетов не объединена" }));
   expect(screen.getByRole("tooltip")).toHaveTextContent("Для части счетов нет явной связи");
   expect(screen.queryByText(/Связь не устанавливает источник погашения/)).toBeNull();
+});
+
+it("distinguishes a positive deposit delta from negative deposits outside a linked pair", async () => {
+  const { mount, state } = setup();
+  const { explanation, asset_class_deltas: deltas } = state.comparison;
+  if (!explanation || !deltas) throw new Error("Missing comparison");
+  // Deposits +50 = linked +100 and remaining −50. The card fell by 40,
+  // so the pair contributes +140. Only −50 + 140 enters the net change.
+  state.comparison.asset_class_deltas = [{ asset_class: "deposits", amount: rub("50") }];
+  state.comparison.liquid_capital_net_delta = rub("90");
+  explanation.residual_asset_class_deltas = [{ asset_class: "deposits", amount: rub("-50") }];
+  explanation.residual_debt_contribution_delta = rub("0");
+  explanation.pairs = [
+    {
+      account_id: 1,
+      account_name: "Связанный вклад",
+      previous: {
+        debt_id: 1,
+        debt_name: "Карта",
+        account_balance: rub("300"),
+        debt_balance: rub("40"),
+        net_contribution: rub("260"),
+      },
+      current: {
+        debt_id: 2,
+        debt_name: "Карта",
+        account_balance: rub("400"),
+        debt_balance: rub("0"),
+        net_contribution: rub("400"),
+      },
+      net_contribution_delta: rub("140"),
+    },
+  ];
+  mount();
+  const panel = await breakdown();
+  expect(panel.getByText("Депозиты до вычета долгов").nextElementSibling).toHaveTextContent(
+    "+50 ₽",
+  );
+  expect(panel.getByText("Депозиты без связанных счетов").nextElementSibling).toHaveTextContent(
+    "−50 ₽",
+  );
+  expect(panel.getByText("Связанный вклад").closest("li")).toHaveTextContent("+140 ₽");
+  expect(panel.getAllByText("+140 ₽")).toHaveLength(1);
+  expect(panel.getByText("Изменение ликвидного капитала").nextElementSibling).toHaveTextContent(
+    "+90 ₽",
+  );
 });
 
 it("withholds an unavailable or unreconciled explanation", async () => {

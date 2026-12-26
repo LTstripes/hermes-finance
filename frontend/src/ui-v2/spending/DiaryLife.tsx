@@ -9,7 +9,7 @@ import { analysisSources as sources, Section, shortDate, spendingPath, typeLabel
 import { type CadenceReceipt, DiaryCadenceDialog, UndoCadenceDialog } from "./DiaryCadenceDialog";
 import { DiaryEditDialog, type EditTarget } from "./DiaryEditDialog";
 import styles from "./DiaryLife.module.css";
-import { useDiaryContext } from "./ExpenseTabs";
+import { DiaryRulesLink } from "./ExpenseTabs";
 import { remainingLabel, ReviewProgress } from "./ReviewProgress";
 import { types } from "./common";
 import { Segmented } from "../SelectionIndicator";
@@ -167,7 +167,6 @@ export function DiaryLife({
 }) {
   const [params] = useSearchParams();
   const location = useLocation();
-  const context = useDiaryContext(data.month);
   const saved = location.state?.filters;
   const preset = params.get("bucket");
   const start = preset && Object.hasOwn(buckets, preset) ? (preset as Filter) : "known";
@@ -184,10 +183,10 @@ export function DiaryLife({
   const [filter, choose] = useState<Filter>(saved?.filter ?? start);
   const [group, setGroup] = useState<string>(saved?.group ?? "");
   const [event, setEvent] = useState<string>(saved?.event ?? "");
-  const [more, setMore] = useState(Boolean(group || event));
+  const [more, setMore] = useState<boolean>(saved?.more ?? Boolean(group || event));
   const [search, setSearch] = useState("");
-  const [order, setOrder] = useState("impact");
-  const [limit, setLimit] = useState(25);
+  const [order, setOrder] = useState<string>(saved?.order ?? "impact");
+  const [limit, setLimit] = useState<number>(saved?.limit ?? 25);
   const [editorState, open] = useState<{
     target: EditTarget | DiaryLine[];
     initial: FullAnalysis;
@@ -252,8 +251,8 @@ export function DiaryLife({
     (row) => selection?.revision === editor.revision && selection.refs.includes(row.ref),
   );
   const filters = useMemo(
-    () => ({ filter, category, base, needle, group, event, type }),
-    [filter, category, base, needle, group, event, type],
+    () => ({ filter, category, base, needle, group, event, type, more, order, limit }),
+    [filter, category, base, needle, group, event, type, more, order, limit],
   );
   const navigate = useNavigate();
   // Keep private search text in this history entry only. Import and Back restore the same slice.
@@ -262,7 +261,7 @@ export function DiaryLife({
     if (initial.current === filters) return;
     initial.current = filters;
     if (location.state?.diaryPurchase && filters.filter === "known" && !narrowed) return;
-    const { diaryPurchase: _purchase, ...state } = location.state ?? {};
+    const { diaryPurchase: _purchase, rulesTop: _top, ...state } = location.state ?? {};
     const next = new URLSearchParams(location.search);
     if (filters.filter === "known") next.delete("bucket");
     else next.set("bucket", filters.filter);
@@ -448,12 +447,7 @@ export function DiaryLife({
                 Крупные и неразобранные · {queued.length}
               </Button>
             )}
-            <Link
-              to={`/v2/data/rules?month=${data.month}`}
-              state={{ diary: { ...context.diary, filters } }}
-            >
-              Категории и правила →
-            </Link>
+            <DiaryRulesLink month={data.month} />
           </div>
           {more && (
             <div className={styles.filters}>

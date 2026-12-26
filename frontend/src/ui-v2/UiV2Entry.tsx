@@ -1,6 +1,7 @@
 import { Component, lazy, type ReactNode, Suspense, useLayoutEffect } from "react";
 import { QueryObserver, useQuery, useQueryClient } from "@tanstack/react-query";
 import { incomeMonths, incomeOverview, incomeTotal } from "./incomeQueries";
+import { payoutSelection } from "./payoutPeriod";
 import { latestClosedMonth } from "./monthSelection";
 import { Navigate, useLocation, useSearchParams, useParams } from "react-router";
 import { ReturnsMonthRedirect } from "./returns/ReturnsMonthRedirect";
@@ -323,9 +324,16 @@ export function UiV2CloseEntry() {
 export function UiV2IncomeEntry() {
   // Fetch the first figures while the page module and its chart code are loading.
   const months = useQuery(incomeMonths);
-  const monthId = latestClosedMonth(months.data ?? [])?.id ?? null;
+  const month = latestClosedMonth(months.data ?? []);
+  const monthId = month?.id ?? null;
+  const [params] = useSearchParams();
   useQuery(incomeTotal(monthId));
-  useQuery(incomeOverview(monthId));
+  useQuery(
+    incomeOverview(
+      monthId,
+      payoutSelection(params, month, params.get("forecast") === "history", 30).from,
+    ),
+  );
   return (
     <SuspenseFrame>
       <UiV2IncomePage />

@@ -1,15 +1,17 @@
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import { Link } from "react-router";
 import type { TotalIncome, TotalIncomeWindow } from "../api/totalIncome";
-import type {
-  CashFlowLadder,
-  IncomePlanCoverage,
-  MoneyValue,
-  PassiveIncomeAverage,
-  ReportingMonth,
-} from "../api/types";
-import { SidePanel } from "../components/ui/SidePanel";
-import { formatMonth, formatPercent, shortMonthLabel } from "../lib/format";
+import type { CashFlowLadder, ReportingMonth } from "../api/types";
+import {
+  Amount,
+  CoverageNotes,
+  type CoverageView,
+  expenseBase,
+  monthlyShare,
+  pct,
+  Row,
+} from "./IncomeCoverage";
+import { formatMonth, shortMonthLabel } from "../lib/format";
 import {
   datedMonthlyIncome,
   hasDatedInterest,
@@ -17,8 +19,9 @@ import {
   noDepositSnapshots,
   interestNote,
 } from "./incomeForecast";
-import { fromKopecks, moneySharePercent, rub, toKopecks } from "../lib/money";
+import { toKopecks } from "../lib/money";
 import { IncomeColumns, type IncomeColumn } from "./IncomeColumns";
+import { type PayoutSelection, incompleteMonth, payoutEvidence, periodInfo } from "./payoutPeriod";
 import { MetricStrip } from "./MetricStrip";
 import { Segmented } from "./SelectionIndicator";
 import { UiV2Loading, UiV2WidgetState } from "./UiV2StateBlocks";
@@ -42,36 +45,6 @@ const incomeLayers = [
   ["Премия", "var(--c-dep)"],
   ["Пассивный доход", "var(--pos)"],
 ] as const;
-
-const pct = (value?: string | null) => formatPercent(value ?? null, { digits: 1, empty: "—" });
-
-function Amount({ value }: { value?: MoneyValue | null }) {
-  return (
-    <strong title={moneyText(value)} className={sheet.amount}>
-      {whole(value, "—")}
-    </strong>
-  );
-}
-
-function Row({
-  title,
-  note,
-  children,
-}: {
-  title: ReactNode;
-  note?: ReactNode;
-  children: ReactNode;
-}) {
-  return (
-    <div className={styles.line}>
-      <div>
-        {title}
-        {note && <small>{note}</small>}
-      </div>
-      {children}
-    </div>
-  );
-}
 
 export function AverageCard({ window }: { window: TotalIncomeWindow }) {
   return (
@@ -103,95 +76,15 @@ export function AverageCard({ window }: { window: TotalIncomeWindow }) {
   );
 }
 
-const expenseBase = (coverage?: IncomePlanCoverage) =>
-  coverage && toKopecks(coverage.mandatory_expenses.amount) > 0n
-    ? coverage.mandatory_expenses
-    : null;
-
-function observedCoverage(coverage?: IncomePlanCoverage, history?: PassiveIncomeAverage) {
-  return history?.count_months && expenseBase(coverage)
-    ? coverage?.actual_mandatory_expense_coverage_pct
-    : null;
-}
-
-export function CoverageCard({
-  coverage,
-  history,
-}: {
-  coverage: IncomePlanCoverage;
-  history?: PassiveIncomeAverage;
-}) {
-  const [open, setOpen] = useState(false);
-  const base = expenseBase(coverage);
-  const actualPct = observedCoverage(coverage, history);
-  const gap =
-    base && actualPct != null
-      ? toKopecks(base.amount) - toKopecks(coverage.actual_average.amount)
-      : null;
-  return (
-    <section className={sheet.section} data-testid="income-coverage">
-      <h2>Обязательные расходы</h2>
-      <div>
-        {gap !== null ? (
-          <Row
-            title={gap >= 0n ? "До полного покрытия" : "Сверх обязательных расходов"}
-            note="В месяц при среднем пассивном доходе"
-          >
-            <Amount value={rub(fromKopecks(gap < 0n ? -gap : gap))} />
-          </Row>
-        ) : (
-          <p className={sheet.muted}>
-            {base
-              ? "Нет среднего за закрытые отчёты."
-              : "Без положительных расходов доля не определена."}
-          </p>
-        )}
-        <button type="button" className={styles.detailLink} onClick={() => setOpen(true)}>
-          Факт и прогноз →
-        </button>
-      </div>
-      <SidePanel title="Покрытие обязательных расходов" open={open} onClose={() => setOpen(false)}>
-        <Row title="Расходы за последний закрытый месяц">
-          <Amount value={coverage.mandatory_expenses} />
-        </Row>
-        <Row
-          title="Средний пассивный доход"
-          note={history ? `${history.count_months} из 12 закрытых отчётов` : undefined}
-        >
-          <Amount value={history?.count_months ? coverage.actual_average : null} />
-        </Row>
-        <Row title="Покрытие по факту">
-          <strong>{pct(actualPct)}</strong>
-        </Row>
-        <Row title="Прогноз в месяц">
-          <Amount value={coverage.forecast_monthly} />
-        </Row>
-        <Row title="Покрытие по прогнозу">
-          <strong>{pct(base ? coverage.coverage_pct : null)}</strong>
-        </Row>
-        <Row title="Остаток по прогнозу">
-          <Amount value={coverage.passive_income_minus_mandatory_expenses} />
-        </Row>
-        <p className={sheet.muted}>
-          Для покрытия берём до 12 последних закрытых отчётов с данными. При пропусках этот период
-          может быть длиннее 12 календарных месяцев.
-        </p>
-        {coverage.warnings.map((warning) => (
-          <p key={warning}>{warning}</p>
-        ))}
-      </SidePanel>
-    </section>
-  );
-}
-
 function historyColumns(
-  data: TotalIncome,
+  data: TotalIncome | undefined,
   months: number,
-  expense: MoneyValue | null | undefined,
+  comparison?: CoverageView,
 ): IncomeColumn[] {
-  const end = data.points.at(-1);
+  const points = data?.points ?? [];
+  const end = points.at(-1);
   const latest = end ? end.year * 12 + end.month : 0;
-  return data.points
+  return points
     .filter((p) => !months || latest - (p.year * 12 + p.month) < months)
     .map((p) => {
       const label = formatMonth(p.year, p.month);
@@ -208,18 +101,30 @@ function historyColumns(
           Источники за месяц →
         </Link>
       );
-      if (expense !== undefined) {
-        const passive = p.passive_actual?.amount;
-        const share =
-          passive != null && expense
-            ? (passive.startsWith("-") ? "-" : "") +
-              moneySharePercent(passive.replace(/^-/, ""), expense.amount, 2)
-            : null;
+      if (comparison) {
+        const {
+          summary: { coverage, month },
+          actualPct,
+          forecastPct,
+          period,
+        } = comparison;
+        const expense = expenseBase(coverage);
+        const amount = p.passive_actual;
+        const share = monthlyShare(amount, expense);
         const content = (
           <>
             <b>{label}</b>
-            <strong>{pct(share)}</strong>
-            <span>Пассивный доход · {moneyText(p.passive_actual, "нет данных")}</span>
+            <strong>
+              За месяц · {pct(share)} · {moneyText(amount, "нет данных")}
+            </strong>
+            <div>
+              В среднем · {pct(actualPct)}
+              {period && ` · ${period}`}
+            </div>
+            <div>Прогноз · {pct(forecastPct)}</div>
+            <div>
+              Расходы · {formatMonth(month.year, month.month)} · {moneyText(expense)}
+            </div>
           </>
         );
         return {
@@ -262,21 +167,59 @@ function historyColumns(
     });
 }
 
+function payoutMonthLink(calendar: string, month: string) {
+  const [path, query] = calendar.split("?");
+  const params = new URLSearchParams(query);
+  params.set("payoutMonth", month);
+  params.set("payoutRange", "12");
+  return `${path}?${params}`;
+}
+
+function forecastNote(
+  period: ReturnType<typeof periodInfo> | undefined,
+  snapshot: string | undefined,
+  loading: boolean,
+) {
+  if (!period) return loading ? "Загружаем выплаты…" : "Нет данных";
+  if (period.missingIncome)
+    return period.income ? "Только оценка процентов по вкладам" : "Нет подтверждённого прогноза";
+  const upcoming = period.window;
+  if (!upcoming) return "Без возврата капитала и оценок по вкладам";
+  const dated = `${whole(upcoming.passive_income)} по датам`;
+  if (snapshot && upcoming.from_date < snapshot) return `${dated} · нет снимка на начало периода`;
+  if (upcoming.deposit_estimates?.length === 0) return `${dated} · нет снимков вкладов`;
+  return upcoming.deposit_interest_estimate &&
+    upcoming.deposit_estimates?.some((row) => row.included_in_forecast)
+    ? `${dated} + ≈ ${whole(upcoming.deposit_interest_estimate)} по вкладам`
+    : dated;
+}
+
+function forecastMonths(ladder?: CashFlowLadder) {
+  const months = ladder?.months ?? [];
+  const items = ladder?.period?.final_month_items;
+  if (!items?.length) return months;
+  // Dated payments can spill into a thirteenth month without a deposit estimate.
+  const [year, month] = items[0].expected_date.split("-").map(Number);
+  return [...months, { year, month, items, deposit_interest: null }];
+}
+
 export function IncomeOverview({
+  selection,
+  calendar,
   month,
   data,
-  history,
-  coverage,
+  comparison,
   ladder,
   loading,
   ladderLoading,
   coverageLoading,
   retry,
 }: {
+  selection: PayoutSelection;
+  calendar?: string;
   month: ReportingMonth;
   data?: TotalIncome;
-  history?: PassiveIncomeAverage;
-  coverage?: IncomePlanCoverage;
+  comparison?: CoverageView;
   ladder?: CashFlowLadder;
   loading: boolean;
   coverageLoading: boolean;
@@ -285,45 +228,51 @@ export function IncomeOverview({
 }) {
   const [mode, setMode] = useState<keyof typeof titles>("income");
   const [months, setMonths] = useState<number>(12);
+  const coverage = comparison?.summary.coverage;
   const window = data?.windows.rolling_12;
-  const upcoming = ladder?.upcoming_30_days;
+  const period = ladder && periodInfo(ladder, selection.range);
+  const forecastRows = forecastMonths(ladder);
   const hasSnapshots = hasDepositSnapshots(ladder);
-  const hasInterest = !!ladder?.months.some(hasDatedInterest);
-  const expected = upcoming?.forecast_passive_income ?? upcoming?.passive_income;
+  const hasInterest = forecastRows.some(hasDatedInterest);
+  const expected = period?.income;
   const base = expenseBase(coverage);
-  const actualPct = observedCoverage(coverage, history);
+  const actualPct = comparison?.actualPct;
   const covering = mode === "coverage";
   const forecast = mode === "forecast";
-  const calendar = `/v2/data/payouts?month=${month.id}`;
   const columns: IncomeColumn[] = forecast
-    ? (ladder?.months ?? []).map((row) => {
+    ? forecastRows.map((row) => {
         const label = formatMonth(row.year, row.month);
         const key = `${row.year}-${String(row.month).padStart(2, "0")}`;
-        const dated = datedMonthlyIncome(row);
+        const dated = payoutEvidence(row.items, incompleteMonth(ladder, key)).income
+          ? datedMonthlyIncome(row)
+          : null;
         const content = (
           <>
             <b>{label}</b>
-            <strong>По датам · {moneyText(dated)}</strong>
-            {hasSnapshots && <span>Проценты без даты · ≈ {moneyText(row.deposit_interest)}</span>}
+            <strong>{dated ? `По датам · ${moneyText(dated)}` : "Нет датированных выплат"}</strong>
+            {hasSnapshots && row.deposit_interest && (
+              <span>Проценты без даты · ≈ {moneyText(row.deposit_interest)}</span>
+            )}
           </>
         );
         return {
           key,
           label,
           tick: shortMonthLabel(row.year, row.month, false),
-          values: [dated.amount, hasSnapshots ? row.deposit_interest.amount : null],
+          values: [
+            dated?.amount ?? null,
+            hasSnapshots ? (row.deposit_interest?.amount ?? null) : null,
+          ],
           content,
           detail: (
             <>
               {content}
-              <Link to={`${calendar}&payoutMonth=${key}`}>Выплаты за месяц →</Link>
+              {calendar && <Link to={payoutMonthLink(calendar, key)}>Выплаты за месяц →</Link>}
             </>
           ),
         };
       })
-    : data
-      ? historyColumns(data, months, covering ? base : undefined)
-      : [];
+    : historyColumns(data, months, covering ? comparison : undefined);
   const caption = titles[mode];
 
   return (
@@ -346,17 +295,24 @@ export function IncomeOverview({
               : "Нет данных",
         },
         {
-          label: "Покрытие расходов",
+          label: "Покрытие обязательных расходов",
           icon: "bars",
           selected: covering,
           onSelect: () => setMode("coverage"),
           value: pct(actualPct),
-          note: coverageLoading
-            ? "Проверяем покрытие…"
-            : `Обязательных · прогноз ${pct(base ? coverage?.coverage_pct : null)}`,
+          note: coverageLoading ? (
+            "Проверяем покрытие…"
+          ) : comparison ? (
+            <CoverageNotes view={comparison} />
+          ) : (
+            "Нет данных"
+          ),
         },
         {
-          label: "Ждём за 30 дней",
+          label:
+            selection.range === 12
+              ? "По датам за 12 месяцев"
+              : `${selection.report || selection.historical ? "План" : "Ждём"} за ${selection.range} дней`,
           icon: (
             <svg
               aria-hidden="true"
@@ -379,17 +335,7 @@ export function IncomeOverview({
           ) : (
             "—"
           ),
-          note: upcoming
-            ? whole(upcoming.passive_income) +
-              " по датам" +
-              (upcoming.deposit_estimates?.length === 0
-                ? " · нет снимков вкладов"
-                : upcoming.deposit_interest_estimate
-                  ? ` + ≈ ${whole(upcoming.deposit_interest_estimate)} по вкладам`
-                  : "")
-            : ladderLoading
-              ? "Загружаем выплаты…"
-              : "Нет данных",
+          note: forecastNote(period, ladder?.as_of_date, ladderLoading),
         },
       ]}
     >
@@ -397,7 +343,7 @@ export function IncomeOverview({
         <div className={sheet.sectionHead}>
           <h2>{caption}</h2>
           {forecast ? (
-            <Link to={calendar}>Календарь →</Link>
+            calendar && <Link to={calendar}>Календарь →</Link>
           ) : (
             <Segmented aria-label="Период графика доходов">
               {ranges.map(([value, label]) => (
@@ -443,32 +389,31 @@ export function IncomeOverview({
                       ["Проценты без даты · оценка", "var(--c-dep)"],
                     ]
                 : covering
-                  ? [["Покрытие по факту", "var(--pos)"]]
+                  ? [["За месяц", "var(--pos)"]]
                   : incomeLayers
             }
             reference={forecast ? null : covering ? actualPct : window?.monthly_average?.amount}
+            projection={covering ? comparison?.forecastPct : null}
           />
         ) : (
           <UiV2WidgetState title="Нет данных за этот период" />
         )}
         {forecast && ladder && !hasSnapshots && (
-          <p className={styles.caption}>{noDepositSnapshots}</p>
+          <p className={styles.caption}>
+            {period && period.from < ladder.as_of_date
+              ? "Снимок позже начала периода. Оценка процентов недоступна."
+              : noDepositSnapshots}
+          </p>
         )}
         {forecast && hasInterest && hasSnapshots && (
           <p className={styles.caption}>{interestNote}</p>
         )}
-        {!forecast && data && (
+        {!forecast && (covering ? comparison && base : data) && (
           <div className={styles.caption}>
             {covering ? (
               <>
-                Расходы · {formatMonth(month.year, month.month)} · {whole(base, "—")}
-                {actualPct != null && (
-                  <>
-                    {" "}
-                    · По среднему за {history?.count_months} из 12 закрытых отчётов ·{" "}
-                    {pct(actualPct)}
-                  </>
-                )}
+                Обязательные расходы · {formatMonth(month.year, month.month)} · {whole(base, "—")}
+                {comparison?.limit && <span>{comparison.limit}</span>}
               </>
             ) : (
               <>

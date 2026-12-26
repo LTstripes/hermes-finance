@@ -1,4 +1,4 @@
-import { totalIncomeFixture } from "../src/test/totalIncomeFixture";
+import { incomeSeriesFixture } from "../src/test/totalIncomeFixture";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -20,7 +20,7 @@ test("ui-v2 income: distinguish salary estimates and monthly bonus by keyboard @
 }, testInfo) => {
   await page.setViewportSize({ width: 1024, height: 682 });
   await installIncomeApi(page);
-  const data = totalIncomeFixture();
+  const data = incomeSeriesFixture(makeUiV2PassiveHistory());
   data.windows.rolling_12.bonus_smoothed_monthly = { amount: "2000.00", currency: "RUB" };
   await page.route("**/api/analytics/total-income?*", (route) => route.fulfill({ json: data }));
   await page.goto("/v2/income");
@@ -56,7 +56,7 @@ test("ui-v2 total income desktop and narrow laptop @viewport-owned", async ({ pa
   await page.goto("/v2/income");
   await page.getByText(/Как рассчитан средний доход/).click();
   const section = page.getByTestId("total-income-section");
-  await expect(section.getByText("120 000 ₽", { exact: true })).toBeVisible();
+  await expect(section.getByRole("strong").filter({ hasText: /^115\s300\s₽$/ })).toBeVisible();
   await expect(section.getByText("за 4 из 12 мес", { exact: true })).toHaveCount(2);
   await expect(section.getByTestId("total-income-month-88")).toHaveAttribute(
     "data-estimate",
@@ -121,7 +121,7 @@ test("ui-v2 total income retry recovers without showing stale values", async ({ 
       status: failed ? 503 : 200,
       json: failed
         ? { error: { code: "unavailable", message: "Synthetic" } }
-        : totalIncomeFixture(),
+        : incomeSeriesFixture(makeUiV2PassiveHistory()),
     });
   });
   await page.goto("/v2/income");
@@ -232,7 +232,7 @@ function makeLadder(zero = false): CashFlowLadder {
   const coupon = {
     source_kind: "provider" as const,
     source_id: 701,
-    expected_date: "2031-08-15",
+    expected_date: "2031-08-14",
     flow_type: "income",
     component: "coupon" as const,
     account_id: 3,
@@ -277,7 +277,7 @@ function makeLadder(zero = false): CashFlowLadder {
     upcoming_14_days: {
       days: 14,
       from_date: "2031-08-01",
-      to_date: "2031-08-14",
+      to_date: "2031-08-15",
       passive_income: passive,
       redemption_principal: money("0.00"),
       total_cash_flow: passive,
@@ -286,7 +286,7 @@ function makeLadder(zero = false): CashFlowLadder {
     upcoming_30_days: {
       days: 30,
       from_date: "2031-08-01",
-      to_date: "2031-08-30",
+      to_date: "2031-08-31",
       passive_income: passive,
       redemption_principal: principal,
       total_cash_flow: money(zero ? "0.00" : "108500.00"),
@@ -377,7 +377,7 @@ async function installIncomeApi(page: Page, scene: IncomeScene = "normal") {
       expect(url.searchParams.get("forecast_version")).toBe("v1");
       json = state.summary;
     } else if (url.pathname === "/api/analytics/total-income") {
-      json = totalIncomeFixture();
+      json = incomeSeriesFixture(state.history);
     } else if (url.pathname === "/api/analytics/passive-income") {
       json = state.history;
     } else if (url.pathname === "/api/months/91/cash-flow-ladder") {
@@ -610,8 +610,12 @@ test("ui-v2 deposit period forecast and table @viewport-owned", async ({ page },
   await expect(deposits).toContainText("В общий прогноз не добавлено");
   await page.getByRole("button", { name: "14 дней" }).click();
   await expect(page.getByTestId("income-window-14")).toBeVisible();
-  await expect(deposits).toContainText("30 дней");
-  await expect(page.getByTestId("income-upcoming-passive")).toHaveText("≈ 9 735 ₽");
+  await expect(deposits).toHaveCount(0);
+  await expect(page.getByTestId("income-upcoming-passive")).toHaveText("≈ 8 500 ₽");
+  await expect(page.getByRole("link", { name: "Все выплаты →" })).toHaveAttribute(
+    "href",
+    "/v2/data/payouts?month=91&payoutRange=14&payoutStart=today",
+  );
   await assertBounded(page);
   await capture(page, testInfo, "deposit-period-forecast");
   expect(evidence.errors).toEqual([]);

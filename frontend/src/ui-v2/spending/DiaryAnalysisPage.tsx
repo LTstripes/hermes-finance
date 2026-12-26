@@ -8,7 +8,7 @@ import sheet from "../ReportSheet.module.css";
 import { UiV2Shell } from "../UiV2Shell";
 import { UiV2Loading, UiV2Notice, UiV2Skeleton, UiV2WidgetState } from "../UiV2StateBlocks";
 import { currentMonth, spendingPath, rangeText, Section, shortDate } from "./common";
-import { ExpenseHeader, ExpenseTabs, diaryPath, useDiaryContext } from "./ExpenseTabs";
+import { DiaryRulesLink, ExpenseHeader, ExpenseTabs, diaryPath } from "./ExpenseTabs";
 import { DiaryLife } from "./DiaryLife";
 import styles from "./Spending.module.css";
 
@@ -327,7 +327,6 @@ function Reconciliation({ data, compare }: { data: Analysis; compare: (value: st
 export default function DiaryAnalysisPage({ read }: { read: ReturnType<typeof useAnalysisRead> }) {
   const [params, update] = useSearchParams();
   const { month, previous, invalid, category, query, source } = read;
-  const context = useDiaryContext(month);
   const sourceCategory =
     source.data?.month === month
       ? source.data.categories.find((item) => String(item.id) === category)?.name
@@ -399,11 +398,7 @@ export default function DiaryAnalysisPage({ read }: { read: ReturnType<typeof us
               <Link to={`${diaryPath(spendingPath, month, params)}#spending-operations`}>
                 К операциям
               </Link>
-              {!data.editor.rows.length && (
-                <Link to={`/v2/data/rules?month=${month}`} state={context}>
-                  Категории и правила →
-                </Link>
-              )}
+              {!data.editor.rows.length && <DiaryRulesLink month={month} />}
             </div>
           </div>
         )}

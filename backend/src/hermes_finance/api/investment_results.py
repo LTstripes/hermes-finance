@@ -101,6 +101,30 @@ class Remainder(DTO):
     unranked_count: int
 
 
+MissingValue = Literal[
+    "missing_value", "date_mismatch", "conflict", "bond_basis", "valuation_mismatch"
+]
+
+
+class CapitalPart(DTO):
+    position_id: str
+    value_kopecks: str | None
+    basis: Literal["snapshot", "statement"] | None = None
+    return_value_kopecks: str | None = None
+    status: MissingValue | Literal["closed", "included", "partial", "estimate", "missing_result"]
+
+
+class CapitalCoverage(DTO):
+    valuation_date: date
+    covered_kopecks: str | None
+    total_kopecks: str | None
+    share_percent: str | None
+    bound: Literal["lt", "gt"] | None
+    reason: MissingValue | Literal["no_positions", "zero_base", "incomplete_scope"] | None
+    missing_accounts: list[str]
+    parts: list[CapitalPart]
+
+
 class Window(DTO):
     months: Literal[1, 3, 12]
     period: Period
@@ -111,6 +135,7 @@ class Window(DTO):
     sign_counts: SignCounts
     leaders: list[Contribution]
     others: Remainder
+    capital_coverage: CapitalCoverage | None = None
     positions: list[Position] | None = None
     classes: list[Breakdown] | None = None
     accounts: list[Breakdown] | None = None

@@ -17,13 +17,21 @@ import styles from "./UiV2Page.module.css";
 import { UiV2Shell } from "./UiV2Shell";
 import { UiV2Tabs } from "./UiV2Tabs";
 
-const SETTINGS_SECTIONS: Array<{ id: DataAppSection; label: string }> = [
-  { id: "overview", label: "Обзор" },
-  { id: "catalogs", label: "Счета и инструменты" },
-  { id: "sources", label: "Источники данных" },
-  { id: "files", label: "Экспорт и копии" },
-  { id: "app", label: "Приложение" },
-];
+/** Both the overview cards and detail navigation lead to these same six destinations. */
+export function settingsCards(search: string, monthId?: number, hash = "") {
+  const card = (title: string, section: DataAppSection, anchor = hash) => ({
+    title,
+    to: dataAppPath(section, monthId, search, anchor),
+  });
+  return {
+    catalogs: card("Счета и инструменты", "catalogs"),
+    rules: card("Категории и правила", "rules"),
+    sources: card("Источники данных", "sources"),
+    backup: card("Резервная копия", "files", "#files-backups-title"),
+    ai: card("Отчёт для AI", "files", "#files-exports-title"),
+    app: card("Приложение", "app"),
+  };
+}
 
 export type DataMonthResolution =
   | { kind: "loading" }
@@ -50,15 +58,36 @@ export function resolveDataMonth(
 }
 
 export function UiV2DataSubnav({ active, monthId }: { active: DataAppSection; monthId?: number }) {
-  const location = useLocation();
+  const { pathname, search, hash, state } = useLocation();
+  const params = new URLSearchParams(search);
+  if (active === "rules") {
+    params.delete("rules");
+    // The diary's calendar month is not a reporting-month ID.
+    if (params.getAll("month").length === 1 && /^\d{4}-\d{2}$/.test(params.get("month") ?? ""))
+      params.delete("month");
+  }
+  const anchor = /^#(?:category-\d+|files-(?:backups|exports)-title)$/.test(hash) ? "" : hash;
+  const sections = {
+    overview: { title: "Обзор", to: dataAppPath("overview", monthId, params.toString(), anchor) },
+    ...settingsCards(params.toString(), monthId, anchor),
+  };
+  const current =
+    active === "source-intake"
+      ? "sources"
+      : active === "files"
+        ? hash === "#files-exports-title"
+          ? "ai"
+          : "backup"
+        : active;
   return (
     <UiV2Tabs
       inheritMonth={false}
       label="Разделы настроек"
-      tabs={SETTINGS_SECTIONS.map((section) => ({
-        label: section.label,
-        active: active === section.id || (active === "source-intake" && section.id === "sources"),
-        to: dataAppPath(section.id, monthId, location.search, location.hash),
+      tabs={Object.entries(sections).map(([id, section]) => ({
+        label: section.title,
+        active: current === id,
+        to: id === "rules" && active === id ? pathname + search + hash : section.to,
+        state: id === "rules" && active === id ? state : undefined,
       }))}
     />
   );
@@ -66,6 +95,7 @@ export function UiV2DataSubnav({ active, monthId }: { active: DataAppSection; mo
 
 export function UiV2DataFrame({
   active,
+  actions,
   busy = false,
   children,
   monthId,
@@ -75,6 +105,7 @@ export function UiV2DataFrame({
   title,
 }: {
   active: DataAppSection;
+  actions?: ReactNode;
   busy?: boolean;
   children: ReactNode;
   monthId?: number;
@@ -94,7 +125,9 @@ export function UiV2DataFrame({
           {active !== "overview" && (
             <p className={styles.eyebrow}>{active === "payouts" ? "Доходы" : "Настройки"}</p>
           )}
-          <ReportHeader title={title}>{monthSelect}</ReportHeader>
+          <ReportHeader title={title} actions={actions}>
+            {monthSelect}
+          </ReportHeader>
           {subtitle ? <p className={styles.subtitle}>{subtitle}</p> : null}
         </>
       }

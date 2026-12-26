@@ -4,7 +4,16 @@ import { getCashFlowLadder } from "../api/cashFlowLadder";
 import { getRiskAllocation, type RiskConcentrationMetric } from "../api/riskAllocation";
 import { DepositEstimates } from "./DepositEstimates";
 import { IncomeColumns } from "./IncomeColumns";
-import { Segmented } from "./SelectionIndicator";
+import {
+  eventStatus,
+  localDay,
+  incompleteMonth,
+  payoutEvidence,
+  periodInfo,
+  type PayoutSelection,
+} from "./payoutPeriod";
+import { queryKeys } from "../queryClient";
+import { EarlierPayments, PayoutDates } from "./PayoutPeriodControls";
 import { isQueryReady, UiV2WidgetState, UiV2Loading } from "./UiV2StateBlocks";
 import { moneyText } from "./valueFormat";
 import { validIsin } from "./returns/navigation";
@@ -182,6 +191,15 @@ function PaymentRows({
                   fallback={item.short_name ?? "Без названия"}
                 />
                 <small>{item.account_name}</small>
+                <small
+                  title={
+                    item.source_as_of_date
+                      ? `Источник от ${formatDate(item.source_as_of_date)}`
+                      : undefined
+                  }
+                >
+                  {eventStatus(item, localDay())}
+                </small>
               </td>
               <td>
                 {payoutKindLabel(item.flow_type)}
@@ -210,6 +228,7 @@ function PaymentRows({
 }
 
 export function PayoutCalendar({
+  selection,
   calendar,
   instrumentById,
   month,
@@ -217,6 +236,7 @@ export function PayoutCalendar({
   current,
   version,
 }: {
+  selection: PayoutSelection;
   calendar: PayoutCalendarMonth[];
   instrumentById: ReadonlyMap<number, Instrument>;
   month: ReportingMonth;
@@ -227,27 +247,25 @@ export function PayoutCalendar({
   const [params] = useSearchParams();
   const location = useLocation();
   const navigate = useNavigate();
-  const short = version === "v1" && params.get("payoutRange") === "30";
+  const short = selection.range !== 12;
   const key = params.get("payoutMonth");
-  function show(next: string | null) {
+  function show(next: string) {
     const query = new URLSearchParams(params);
-    if (next === "30") query.set("payoutRange", "30");
-    else query.delete("payoutRange");
-    if (next && next !== "30") query.set("payoutMonth", next);
-    if (!next) query.delete("payoutMonth");
+    query.set("payoutMonth", next);
     navigate(
       { search: query.toString(), hash: location.hash },
       { replace: true, preventScrollReset: true },
     );
   }
   const ladderQuery = useQuery({
-    enabled: version === "v1",
-    queryKey: ["payout-ladder", month.id, version, current, revision],
-    queryFn: ({ signal }) => getCashFlowLadder(month.id, signal, current),
+    // The revision is local to this mount. A write must retire all older
+    // revisions and anchors, including those reused after another entry.
+    queryKey: [...queryKeys.cashFlowLadder(month.id), current, selection.from, version, revision],
+    queryFn: ({ signal }) => getCashFlowLadder(month.id, signal, current, selection.from, version),
     staleTime: 0,
   });
   const risk = useQuery({
-    queryKey: ["payout-concentration", month.id, version, revision],
+    queryKey: [...queryKeys.riskAllocation(month.id, 5, version), revision],
     queryFn: ({ signal }) => getRiskAllocation(month.id, 5, version, signal),
     staleTime: 0,
   });
@@ -260,11 +278,13 @@ export function PayoutCalendar({
   const ladder =
     isQueryReady(ladderQuery) &&
     ladderQuery.data?.as_of_date === month.snapshot_date &&
-    ladderQuery.data.forecast_version === version
+    ladderQuery.data.forecast_version === version &&
+    (!ladderQuery.data.period || ladderQuery.data.period.from_date === selection.from)
       ? ladderQuery.data
       : null;
-  const window = ladder?.upcoming_30_days;
-  const waiting = version === "v1" && (ladderQuery.isPending || ladderQuery.isFetching);
+  const info = ladder && periodInfo(ladder, selection.range);
+  const window = info?.window;
+  const waiting = ladderQuery.isPending || ladderQuery.isFetching;
   // The calendar is sparse. The ladder supplies the complete 12-month axis
   // and estimates. Do not invent event dates, or add an estimate to dated interest.
   const calendarByKey = new Map(calendar.map((entry) => [keyOf(entry), entry]));
@@ -286,7 +306,7 @@ export function PayoutCalendar({
     : (periods.find((row) => calendarByKey.get(keyOf(row))?.items.length) ?? periods[0]);
   const selectedEntry = selected && calendarByKey.get(keyOf(selected));
   const selectedLabel = selected ? formatMonth(selected.year, selected.month) : "";
-  const label = short ? "за 30 дней" : selectedLabel;
+  const label = short ? `за ${selection.range} дней` : selectedLabel;
   const dated = short
     ? window
       ? calendar
@@ -306,20 +326,25 @@ export function PayoutCalendar({
   const amount = short ? window?.passive_income : selectedEntry?.passive_net;
   const repayment = short ? window?.redemption_principal : selectedEntry?.redemption;
   const partial = short
-    ? calendar.some(
+    ? (info?.unresolved ??
+      calendar.some(
         (entry) =>
           entry.actual_attribution_coverage === "unknown" &&
           window &&
           keyOf(entry) >= window.from_date.slice(0, 7) &&
-          keyOf(entry) <= window.to_date.slice(0, 7),
-      )
+          keyOf(entry) <= (info?.last ?? window.to_date).slice(0, 7),
+      ))
     : selectedEntry?.actual_attribution_coverage === "unknown";
   const estimates = hasSnapshots && !!ladder?.months.length;
   const columns = periods.map((row) => {
     const title = formatMonth(row.year, row.month);
     const entry = calendarByKey.get(keyOf(row));
     const deposit = "deposit_interest" in row ? row.deposit_interest : null;
-    const paid = entry?.passive_net;
+    const evidence = payoutEvidence(
+      entry?.items ?? [],
+      entry?.actual_attribution_coverage === "unknown" || incompleteMonth(ladder, keyOf(row)),
+    );
+    const paid = evidence.income ? entry?.passive_net : null;
     return {
       key: keyOf(row),
       label: title,
@@ -330,7 +355,9 @@ export function PayoutCalendar({
           <b>{title}</b>
           <strong>{paid ? `≈ ${moneyText(paid)} по датам` : "Нет датированных выплат"}</strong>
           {deposit && estimates && <span>Вклады без даты · ≈ {moneyText(deposit)}</span>}
-          {entry && <span>Возврат капитала · {moneyText(entry.redemption)}</span>}
+          {evidence.principal && entry && (
+            <span>Возврат капитала · {moneyText(entry.redemption)}</span>
+          )}
           {entry?.actual_attribution_coverage === "unknown" && <span>Известная часть</span>}
         </>
       ),
@@ -341,10 +368,26 @@ export function PayoutCalendar({
     : short
       ? window?.deposit_interest_estimate && [window.deposit_interest_estimate]
       : ladder?.months.map((row) => row.deposit_interest);
-  const datedIncome = broader
-    ? calendar.map((entry) => entry.passive_net)
-    : calendar.flatMap((entry) => [entry.coupon, entry.dividend]);
-  const redemptions = calendar.map((entry) => entry.redemption);
+  const datedIncome = window
+    ? [window.passive_income]
+    : broader
+      ? calendar.map((entry) => entry.passive_net)
+      : calendar.flatMap((entry) => [entry.coupon, entry.dividend]);
+  const redemptions = window
+    ? [window.redemption_principal]
+    : calendar.map((entry) => entry.redemption);
+  const evidence = short
+    ? payoutEvidence(dated, !!partial || !!info?.incomplete)
+    : payoutEvidence(
+        calendar.flatMap((entry) => entry.items),
+        !!info?.incomplete ||
+          calendar.some((entry) => entry.actual_attribution_coverage === "unknown"),
+      );
+  const selectedIncome = short
+    ? evidence.income
+    : payoutEvidence(dated, partial || !!(selected && incompleteMonth(ladder, keyOf(selected))))
+        .income;
+  const separateEstimate = window?.deposit_estimates?.some((row) => !row.included_in_forecast);
   const range = ladder?.months;
   const coverage = range?.length
     ? formatMonth(range[0].year, range[0].month) +
@@ -353,26 +396,21 @@ export function PayoutCalendar({
     : null;
   return (
     <div className={styles.calendar}>
+      {ladder && <PayoutDates selection={selection} ladder={ladder} />}
       <dl className={styles.totals}>
         {(!short || window) && (
           <div>
             <dt>{short || broader ? "Доход по датам" : "Прогноз дохода · купоны и дивиденды"}</dt>
-            <dd
-              title={
-                short ? window && moneyText(window.passive_income) : calendarTotal(datedIncome)
-              }
-            >
-              {short
-                ? window
-                  ? `≈ ${wholeMoneyText(window.passive_income)}`
-                  : "—"
-                : `≈ ${calendarTotal(datedIncome, true)}`}
+            <dd title={evidence.income ? calendarTotal(datedIncome) : undefined}>
+              {evidence.income ? `≈ ${calendarTotal(datedIncome, true)}` : "—"}
             </dd>
           </div>
         )}
         {ladder && (
           <div>
-            <dt>Вклады · оценка без даты</dt>
+            <dt>
+              {separateEstimate ? "Вклады · добавлено к прогнозу" : "Вклады · оценка без даты"}
+            </dt>
             <dd title={deposits?.length ? calendarTotal(deposits) : undefined}>
               {deposits?.length ? `≈ ${calendarTotal(deposits, true)}` : "—"}
             </dd>
@@ -381,21 +419,35 @@ export function PayoutCalendar({
         {(!short || window) && (
           <div>
             <dt>Возврат номинала · не доход</dt>
-            <dd
-              title={
-                short
-                  ? window && moneyText(window.redemption_principal)
-                  : calendarTotal(redemptions)
-              }
-            >
-              {short
-                ? wholeMoneyText(window?.redemption_principal, "—")
-                : calendarTotal(redemptions, true)}
+            <dd title={evidence.principal ? calendarTotal(redemptions) : undefined}>
+              {evidence.principal ? calendarTotal(redemptions, true) : "—"}
             </dd>
           </div>
         )}
       </dl>
-      {ladder && !hasSnapshots && <p className="muted tiny">{noDepositSnapshots}</p>}
+      {separateEstimate && (
+        <p className="muted tiny">
+          Для счетов с процентами по датам оценку повторно не прибавляем.
+        </p>
+      )}
+      {short &&
+        window &&
+        info?.income &&
+        window.deposit_estimates?.some((row) => row.included_in_forecast) && (
+          <div className={styles.rank}>
+            <strong>
+              {evidence.income ? "Прогноз дохода" : "Только оценка процентов по вкладам"}
+            </strong>
+            <strong title={moneyText(info.income)}>≈ {wholeMoneyText(info.income)}</strong>
+          </div>
+        )}
+      {ladder && !hasSnapshots && (
+        <p className="muted tiny">
+          {info && info.from < ladder.as_of_date
+            ? "Снимок позже начала периода. Оценка процентов недоступна."
+            : noDepositSnapshots}
+        </p>
+      )}
       {!short && coverage && estimates && (
         <p className="muted tiny">Оценка по вкладам · {coverage} · при неизменных условиях</p>
       )}
@@ -406,21 +458,7 @@ export function PayoutCalendar({
         </p>
       )}
       <div className={styles.heading}>
-        <h3>Ожидаемые выплаты</h3>
-        {version === "v1" && (
-          <Segmented aria-label="Горизонт выплат">
-            <button
-              type="button"
-              aria-pressed={!short}
-              onClick={() => show(selected ? keyOf(selected) : null)}
-            >
-              12 месяцев
-            </button>
-            <button type="button" aria-pressed={short} onClick={() => show("30")}>
-              30 дней
-            </button>
-          </Segmented>
-        )}
+        <h3>{selection.report || selection.historical ? "План выплат" : "Ожидаемые выплаты"}</h3>
       </div>
       {!short && !waiting && columns.length > 0 && (
         <IncomeColumns
@@ -457,18 +495,12 @@ export function PayoutCalendar({
               </select>
             </label>
           )}
-          {short && window && (
-            <h3>
-              С {formatDate(window.from_date)} до {formatDate(window.to_date)} (не включая)
-            </h3>
-          )}
-          {version === "v1" &&
-            !ladder &&
+          {!ladder &&
             (waiting ? (
               <UiV2Loading label="Уточняем проценты и выплаты…" />
             ) : (
               <UiV2WidgetState
-                title="Оценка процентов и прогноз на 30 дней недоступны"
+                title="Оценка процентов и прогноз по дням недоступны"
                 retry={() => void ladderQuery.refetch()}
               />
             ))}
@@ -478,9 +510,11 @@ export function PayoutCalendar({
                 <span>
                   По датам · {passive.length} {payoutCountLabel(passive.length)}
                 </span>
-                {amount && <strong>≈ {wholeMoneyText(amount, "—")}</strong>}
+                {amount && selectedIncome && <strong>≈ {wholeMoneyText(amount, "—")}</strong>}
               </div>
-              {partial && <p className="muted tiny">Полнота неизвестна; известная часть</p>}
+              {partial && (
+                <p className="muted tiny">Полнота неизвестна. Показаны только известные выплаты.</p>
+              )}
               {passive.length ? (
                 <PaymentRows
                   label={`Выплаты ${label}`}
@@ -504,17 +538,7 @@ export function PayoutCalendar({
                   <strong>≈ {wholeMoneyText(estimate)}</strong>
                 </div>
               )}
-              {short && window && (
-                <>
-                  <DepositEstimates upcoming={window} />
-                  {window.forecast_passive_income && (
-                    <div className={styles.rank}>
-                      <strong>Всего ожидается</strong>
-                      <strong>≈ {wholeMoneyText(window.forecast_passive_income)}</strong>
-                    </div>
-                  )}
-                </>
-              )}
+              {short && window && <DepositEstimates upcoming={window} />}
               {principal.length > 0 && (
                 <>
                   <div className={styles.rank}>
@@ -531,7 +555,7 @@ export function PayoutCalendar({
             </>
           ) : (
             !short &&
-            (version !== "v1" || ladder) && (
+            ladder && (
               <p>
                 {calendar.length
                   ? "Выбранного месяца нет в календаре."
@@ -539,6 +563,7 @@ export function PayoutCalendar({
               </p>
             )
           )}
+          {ladder && <EarlierPayments ladder={ladder} today={selection.today} />}
         </section>
         {allocation?.payout_concentration && allocation.redemption_concentration ? (
           <aside>

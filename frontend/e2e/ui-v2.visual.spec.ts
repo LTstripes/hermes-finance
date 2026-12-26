@@ -6,9 +6,14 @@ import { expect, type Page, type Route, type TestInfo, test } from "@playwright/
 import type { BrokerMonthReadback } from "../src/api/brokerMonths";
 import type { MonthCloseWorkflow } from "../src/api/monthCloseWorkflow";
 import { makeCapitalDraft } from "../src/test/capitalDraftFixtures";
-import { investmentResultsFixture } from "../src/test/investmentResultsFixture";
+import { investmentResultsFixture, mixedResults } from "../src/test/investmentResultsFixture";
 import { returnsDiagnosticsFixture } from "../src/test/returnsDiagnosticsFixture";
-import { homeSummaryFixture, overallFixture } from "../src/ui-v2/returns/overallFixtures";
+import {
+  homeSummaryFixture,
+  instrumentCardFixture,
+  instrumentReferenceFixture,
+  overallFixture,
+} from "../src/ui-v2/returns/overallFixtures";
 
 import {
   makeUiV2ArchiveHistory,
@@ -487,6 +492,43 @@ test("ui-v2 Home investment example and separate cash flow @viewport-owned", asy
     total_actual: rub("131200.00"),
   });
   state.spending = homeSpendingFixture(true);
+  const amounts = {
+    earned: rub("100000.00"),
+    cashback: rub("0.00"),
+    other_income: rub("500.00"),
+    expenses: rub("50000.00"),
+    personal_savings: rub("50500.00"),
+    passive_income: rub("31200.00"),
+    market: rub("-18600.00"),
+    gold: rub("0.00"),
+    assets_known: rub("12600.00"),
+    valuation_difference: rub("0.00"),
+    unexplained: rub("1200.00"),
+    debt_effect: rub("-10000.00"),
+  };
+  const period = {
+    months: 1,
+    start_date: dates[2],
+    end_date: dates[3],
+    start: rub("2739600.00"),
+    end: rub("2803900.00"),
+    change: rub("64300.00"),
+    report: { amounts, limitations: ["unexplained"], first_ahead: null },
+    diary: null,
+    seen_only_at_start: null,
+    seen_only_at_end: null,
+  };
+  await page.route("**/api/analytics/capital-growth-history?reporting_month_id=11", (route) =>
+    route.fulfill({
+      json: {
+        reporting_month_id: 11,
+        points: [period],
+        windows: [],
+        boundary: "first_snapshot",
+        comparable_months: 1,
+      },
+    }),
+  );
   await page.goto("/v2");
   const result = page.getByRole("region", { name: "Результат инвестиций" });
   await expect(page.getByTestId("v2-capital-change")).toContainText("+64 300 ₽");
@@ -505,6 +547,9 @@ test("ui-v2 Home investment example and separate cash flow @viewport-owned", asy
   }
   await page.getByRole("button", { name: /Разбор изменения капитала/ }).click();
   const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText(/Прочие поступления\s*500/);
+  await expect(dialog).toContainText(/Изменение капитала\s*\+64\s300/);
+  await dialog.locator("summary").filter({ hasText: "Почему суммы по активам" }).press("Enter");
   await expect(dialog).toContainText("Охват может различаться");
   await expect(dialog).toHaveCSS("transform", "none");
   await page.screenshot({
@@ -513,7 +558,7 @@ test("ui-v2 Home investment example and separate cash flow @viewport-owned", asy
   });
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
-  for (const label of [/Итого/, /Выплаты/, /Изменение цены/, /Ещё 1 позиция/]) {
+  for (const label of [/Итого/, /Выплаты/, /Изменение цены/, /Ещё 1 строка/]) {
     await result.getByRole("button", { name: label }).click();
     await expect(dialog).toContainText("31.10.2031");
     await expect(dialog).toContainText("30.11.2031");
@@ -575,6 +620,192 @@ test("ui-v2 Home restores investment choice, focus and scroll after Back @viewpo
   await page.reload();
   await expect(block).toContainText("+425 000 ₽");
   expect(evidence.errors).toEqual([]);
+});
+
+test("ui-v2 Home sign counts open the same Portfolio rows and restore the annual result @viewport-owned", async ({
+  page,
+}, info) => {
+  test.setTimeout(60000);
+  const evidence = await installApi(page);
+  const data = investmentResultsFixture({ reportingMonthId: 91 });
+  data.snapshot_date = uiV2Months[0].snapshot_date;
+  const year = data.windows[1];
+  mixedResults(year, true);
+  let detailReads = 0;
+  await page.route("**/api/**", async (route) => {
+    const url = new URL(route.request().url());
+    expect(route.request().method()).toBe("GET");
+    if (url.pathname === "/api/returns/investment-results") {
+      expect(url.searchParams.get("reporting_month_id")).toBe("91");
+      if (url.searchParams.get("view") === "summary") {
+        const windows = data.windows.map(
+          ({ positions, classes, accounts, instruments, ...summary }) => summary,
+        );
+        return route.fulfill({ json: { ...data, windows } });
+      }
+      detailReads++;
+      return route.fulfill({ json: data });
+    }
+    if (url.pathname === "/api/returns/investment-results/monthly")
+      return route.fulfill({
+        json: url.searchParams.getAll("reporting_month_id").map((id) => ({
+          ...investmentResultsFixture({
+            reportingMonthId: Number(id),
+            months: [1],
+            view: "summary",
+          }),
+          snapshot_date: uiV2Months.find((m) => m.id === Number(id))?.snapshot_date,
+        })),
+      });
+    if (url.pathname === "/api/returns/asset-result")
+      return route.fulfill({ json: { performance: null } });
+    if (url.pathname === "/api/deposits") return route.fulfill({ json: [] });
+    if (url.pathname === "/api/returns/instrument-card")
+      return route.fulfill({
+        json: instrumentCardFixture(url.searchParams.get("isin") ?? undefined),
+      });
+    if (url.pathname.startsWith("/api/instruments/reference/by-isin/"))
+      return route.fulfill({
+        json: instrumentReferenceFixture(url.pathname.split("/").at(-1) ?? ""),
+      });
+    return route.fallback();
+  });
+  await page.goto("/v2?homeRange=3");
+  const home = page.getByRole("region", { name: "Результат инвестиций" });
+  await home.scrollIntoViewIfNeeded();
+  await expect(home.getByRole("listitem")).toHaveCount(4);
+  await home.getByRole("button", { name: "12 мес." }).press("Enter");
+  const classes = home.locator("summary").filter({ hasText: "Вклад по классам" });
+  const status = home.locator("summary").filter({ hasText: "известная часть" });
+  await expect(home.getByTestId("v2-home-returns-total")).toContainText("≈ −144 501 ₽*");
+  await expect(home.getByRole("list")).toHaveCount(0);
+  await expect(status).toHaveCount(1);
+  await status.press("Enter");
+  await expect(home.getByText(/Нет закрытых отчётов за 1 мес/)).toBeVisible();
+  await status.press("Enter");
+  await classes.press("Enter");
+  await expect(home).toContainText("+500,01 ₽");
+  await expect(home).toContainText("≈ −400 000,98 ₽*");
+  for (const width of [1280, 1440]) {
+    await page.setViewportSize({ width, height: 820 });
+    await page.emulateMedia({ reducedMotion: width === 1280 ? "reduce" : "no-preference" });
+    for (const theme of ["light", "dark"]) {
+      const toggle = page.getByRole("button", {
+        name: theme === "dark" ? "Тёмная тема" : "Светлая тема",
+      });
+      if (await toggle.isVisible()) await toggle.click();
+      await home.getByRole("link", { name: "В минусе 2" }).hover();
+      await assertBounded(page);
+      await home.screenshot({
+        path: info.outputPath(`class-results-${width}-${theme}.png`),
+        animations: "disabled",
+      });
+    }
+  }
+  expect(detailReads).toBe(0);
+  await classes.press("Enter");
+  const table = page.getByRole("table", { name: "Результат по инструментам" });
+  const url = page.url();
+  for (const [filter, label, count] of [
+    ["negative", "В минусе 2", 2],
+    ["unknown", "Без оценки 1", 1],
+    ["zero", "Ноль 1", 1],
+    ["known", "Известные 5", 5],
+    ["positive", "В плюсе 2", 2],
+  ] as const) {
+    const link = home.getByRole("link", {
+      name: filter === "known" ? /Показать известные суммы/ : label,
+    });
+    await link.focus();
+    const scroll = await page.evaluate(() => window.scrollY);
+    await link.press("Enter");
+    await expect(page).toHaveURL(
+      `/v2/returns?view=results&month=91&months=12&filter=${filter}&order=impact#result-table`,
+    );
+    await expect(page.getByRole("button", { name: label })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("searchbox")).toBeInViewport();
+    await expect(table.locator("tbody tr")).toHaveCount(count);
+    if (filter === "negative") await expect(table).toContainText(/Золото.*Запад.*Позиция закрыта/);
+    if (filter === "zero") await expect(table).toContainText(/Вклад.*31.07.2031.*0\s₽/);
+    if (filter === "positive") {
+      await expect(table).toContainText(/Север.*2 счёта.*Вклад.*30.06.2031/);
+      const north = table.getByRole("button", { name: /Север/ });
+      await north.press("Enter");
+      const card = page.getByRole("dialog").getByRole("link", { name: /Карточка бумаги/ });
+      await card.press("Enter");
+      await expect(page.getByRole("button", { name: "Найти точную привязку" })).toBeVisible();
+      await expect(page.getByText(/В таблице выбран период 31.07.2030 — 31.07.2031/)).toBeVisible();
+      await page.goBack();
+      await expect(card).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(north).toBeFocused();
+      await expect(table.locator("tbody tr")).toHaveCount(2);
+    }
+    await page.goBack();
+    await expect(page).toHaveURL(url);
+    await expect(link).toBeFocused();
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeCloseTo(scroll, 0);
+  }
+  await page.reload();
+  await expect(home.getByRole("link", { name: "Ноль 1" })).toBeVisible();
+  await home.getByRole("button", { name: "Июль" }).press("Enter");
+  await expect(home.getByRole("listitem")).toHaveCount(4);
+  await expect(status).toHaveCount(0);
+  const monthly = home.getByRole("link", { name: "В плюсе 3" });
+  await monthly.press("Enter");
+  await expect(page).toHaveURL(/month=91&months=1&filter=positive&order=impact#result-table$/);
+  await expect(table.locator("tbody tr")).toHaveCount(3);
+  await page.goBack();
+  await expect(monthly).toBeFocused();
+  await expect(home.getByRole("button", { name: "Июль" })).toHaveAttribute("aria-pressed", "true");
+  expect(evidence.errors).toEqual([]);
+  expect(evidence.unexpected).toEqual([]);
+});
+
+test("ui-v2 Home distinguishes exact zero, unknown results and no rows @viewport-owned", async ({
+  page,
+}) => {
+  const evidence = await installApi(page);
+  const data = investmentResultsFixture({ reportingMonthId: 91, view: "summary" });
+  data.snapshot_date = uiV2Months[0].snapshot_date;
+  const [month, year] = data.windows;
+  for (const w of data.windows) {
+    w.leaders = [];
+    for (const a of Object.values(w.totals)) {
+      a.known_kopecks = w === month ? "0" : null;
+      a.coverage = w === month ? "complete" : "unavailable";
+    }
+    w.class_results = { stock: w.totals.result };
+    w.sign_counts = {
+      positive: 0,
+      negative: 0,
+      zero: w === month ? 2 : 0,
+      unknown: w === year ? 2 : 0,
+    };
+    w.others = {
+      count: w.sign_counts.zero,
+      amount_kopecks: w.totals.result.known_kopecks,
+      unranked_count: 0,
+    };
+  }
+  await page.route("**/api/returns/investment-results?*", (route) => route.fulfill({ json: data }));
+  await page.goto("/v2");
+  const home = page.getByRole("region", { name: "Результат инвестиций" });
+  await home.scrollIntoViewIfNeeded();
+  await expect(home.getByText("Все известные результаты равны нулю.")).toBeVisible();
+  await expect(home.getByTestId("v2-home-returns-total")).toContainText("0 ₽");
+  await expect(home.getByRole("link", { name: "Ноль 2" })).toBeVisible();
+  await home.getByRole("button", { name: "12 мес." }).press("Enter");
+  await expect(home.getByRole("link", { name: "Без оценки 2" })).toBeVisible();
+  await expect(home.getByTestId("v2-home-returns-total")).toContainText("—");
+  await expect(home.getByRole("link", { name: /Показать известные/ })).toHaveCount(0);
+  year.sign_counts.unknown = 0;
+  year.class_results = {};
+  await page.reload();
+  await expect(home.getByText("Нет данных о позициях за этот период.")).toBeVisible();
+  await expect(home.getByRole("link")).toHaveCount(0);
+  expect(evidence.errors).toEqual([]);
+  expect(evidence.unexpected).toEqual([]);
 });
 
 test("ui-v2 Home passive hover keeps tooltip without a full-height cursor", async ({
@@ -2161,6 +2392,124 @@ test("ui-v2 Portfolio loading waits for reads and recovers a failed catalogue @v
   expect([...home.errors, ...evidence.errors, ...home.unexpected, ...evidence.unexpected]).toEqual(
     [],
   );
+});
+
+test.describe("ui-v2 Capital snapshot @viewport-owned", () => {
+  test.use({ hasTouch: true });
+  test("uses the same class data for pointer, keyboard, touch and Back", async ({ page }, info) => {
+    test.setTimeout(60000);
+    const evidence = await installCapitalApi(page);
+    await page.goto("/v2/capital?month=91");
+    await page.getByRole("button", { name: "На дату", exact: true }).press("Enter");
+    const panel = page.getByTestId("capital-snapshot");
+    const legend = panel.getByRole("group", { name: "Показать позиции по классу" });
+    const stocks = legend.getByRole("button", { name: /Акции/ });
+    const sectors = panel.locator("circle");
+    await expect(sectors).toHaveCount(4);
+    for (const width of [1280, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      for (const theme of ["light", "dark"]) {
+        await page.emulateMedia({ reducedMotion: theme === "light" ? "no-preference" : "reduce" });
+        if (theme === "dark") await page.getByRole("button", { name: "Тёмная тема" }).click();
+        await expect(stocks).toContainText("610 000 ₽");
+        await expect(stocks).toContainText("19,0%");
+        await expect(page.getByTestId("capital-class-stock")).toContainText("19,0%");
+        await stocks.hover();
+        await expect(sectors.nth(2)).toHaveAttribute("stroke-width", "30");
+        await expect(sectors.nth(2)).toHaveCSS(
+          "stroke",
+          await stocks.locator("i").evaluate((el) => getComputedStyle(el).backgroundColor),
+        );
+        if (theme === "dark") await expect(sectors.first()).toHaveCSS("transition-duration", "0s");
+        else await expect(sectors.first()).not.toHaveCSS("transition-duration", "0s");
+        await page.mouse.move(1, 1);
+        await stocks.focus();
+        await page.keyboard.press("ArrowLeft");
+        await expect(legend.getByRole("button", { name: /Депозиты/ })).toBeFocused();
+        await expect(sectors.nth(1)).toHaveAttribute("stroke-width", "30");
+        await page.keyboard.press("Escape");
+        await expect(sectors.nth(1)).toHaveAttribute("stroke-width", "25");
+        await assertBounded(page);
+        await page.screenshot({
+          path: info.outputPath(`composition-${width}-${theme}.png`),
+          animations: "disabled",
+        });
+        if (theme === "dark") await page.getByRole("button", { name: "Светлая тема" }).click();
+      }
+    }
+    await stocks.press("Enter");
+    await expect(page.getByRole("heading", { name: "Счета и позиции" })).toBeFocused();
+    await expect(page.getByTestId("capital-holding-position-501")).toBeVisible();
+    await expect(page.getByTestId("capital-holding-position-502")).toHaveCount(0);
+    await page.goBack();
+    await expect(stocks).toHaveAttribute("aria-pressed", "false");
+    // Back can leave the holdings in view. Wait for the ring and tap the painted
+    // cash arc 45° clockwise from the top, relative to the circle's own bounds.
+    const ring = panel.locator("svg");
+    await ring.scrollIntoViewIfNeeded();
+    await expect(ring).toBeInViewport({ ratio: 1 });
+    const cash = sectors.first();
+    const position = await cash.evaluate((circle) => {
+      const { width, height } = circle.getBoundingClientRect();
+      return { x: (width / 2) * (1 + Math.SQRT1_2), y: (height / 2) * (1 - Math.SQRT1_2) };
+    });
+    await expect
+      .poll(() =>
+        cash.evaluate((circle, { x, y }) => {
+          const rect = circle.getBoundingClientRect();
+          return document.elementFromPoint(rect.left + x, rect.top + y) === circle;
+        }, position),
+      )
+      .toBe(true);
+    await cash.tap({ position });
+    await expect(page.getByText("Фильтр: Деньги")).toBeVisible();
+    await page.goBack();
+    await expect(page.getByText("Фильтр: Деньги")).toHaveCount(0);
+    await legend.getByRole("button", { name: /Облигации/ }).tap();
+    await expect(page.getByTestId("capital-holding-position-502")).toBeVisible();
+    await page.reload();
+    await expect(page.getByText("Фильтр: Облигации")).toBeVisible();
+    const archive = page.getByRole("button", { name: /Закрытые и пустые позиции/ });
+    await archive.press("Space");
+    await expect(page.getByRole("row", { name: /Север/ })).toHaveCount(2);
+    await page.getByRole("button", { name: "По счетам" }).click();
+    await expect(archive).toHaveAttribute("aria-expanded", "true");
+    await page.reload();
+    await expect(archive).toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByRole("row", { name: /Север/ })).toHaveCount(2);
+    await page.screenshot({ path: info.outputPath("composition-archive.png"), fullPage: true });
+    evidence.state.riskError = true;
+    await page.reload();
+    const failed = page.getByTestId("capital-panel-capital-composition-title");
+    await expect(failed.getByRole("alert")).toBeVisible();
+    evidence.state.riskError = false;
+    await failed.getByRole("button", { name: "Повторить" }).click();
+    await expect(sectors).toHaveCount(4);
+    evidence.state.risk.portfolio_source_coverage = {
+      status: "partial",
+      reason_codes: ["active_account_snapshot_missing"],
+      missing_account_ids: [3],
+    };
+    await page.reload();
+    await expect(panel).toContainText("Полная база долей неизвестна");
+    await expect(sectors).toHaveCount(0);
+    await expect(panel).not.toContainText("%");
+    await expect(stocks).toContainText("610 000 ₽");
+    const largest = page.getByRole("button", { name: /Крупнейшая позиция/ });
+    await expect(largest).toContainText("Известная часть");
+    await expect(largest).toContainText("790 000 ₽");
+    await expect(largest).not.toContainText("%");
+    await page.screenshot({ path: info.outputPath("composition-partial.png") });
+    await largest.press("Enter");
+    const details = page.getByRole("dialog", { name: "Крупнейшие позиции" });
+    await expect(details).toContainText("Полная база долей неизвестна");
+    await expect(details).toContainText("1 400 000 ₽");
+    await expect(details).not.toContainText("%");
+    await page.screenshot({ path: info.outputPath("largest-partial.png") });
+    expect(evidence.unexpected).toEqual([]);
+    expect(evidence.errors).toEqual([]);
+    expect(evidence.reads.every((read) => read.startsWith("GET "))).toBeTruthy();
+  });
 });
 
 test("ui-v2 Portfolio composition shows both periods, reserve, annual bridge and exact report @viewport-owned", async ({

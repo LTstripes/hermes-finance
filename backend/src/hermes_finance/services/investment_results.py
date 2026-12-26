@@ -9,6 +9,7 @@ from datetime import date
 
 from hermes_finance.services import returns_view
 from hermes_finance.services.asset_result import CLASSES, _sum
+from hermes_finance.services.investment_capital import InvestmentCapital
 from hermes_finance.services.investment_result_positions import (
     InvestmentInputs,
     amount,
@@ -121,7 +122,7 @@ def _leaders(instruments):
     }
 
 
-def _window(session, inputs, months, *, summary, classes, scopes):
+def _window(session, inputs, months, *, capital, classes, scopes):
     end = inputs.month.period_end
     start = _start(end, months)
     period = returns_view.bounds(start, end)
@@ -131,7 +132,7 @@ def _window(session, inputs, months, *, summary, classes, scopes):
         for day in (_start(end, i) for i in reversed(range(months)))
         if day not in closed
     ]
-    positions, gaps = read_positions(session, inputs, start, end, classes, scopes)
+    positions, gaps, holdings = read_positions(session, inputs, start, end, classes, scopes)
     if not positions:
         gaps.add("investment_components_missing")
     instruments = list(_instrument_rows(positions, period))
@@ -163,8 +164,9 @@ def _window(session, inputs, months, *, summary, classes, scopes):
         "leaders": leaders,
         "others": others,
     }
-    if not summary:
+    if capital is not None:
         window.update(
+            capital_coverage=capital.coverage(positions, holdings, period, gaps),
             positions=positions,
             classes=class_rows,
             accounts=_breakdown(positions, lambda p: p["account"], inputs.labels),
@@ -189,6 +191,9 @@ def read_investment_results(
         inputs = InvestmentInputs(session, month)
         if scopes and set(scopes) - inputs.labels.keys():
             raise InvestmentSelectionError("unknown_account_selection")
+        classes = set(asset_classes or CLASSES)
+        selected = set(scopes or ())
+        capital = None if summary else InvestmentCapital(session, inputs, classes, selected)
         return {
             "contract_version": "investment_results_v1",
             "reporting_month_id": month.id,
@@ -200,9 +205,9 @@ def read_investment_results(
                     session,
                     inputs,
                     n,
-                    summary=summary,
-                    classes=set(asset_classes or CLASSES),
-                    scopes=set(scopes or ()),
+                    capital=capital,
+                    classes=classes,
+                    scopes=selected,
                 )
                 for n in months
             ],
