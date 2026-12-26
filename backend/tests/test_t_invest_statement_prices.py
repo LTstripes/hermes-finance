@@ -301,6 +301,26 @@ def test_network_or_token_errors_are_local_and_quiet(tmp_path, caplog):
     assert path.read_bytes() == saved
 
 
+def test_provider_outage_counts_only_still_pending_requests(tmp_path):
+    path = tmp_path / "quotes.json"
+    stub = Stub()
+
+    def find_then_fail(request):
+        if stub.requests:
+            return httpx2.Response(429, json={})
+        return stub(request)
+
+    needs = {(DAY, "AA0000000001"), (DAY, ISIN), (NEXT, ISIN), (DAY, "YY0000000001")}
+    with httpx2.Client(
+        transport=httpx2.MockTransport(find_then_fail), base_url="https://example.invalid/rest"
+    ) as http:
+        with TInvestClient(token=TOKEN, client=http, clock=lambda: NEXT) as client:
+            result = fill_missing(client, path, needs)
+    assert result.missing == 4
+    assert result.reasons == {"identity_unavailable": 1, "network": 3}
+    assert not path.exists()
+
+
 def test_refuse_malformed_cache_and_unexpected_paths_before_network(tmp_path):
     path = tmp_path / "quotes.json"
     path.write_bytes(b'{"version":"bad"}')

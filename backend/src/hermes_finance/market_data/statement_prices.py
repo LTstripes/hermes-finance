@@ -260,7 +260,7 @@ def fill_missing(client: TInvestClient, path: Path, needs: set[Key]) -> FillResu
                 # Stop on a rejected token or unavailable provider instead of
                 # hitting the same failure for every remaining instrument.
                 reason = "token_unavailable" if isinstance(error, _AuthUnavailable) else "network"
-                reasons[reason] += sum(map(len, grouped.values()))
+                reasons[reason] += len(missing) - len(additions) - reasons.total()
                 break
             except _NotFound:
                 reasons["identity_unavailable"] += len(days)
