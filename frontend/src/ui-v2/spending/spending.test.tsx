@@ -1,6 +1,8 @@
+import { QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { MemoryRouter } from "react-router";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import type {
   ExceptionGroup,
   SpendingException,
@@ -8,9 +10,13 @@ import type {
   SpendingMonth,
 } from "../../api/spending";
 import { pluralRu } from "../../lib/format";
+import { rub } from "../../lib/money";
+import { createQueryClient } from "../../queryClient";
 import { comparisonFor } from "../spendingComparison";
 import { spendingComparisonNote, spendingMonthForm } from "../uiV2Copy";
 import { comparisonPeriod, coverageLabel, signedPercent } from "./common";
+import { MonthChange } from "./MonthSummary";
+import { ReserveCard } from "./ReserveCard";
 import { HistoryChart } from "./SpendingCharts";
 import { SpendingExceptions } from "./SpendingExceptions";
 import { previewProblem } from "./previewCopy";
@@ -40,6 +46,8 @@ describe("spending status and comparison", () => {
     const sample = {
       average_total: zero,
       delta_percent: null,
+      unsettled: false,
+      category_changes: [],
       months: [{ ...history, month: "2026-09", same_accounts: true }],
     };
     const current: SpendingMonth = {
@@ -71,11 +79,32 @@ describe("spending status and comparison", () => {
     };
     expect(comparisonFor(current)).toBe(sample);
     expect(comparisonFor(current)?.delta_percent).toBeNull();
+    const change = render(
+      <MonthChange
+        data={{ ...current, total: rub("0.01") }}
+        sample={{
+          ...sample,
+          category_changes: [
+            { id: 1, name: "Дом", delta: rub("120.01") },
+            { id: 2, name: "Связь", delta: rub("-120") },
+          ],
+        }}
+      />,
+    );
+    expect(change.container).toHaveTextContent(
+      /Изменение итога \+0,01 ₽ к среднему за 1 месяц · сентябрь 2026/,
+    );
+    expect(change.container).toHaveTextContent("Дом +120,01 ₽, Связь −120 ₽");
+    expect(change.container).not.toHaveTextContent("%");
+    change.rerender(<MonthChange data={current} sample={sample} />);
+    expect(change.container).toHaveTextContent("Изменение итога 0 ₽");
+    expect(change.container).not.toHaveTextContent("Главные изменения");
     for (const change of [
       { has_manual: false },
       { included_sources: ["expense_entries"] },
       { partial: true },
       { processing_count: 1 },
+      { comparison: { ...sample, unsettled: true, category_changes: null, same_accounts: null } },
       { open_exceptions: { ...current.open_exceptions, count: 1 } },
       {
         comparison: {
@@ -187,6 +216,80 @@ describe("spending status and comparison", () => {
     expect(
       [1, 3, 16, 21, 112].map((value) => pluralRu(value, ["операция", "операции", "операций"])),
     ).toEqual(["операция", "операции", "операций", "операция", "операций"]);
+  });
+});
+
+describe("reserve on the spending month", () => {
+  beforeAll(() => {
+    if (typeof HTMLDialogElement.prototype.showModal === "function") return;
+    HTMLDialogElement.prototype.showModal = function () {
+      this.open = true;
+    };
+    HTMLDialogElement.prototype.close = function () {
+      this.open = false;
+    };
+  });
+
+  function mount(patch: object) {
+    const client = createQueryClient();
+    client.setDefaultOptions({ queries: { staleTime: Infinity } });
+    client.setQueryData(["spending", "reserve"], {
+      revision: 1,
+      plan: { sources: [{ key: "balance" }], end: "2026-12-31" },
+      reserve: rub("15000"),
+      monthly: rub("5000"),
+      target: rub("20000"),
+      coverage_months: "3.0",
+      snapshot_date: "2026-09-30",
+      sources: [],
+      basis: [{ id: 1, name: "Жильё", method: "history", amount: rub("5000") }],
+      rules: [],
+      ...patch,
+    });
+    return render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <ReserveCard month="2026-10" />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+  }
+
+  it("shows the dated balance, average coverage, calendar goal and underlying budget", async () => {
+    const user = userEvent.setup();
+    const view = mount({});
+    expect(view.container).toHaveTextContent(/15 000 ₽.*30.09.2026/);
+    expect(view.container).toHaveTextContent(/Цель до 31.12.2026.*20 000 ₽.*75,0%/);
+    expect(screen.getByRole("progressbar")).toHaveValue(75);
+    await user.click(screen.getByRole("button", { name: /3,0 мес/ }));
+    expect(screen.getByRole("dialog")).toHaveTextContent(/Обязательные в месяц.*5 000 ₽/);
+    await user.click(screen.getByText("Состав обязательных расходов"));
+    expect(screen.getByText("Среднее по истории")).toBeVisible();
+  });
+
+  it.each([
+    { target: null },
+    { revision: 0, reserve: null, coverage_months: null, plan: { sources: [] } },
+  ])("offers setup without presenting a default goal", (patch) => {
+    mount(patch);
+    expect(screen.queryByText(/Цель до/)).toBeNull();
+    expect(screen.queryByRole("progressbar")).toBeNull();
+    expect(screen.getByRole("link", { name: /Настроить подушку/ })).toHaveAttribute(
+      "href",
+      "/v2/spending/reserve?month=2026-10#reserve-settings",
+    );
+  });
+
+  it("distinguishes a zero budget from an absent goal", async () => {
+    const user = userEvent.setup();
+    const view = mount({ monthly: rub("0"), target: rub("0"), coverage_months: null, basis: [] });
+    expect(view.container).toHaveTextContent(/Цель до 31.12.2026.*0 ₽/);
+    expect(screen.queryByRole("progressbar")).toBeNull();
+    await user.click(screen.getByRole("button", { name: /Быстрый расчёт/ }));
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "При нулевом бюджете срок покрытия не рассчитывается",
+    );
+    expect(screen.queryByRole("slider")).toBeNull();
   });
 });
 

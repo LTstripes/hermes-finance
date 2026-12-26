@@ -13,13 +13,17 @@ export function comparisonNote(data: SpendingMonth, sample: SpendingComparison) 
         ? "Состав счетов в выписках различается."
         : "В этом месяце нет банковской выписки."),
     differentEntries && "Записи отчёта входят не во все итоги.",
+    sample.unsettled && "В прошлых месяцах остались операции в обработке или на проверке.",
     spendingComparisonNote(data.has_manual, sample.months),
   ]
     .filter(Boolean)
     .join(" ");
 }
 
-export function comparisonFor(data: SpendingMonth) {
+export function comparisonFor(
+  data: SpendingMonth,
+  sample: SpendingComparison | null = data.comparison?.same_accounts ?? data.comparison,
+) {
   if (
     !data.total ||
     data.partial ||
@@ -29,6 +33,7 @@ export function comparisonFor(data: SpendingMonth) {
     data.open_exceptions.count
   )
     return null;
-  const sample = data.comparison?.same_accounts ?? data.comparison;
-  return sample && !comparisonNote(data, sample) ? sample : null;
+  return sample?.months.length && sample.category_changes !== null && !comparisonNote(data, sample)
+    ? sample
+    : null;
 }

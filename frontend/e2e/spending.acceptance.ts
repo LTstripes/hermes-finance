@@ -164,9 +164,13 @@ test("spending: CSV and Markdown, disappearance, manual decision, saved review a
     "page",
   );
   await expect(page.getByTestId("spending-history")).toBeVisible();
+  await expect(page.getByText(/Изменение итога/)).toContainText(/\+330\s*₽.*сентябрь\s+2026/);
+  await expect(page.getByText(/Изменилась одна категория/)).toContainText(/Продукты \+330\s*₽/);
+  await expect(page.getByRole("button", { name: /Регулярные/ })).toContainText("Неполная разметка");
   await page.getByRole("button", { name: "История категорий →", exact: true }).click();
   const trends = page.getByTestId("spending-category-trends");
   await expect(trends).toBeVisible();
+  await expect(page.getByText(/Изменение итога/)).toHaveCount(0);
   await trends.getByText("Таблица по категориям", { exact: true }).click();
   await expect(trends.getByRole("table")).toBeVisible();
   await expect(trends.getByRole("checkbox").first()).toBeChecked();
@@ -1045,6 +1049,14 @@ month: ${selected}
   await page.goto(`/v2/spending?month=${selected}`);
   const review = page.getByRole("link", { name: /Разобрано 0,0%/ });
   await expect(review).toContainText("Не разобрано · 1 100 ₽ · 2 операции");
+  const actual = page.getByRole("button", { name: /Расходы в октябре/ });
+  await expect(actual).toContainText("900 ₽");
+  await expect(actual).toContainText("Известная часть");
+  await expect(page.getByText(/Изменение итога/)).toHaveCount(0);
+  await actual.press("Enter");
+  await expect(page.getByRole("link", { name: /Все известные расходы/ })).toContainText("900 ₽");
+  await page.keyboard.press("Escape");
+  await expect(actual).toBeFocused();
   await review.press("Enter");
   const unknown = page.getByRole("button", { name: /Не разобрано/ });
   const all = page.getByRole("button", { name: /Все расходы/ });

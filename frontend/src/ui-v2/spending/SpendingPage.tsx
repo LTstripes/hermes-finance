@@ -16,7 +16,7 @@ import {
 } from "../UiV2StateBlocks";
 import { fromKopecks, toKopecks } from "../../lib/money";
 import { comparisonFor } from "../spendingComparison";
-import { MonthlyBreakdown } from "./MonthSummary";
+import { MonthChange, MonthlyBreakdown } from "./MonthSummary";
 import { ReserveCard } from "./ReserveCard";
 import { CategoryTrendChart } from "./CategoryTrendChart";
 import {
@@ -98,7 +98,8 @@ function MonthCategories({
   const type = types.find((item) => params.get("type") === item);
   const selected = params.get("category");
   const percent = params.get("delta") === "percent";
-  const comparison = data.comparison != null && !data.partial;
+  // The category table uses the default sample, even when the chart can use a different account-matched period.
+  const comparison = !!comparisonFor(data, data.comparison);
   const rows = type ? data.categories_by_type[type] : data.categories;
   const categories = rows.filter((category) => !category.amount.amount.startsWith("-"));
   const delta = (item: (typeof categories)[number]) =>
@@ -227,11 +228,6 @@ function MonthCategories({
             );
           })}
         </div>
-      )}
-      {comparison && comparisonFor(data) !== data.comparison && (
-        <p className={sheet.muted}>
-          Категории сравниваются с последними полными месяцами. Охват различается.
-        </p>
       )}
       {refunds.length > 0 && (
         <div className={styles.summaryLine}>
@@ -369,6 +365,7 @@ export default function SpendingPage() {
       section?.querySelector("a")?.focus({ preventScroll: true });
     }
   }, [operationsLocation]);
+  const sample = result && comparisonFor(result);
   const historyView = result && month && (
     <div className={styles.chartCard} id="spending-chart">
       <div className={styles.between}>
@@ -423,12 +420,15 @@ export default function SpendingPage() {
           source={source}
         />
       ) : history.data ? (
-        <HistoryChart
-          average={comparisonFor(result)?.average_total}
-          items={history.data.items}
-          selected={month}
-          selectMonth={selectMonth}
-        />
+        <>
+          <HistoryChart
+            average={sample?.average_total}
+            items={history.data.items}
+            selected={month}
+            selectMonth={selectMonth}
+          />
+          {sample && <MonthChange data={result} sample={sample} />}
+        </>
       ) : (
         <UiV2Loading label="Загружаем историю расходов" />
       )}

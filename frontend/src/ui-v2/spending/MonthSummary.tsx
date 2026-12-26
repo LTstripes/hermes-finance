@@ -38,6 +38,33 @@ import { ReviewLink } from "./ReviewProgress";
 import styles from "./Spending.module.css";
 import { operationForms } from "./SpendingOperations";
 
+function totalChange(amount: string, sample: SpendingComparison) {
+  return formatMoneyDelta(fromKopecks(toKopecks(amount) - toKopecks(sample.average_total.amount)));
+}
+
+export function MonthChange({ data, sample }: { data: SpendingMonth; sample: SpendingComparison }) {
+  if (!data.total || !sample.category_changes) return null;
+  return (
+    <p className={styles.monthChange}>
+      <span>
+        Изменение итога <strong>{totalChange(data.total.amount, sample)}</strong> к среднему за{" "}
+        {comparisonPeriod(sample.months)}
+      </span>
+      {sample.category_changes.length > 0 && (
+        <span>
+          {sample.category_changes.length === 1 ? "Изменилась одна категория" : "Главные изменения"}
+          {sample.category_changes.map(({ id, name, delta }, index) => (
+            <span key={id}>
+              {index ? ", " : " · "}
+              {name} <strong>{formatMoneyDelta(delta.amount)}</strong>
+            </span>
+          ))}
+        </span>
+      )}
+    </p>
+  );
+}
+
 function Sample({ data, sample }: { data: SpendingMonth; sample: SpendingComparison }) {
   return (
     <div className={styles.stack}>
@@ -45,14 +72,12 @@ function Sample({ data, sample }: { data: SpendingMonth; sample: SpendingCompari
         Среднее за {comparisonPeriod(sample.months)}
         <strong className={styles.linkFact}>{moneyText(sample.average_total)}</strong>
       </div>
-      {data.total && (
+      {data.total && comparisonFor(data, sample) && (
         <div className={styles.between}>
           К среднему{" "}
           <strong>
-            {formatMoneyDelta(
-              fromKopecks(toKopecks(data.total.amount) - toKopecks(sample.average_total.amount)),
-            )}{" "}
-            · {formatPercent(sample.delta_percent, { signed: true, empty: "нет базы для %" })}
+            {totalChange(data.total.amount, sample)} ·{" "}
+            {formatPercent(sample.delta_percent, { signed: true, empty: "нет базы для %" })}
           </strong>
         </div>
       )}
@@ -78,10 +103,13 @@ function Components({ analysis }: { analysis: FullAnalysis }) {
   const { month, life } = analysis;
   return (
     <>
-      <p>Обычные расходы включают регулярные платежи и подписки вне событий.</p>
+      <p>
+        Регулярные расходы включают повторяющиеся платежи и подписки вне событий. Часть из них может
+        быть обязательной.
+      </p>
       {(
         [
-          ["ordinary", "Обычные"],
+          ["ordinary", "Регулярные"],
           ["events", "События"],
           ["one_off", "Разовые"],
           ["unknown", "Расходы без разметки"],
@@ -162,7 +190,7 @@ export function MonthlyBreakdown({
   const state = useDiaryContext(month);
   const [detail, setDetail] = useState<
     | "Среднее и состав расходов"
-    | "Обычные расходы"
+    | "Регулярные расходы"
     | "Обязательные расходы"
     | "Источники месяца"
     | null
@@ -184,7 +212,6 @@ export function MonthlyBreakdown({
     !!open_exceptions.count ||
     !!processing_count ||
     !!analysis?.limits.length;
-  const partial = incomplete || !!analysis?.life.unclassified_count;
   const actual = data.total ?? data.known_subtotal;
   const mandatory = by_type.mandatory;
   const share =
@@ -230,19 +257,26 @@ export function MonthlyBreakdown({
             onSelect: () => setDetail("Среднее и состав расходов"),
           },
           {
-            label: "Обычные расходы",
+            label: "Регулярные",
             value: (
               <Money value={analysis?.life.ordinary != null ? rub(analysis.life.ordinary) : null} />
             ),
             icon: arrow,
             note: analysis ? (
-              <>{partial && <span className={styles.badge}>Частично</span>} Включая подписки</>
+              <>
+                {analysis.life.unclassified_count > 0 ? (
+                  <span className={styles.badge}>Неполная разметка</span>
+                ) : incomplete ? (
+                  <span className={styles.badge}>Известная часть</span>
+                ) : null}
+                Включая подписки
+              </>
             ) : query.isError ? (
               "Разбор недоступен"
             ) : (
               "Загружаем разбор…"
             ),
-            onSelect: () => setDetail("Обычные расходы"),
+            onSelect: () => setDetail("Регулярные расходы"),
           },
           {
             label: "Обязательные",
@@ -368,7 +402,7 @@ export function MonthlyBreakdown({
             {analysis && <Components analysis={analysis} />}
           </>
         )}
-        {detail === "Обычные расходы" &&
+        {detail === "Регулярные расходы" &&
           (analysis ? (
             <Components analysis={analysis} />
           ) : (
