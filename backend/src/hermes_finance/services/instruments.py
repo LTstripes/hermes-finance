@@ -270,7 +270,8 @@ def _collect_instrument_references(
 
 def unused_archived_ids(session: Session, instruments: list[Instrument]) -> set[int]:
     """Omit empty archive entries only from presentation, never from identity maps."""
-    archived = {row.id for row in instruments if not row.is_active}
+    # Statement-only results can bind by exact ISIN without a saved foreign key.
+    archived = {row.id for row in instruments if not row.is_active and not row.isin}
     if not archived:
         return set()
     references = union(

@@ -1687,7 +1687,7 @@ close a month. The comparison changes neither holdings nor investment results.
 
 The recommended portfolio JSON is a full-history financial review in format `3.24.0`,
 served by `GET /api/export/ai-financial-review/json`. Both variants include all
-accounts, active instruments and archived cards with saved references. The
+accounts, active instruments and archived cards with an ISIN or saved references. The
 default keeps the same financial totals, dates, units and coverage,
 without the FIFO purchase rows. Select «Включить историю покупок» for the same
 report with FIFO details. Compactness does not guarantee that the file fits any
@@ -2231,7 +2231,7 @@ read-only and require no new data entry, import action or reopening of a month.
 Если у бумаги нет ISIN, сначала проверь выпуск по идентификатору источника,
 типу и валюте. Единственную подтверждённую карточку можно дополнить
 в справочнике. Похожие названия сами по себе не связывают две записи.
-Архивная карточка без связей остаётся в справочнике, но не попадает
+Архивная карточка без ISIN и связей остаётся в справочнике, но не попадает
 в список инструментов и подсказки о похожих бумагах в выгрузке.
 Снимки, сделки и выплаты сохраняют ссылки на исходные карточки.
 

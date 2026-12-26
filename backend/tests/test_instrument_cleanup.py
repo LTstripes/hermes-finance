@@ -75,12 +75,20 @@ def test_archive_filter_keeps_references_and_original_card_after_supplement(tmp_
     try:
         history, _ = _instrument_with_position(session, closed=True)
         empty = _instrument(session, name="A 001Р")
+        coded = create_instrument(
+            session,
+            name="Statement only",
+            instrument_type=InstrumentType.BOND,
+            isin="RU000A123458",
+            is_active=False,
+        )
         current = create_instrument(session, name="A 001P", instrument_type=InstrumentType.BOND)
         assert get_instrument_cleanup(session, empty.id).active_duplicates == ()
         update_instrument(session, current.id, isin="RU000A123456", ticker="SYN")
         result = assemble_ai_analysis_bundle(session)["current_portfolio"]
         cards = {row["name"]: row for row in result["instruments"]}
-        assert set(cards) == {history.name, current.name}
+        assert set(cards) == {history.name, current.name, coded.name}
+        assert cards[coded.name]["isin"] == coded.isin
         assert cards[current.name]["isin"] == "RU000A123456"
         assert result["positions"][0]["instrument_ref"] == cards[history.name]["ref"]
         assert history.isin is None

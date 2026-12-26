@@ -16097,8 +16097,9 @@ Saved [3.18.0](schemas/ai_financial_review.v3_18.schema.json),
   leading label and its structured share, including partial coverage.
 
 - Allocate instrument refs over the entire catalogue before projecting
-  `current_portfolio.instruments`. Omit only inactive cards without any
-  persisted instrument foreign key. Keep referenced inactive cards, including
+  `current_portfolio.instruments`. Omit only inactive cards with neither an
+  ISIN nor a persisted instrument foreign key. An ISIN alone can link a
+  statement-only result. Keep referenced inactive cards, including
   archived snapshots and provider mappings. Historical refs and review pairs
   must resolve in the projected catalogue. Similar names prompt review only.
   The cleanup advisory requires a unique compatible active card with matching
