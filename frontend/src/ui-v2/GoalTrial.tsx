@@ -1,5 +1,5 @@
 import type { Goal, GoalAchievementForecast, GoalPlanWithBase } from "../api/goals";
-import { formatDate, formatMoney, formatMoneyDelta } from "../lib/format";
+import { formatDate, formatMoney, formatMoneyDelta, formatMonthKey } from "../lib/format";
 import { rub, toKopecks } from "../lib/money";
 import { MonthMoneyInput, displayMonthNumber } from "./MonthMoneyInput";
 import { moneyWholeDeltaText, moneyWholeText } from "./valueFormat";
@@ -104,6 +104,7 @@ export function GoalTrial({
   const passive = goal.goal_type === "passive_income";
   const noHistory = passive && forecast.passive_income_months_count === 0;
   const attained = !noHistory && forecast.status === "achieved";
+  const lastIncomeMonth = passive && forecast.passive_income_months_used?.at(-1);
   const noYield =
     passive && forecast.current_value && toKopecks(forecast.current_value.amount) <= 0n;
   const canTry = !attained && !noHistory && !noYield && forecast.status !== "unavailable";
@@ -123,7 +124,15 @@ export function GoalTrial({
           </label>
         )}
         <div className={styles.result} aria-live="polite">
-          {attained ? (
+          {attained && lastIncomeMonth && lastIncomeMonth > forecast.as_of_date.slice(0, 7) ? (
+            <>
+              <strong>Цель достигнута по среднему доходу</strong>
+              <small>
+                Учтены и месяцы после снимка от {formatDate(forecast.as_of_date)}. Последний отчёт ·{" "}
+                {formatMonthKey(lastIncomeMonth)}.
+              </small>
+            </>
+          ) : attained ? (
             <strong>Цель достигнута на дату отчёта</strong>
           ) : noHistory ? null : noYield ? (
             <span>Для прогноза нужен положительный средний доход</span>

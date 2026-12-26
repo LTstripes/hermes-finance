@@ -108,10 +108,7 @@ function historyColumns(
           period,
         } = comparison;
         const expense = expenseBase(coverage);
-        const amount =
-          p.reporting_month_id === month.id
-            ? comparison.report?.passive_income_actual
-            : p.passive_actual;
+        const amount = p.passive_actual;
         const share = monthlyShare(amount, expense);
         const content = (
           <>

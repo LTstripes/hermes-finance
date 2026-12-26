@@ -440,6 +440,28 @@ describe("GoalsWorkspace R03-09 cards", () => {
     },
   );
 
+  it("does not date an attained passive goal to a snapshot preceding C03 observations", async () => {
+    const item = withForecast(mainGoal, "100.00", "achieved");
+    item.achievement_forecast.current_value = mainGoal.target_value;
+    item.achievement_forecast.passive_income_months_used = ["2031-01", "2031-03"];
+    item.achievement_forecast.passive_income_months_count = 2;
+    listGoalSummaryMock.mockResolvedValue([item]);
+    listGoalsMock.mockResolvedValue([mainGoal]);
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <MemoryRouter initialEntries={["/v2/income/goals?month=11"]}>
+          <UiV2GoalsPage />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await screen.findByText("Цель достигнута по среднему доходу");
+    const card = cardFor(mainGoal.name);
+    expect(card).toHaveTextContent("месяцы после снимка от 28.02.2031");
+    expect(card).toHaveTextContent("Последний отчёт · Март 2031");
+    expect(card).not.toHaveTextContent("достигнута на дату отчёта");
+    expect(within(card).queryByRole("textbox")).toBeNull();
+  });
+
   it("links the trial to its calculator without inferring a deadline, plan or writes", async () => {
     const user = userEvent.setup();
     const goal = { ...inactiveGoal, is_active: true };

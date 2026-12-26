@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import type { TotalIncome } from "../api/totalIncome";
 import type {
   IncomePlanCoverage,
   IncomePlanSummary,
@@ -63,66 +64,95 @@ export function coverageView(
   summary: IncomePlanSummary,
   history?: PassiveIncomeHistory,
   budget?: PlanVsActualRow[],
+  income?: TotalIncome,
 ) {
   const { month, coverage } = summary;
   const base = expenseBase(coverage);
   const average = history?.average;
-  const monthKey = `${month.year}-${String(month.month).padStart(2, "0")}`;
+  // TotalIncome already applies C03 eligibility to every month. The selected
+  // report can still contain the raw fact outside that window.
+  const monthActual = income?.points.find(
+    (point) =>
+      point.reporting_month_id === month.id &&
+      point.year === month.year &&
+      point.month === month.month,
+  )?.passive_actual;
+  const selected = history?.selected_report;
   const report =
-    history?.selected_report?.reporting_month_id === month.id &&
-    (!average?.configured_start_month || monthKey >= average.configured_start_month)
-      ? history.selected_report
+    monthActual &&
+    selected?.reporting_month_id === month.id &&
+    selected.year === month.year &&
+    selected.month === month.month &&
+    selected.snapshot_date === month.snapshot_date &&
+    toKopecks(selected.passive_income_actual.amount) === toKopecks(monthActual.amount) &&
+    toKopecks(selected.breakdown.total_net_passive_income.amount) === toKopecks(monthActual.amount)
+      ? selected
       : null;
   const measured =
     average?.count_months &&
     toKopecks(average.average.amount) === toKopecks(coverage.actual_average.amount);
   const actualPct = measured && base ? coverage.actual_mandatory_expense_coverage_pct : null;
   const forecastPct = base ? coverage.coverage_pct : null;
-  const monthPct = monthlyShare(report?.passive_income_actual, base);
+  const monthPct = monthlyShare(monthActual, base);
   const rows = budget?.filter((row) => row.expense_type === "mandatory");
   const knownTotal = rows?.reduce(
     (sum, row) => (row.actual ? sum + toKopecks(row.actual.amount) : sum),
     0n,
   );
-  const consistent = knownTotal === toKopecks(coverage.mandatory_expenses.amount);
-  const limit = summary.expense_report_partial
-    ? "В отчёте учтена только часть расходов."
-    : !consistent || summary.expense_report_partial === undefined
-      ? "Состав расходов не подтверждён."
-      : rows?.some((row) => !row.actual)
-        ? "Не для всех обязательных статей указан факт."
-        : null;
+  const total = toKopecks(coverage.mandatory_expenses.amount);
+  const consistent = knownTotal === total;
+  // A sum of zero is also the server's empty sum. Only actual rows confirm a zero.
+  const missing = consistent && !rows?.some((row) => row.actual != null);
+  const expenses = total === 0n && (!consistent || missing) ? null : coverage.mandatory_expenses;
+  const limits: string[] = [];
+  if (missing) limits.push("Обязательные расходы не заполнены.");
+  else if (!consistent || summary.expense_report_partial === undefined) {
+    limits.push("Состав расходов не подтверждён.");
+  } else if (rows?.some((row) => !row.actual)) {
+    limits.push("Не для всех обязательных статей указан факт.");
+  }
+  if (summary.expense_report_partial) limits.push("Выписки охватывают не весь месяц.");
+  if (
+    summary.expense_report_partial != null &&
+    budget?.some((row) => row.expense_type === "other" && row.actual != null)
+  ) {
+    limits.push("Учтены только отмеченные обязательные расходы. Полнота разметки неизвестна.");
+  }
+  const limit = limits.join(" ");
   const difference =
     actualPct != null && base
       ? toKopecks(coverage.actual_average.amount) - toKopecks(base.amount)
       : null;
   const delta =
     difference == null ? null : rub(fromKopecks(difference < 0n ? -difference : difference));
-  const gap = !base
-    ? "Нет положительной базы расходов"
-    : difference == null
-      ? average?.count_months === 0
-        ? "Нет закрытой истории"
-        : "Нет данных для среднего"
-      : difference < 0n
-        ? `Не хватает ${whole(delta)}/мес.${limit ? " по известным расходам" : ""}`
-        : limit
-          ? "Покрытие только по известной части"
-          : difference === 0n
-            ? "Учтённые расходы покрыты полностью"
-            : `Сверх учтённых расходов ${whole(delta)}/мес.`;
+  function gapLabel() {
+    if (!expenses) return missing ? "Расходы не заполнены" : "Расходы не подтверждены";
+    if (!base) return "Нет положительной базы расходов";
+    if (difference == null) {
+      return average?.count_months === 0 ? "Нет закрытой истории" : "Нет данных для среднего";
+    }
+    if (difference < 0n) {
+      return `Не хватает ${whole(delta)}/мес.${limit ? " по известным расходам" : ""}`;
+    }
+    if (limit) return "Покрытие только по известной части";
+    return difference === 0n
+      ? "Доход равен учтённым расходам"
+      : `Сверх учтённых расходов ${whole(delta)}/мес.`;
+  }
   const period =
     average && measured ? `${average.count_months} из ${average.target_window_months} мес.` : null;
   return {
     summary,
     average,
+    monthActual,
+    expenses,
     report,
     rows: consistent ? rows : undefined,
     limit,
     actualPct,
     monthPct,
     forecastPct,
-    gap,
+    gap: gapLabel(),
     delta,
     difference,
     period,
@@ -157,6 +187,8 @@ export function CoverageCard({ view }: { view: CoverageView }) {
   const [open, setOpen] = useState(false);
   const {
     summary: { month, coverage, forecast },
+    expenses,
+    monthActual,
     report,
     average,
     rows,
@@ -173,7 +205,7 @@ export function CoverageCard({ view }: { view: CoverageView }) {
       <h2>Обязательные расходы</h2>
       <div>
         <Row title={expenseMonth} note="База для всех периодов">
-          <Amount value={coverage.mandatory_expenses} />
+          <Amount value={expenses} />
         </Row>
         {limit && <p className={sheet.muted}>{limit}</p>}
         <button type="button" className={styles.detailLink} onClick={() => setOpen(true)}>
@@ -182,7 +214,7 @@ export function CoverageCard({ view }: { view: CoverageView }) {
       </div>
       <SidePanel title="Покрытие обязательных расходов" open={open} onClose={() => setOpen(false)}>
         <h3>Расходы · {expenseMonth}</h3>
-        <Detail title="Учтено обязательных расходов" value={coverage.mandatory_expenses} />
+        <Detail title="Учтено обязательных расходов" value={expenses} />
         {limit && <p className={sheet.muted}>{limit}</p>}
         {rows?.map((row) => (
           <Detail key={row.category} title={row.category} value={row.actual} />
@@ -190,7 +222,7 @@ export function CoverageCard({ view }: { view: CoverageView }) {
         <h3>
           За месяц · {expenseMonth} · {pct(monthPct)}
         </h3>
-        <Detail title="Чистый пассивный доход" value={report?.passive_income_actual} />
+        <Detail title="Чистый пассивный доход" value={monthActual} />
         {actual && (
           <>
             <Detail title="Проценты по вкладам" value={actual.deposit_interest} />
@@ -229,7 +261,7 @@ export function CoverageCard({ view }: { view: CoverageView }) {
           />
         )}
         <Detail
-          title={`За 12 месяцев с ${formatDate(month.snapshot_date)}`}
+          title={`Годовой прогноз по снимку от ${formatDate(month.snapshot_date)}`}
           value={forecast.annual_total}
         />
         <Detail title="Проценты за год" value={components.expected_deposit_interest} />
@@ -258,7 +290,7 @@ export function CoverageCard({ view }: { view: CoverageView }) {
             Для дивидендов взяты отчёты · {monthList(forecast.dividend_month_keys_used)}.
           </p>
         )}
-        {coverage.warnings.map((warning) => (
+        {(expenses ? coverage.warnings : forecast.warnings).map((warning) => (
           <p className={sheet.muted} key={warning}>
             {warning}
           </p>

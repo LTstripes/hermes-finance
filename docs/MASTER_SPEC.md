@@ -812,9 +812,12 @@ keyboard navigation, exact tooltips and drill-downs. Coverage compares passive
 income with recorded mandatory expenses in the latest closed month. **За месяц**
 uses one monthly fact, **В среднем** the actual C03 window and **Прогноз** the
 monthly C04 estimate. The headline shows the average and the monthly shortfall
-or surplus. Missing facts, a partial report or an unverified expense breakdown
-cannot establish full coverage. Detail lists the reporting months, expense
-categories, monthly sources and annual forecast components.
+or surplus. A missing mandatory fact is shown as a dash. A recorded zero or
+offsetting adjustments show zero. Neither gives a coverage percentage.
+Statement dates alone do not establish complete expense classification.
+When diary expenses include other items, coverage refers only to those marked
+mandatory. Detail lists the reporting months, categories, matching monthly
+sources and annual forecast components as of the snapshot.
 The passive-income history retains its average and goal lines, month selection
 and sources. The 30-day total separates dated income from estimates included
 by the backend. Principal stays separate. The monthly forecast uses the ladder's
@@ -1442,6 +1445,8 @@ After preparing an Alfa depository income-payment PDF, the owner sees confirmed 
 
 Keep actual, forecast and hypothetical values visibly separate. Passive-income goal progress uses actual C03 eligible CLOSED-month rolling average; forecast shocks do not rewrite it. Goal target dates are deadlines, not evidence of a future trajectory; unchanged current value cannot justify an invented future achievement date. C8 owns formulas, eligibility, support states and scenario matrices.
 
+If C03 includes months after the selected snapshot, the passive-income card
+identifies the later observations and avoids dating attainment to the snapshot.
 Active capital and passive-income cards show the contribution needed by the
 deadline. A trial monthly amount on a card shares the same scenario with its
 calculator. Only a supplied amount can give a conditional date or difference

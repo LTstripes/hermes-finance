@@ -769,7 +769,12 @@ export default function UiV2IncomePage() {
     summaryData?.month.id === planningId &&
     summaryData.month.status === "closed" &&
     summaryData.forecast_version === "v1";
-  const coverageReady = summaryReady && summaryData?.coverage !== undefined;
+  const coverageReady =
+    summaryReady &&
+    summaryData?.coverage !== undefined &&
+    summaryData.month.snapshot_date === latestClosed?.snapshot_date &&
+    summaryData.month.year === latestClosed.year &&
+    summaryData.month.month === latestClosed.month;
   const headlineHistoryReady =
     planningId !== null &&
     isQueryReady(headlineHistoryQuery) &&
@@ -826,6 +831,7 @@ export default function UiV2IncomePage() {
             summary,
             headlineHistoryReady ? headlineHistoryQuery.data : undefined,
             budgetReady ? budgetQuery.data : undefined,
+            income,
           )
         : undefined;
     const goal = summary?.coverage.goal_target ?? null;

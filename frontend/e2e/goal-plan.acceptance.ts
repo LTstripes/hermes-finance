@@ -54,9 +54,23 @@ test("expense coverage and goal cards share their figures with the detail and ca
   const panel = page.getByRole("dialog");
   await expect(panel).toContainText("Жильё50 000 ₽");
   await expect(panel).toContainText("Проценты по вкладам9 600 ₽");
-  await expect(panel).toContainText("За 12 месяцев с 20.12.2031");
+  await expect(panel).toContainText("Годовой прогноз по снимку от 20.12.2031");
   await page.keyboard.press("Escape");
   await expect(detail).toBeFocused();
+  const history = "**/api/analytics/passive-income?*";
+  await page.route(history, (route) =>
+    route.fulfill({ status: 503, json: { error: { message: "Пробный сбой" } } }),
+  );
+  await page.reload();
+  await expect(coverage).toContainText("Нет данных для среднего");
+  await expect(coverage).toContainText("За месяц 19,2% · Прогноз 22,4%");
+  await coverage.press("Enter");
+  await december.focus();
+  await expect(tip).toContainText("За месяц · 19,2% · 9 600 ₽");
+  await expect(tip).toContainText("В среднем · —");
+  await page.unroute(history);
+  await page.reload();
+  await expect(coverage).toContainText("Не хватает 41 600 ₽/мес.");
   await page.getByRole("link", { name: "Цели", exact: true }).click();
   const card = page
     .getByRole("listitem")
