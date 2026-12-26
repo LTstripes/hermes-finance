@@ -264,6 +264,7 @@ export function PayoutCalendar({
       ? ladderQuery.data
       : null;
   const window = ladder?.upcoming_30_days;
+  const waiting = version === "v1" && (ladderQuery.isPending || ladderQuery.isFetching);
   // The calendar is sparse. The ladder supplies the complete 12-month axis
   // and estimates. Do not invent event dates, or add an estimate to dated interest.
   const calendarByKey = new Map(calendar.map((entry) => [keyOf(entry), entry]));
@@ -353,19 +354,23 @@ export function PayoutCalendar({
   return (
     <div className={styles.calendar}>
       <dl className={styles.totals}>
-        <div>
-          <dt>{short || broader ? "Доход по датам" : "Прогноз дохода · купоны и дивиденды"}</dt>
-          <dd
-            title={short ? window && moneyText(window.passive_income) : calendarTotal(datedIncome)}
-          >
-            {short
-              ? window
-                ? `≈ ${wholeMoneyText(window.passive_income)}`
-                : "—"
-              : `≈ ${calendarTotal(datedIncome, true)}`}
-          </dd>
-        </div>
-        {version === "v1" && (
+        {(!short || window) && (
+          <div>
+            <dt>{short || broader ? "Доход по датам" : "Прогноз дохода · купоны и дивиденды"}</dt>
+            <dd
+              title={
+                short ? window && moneyText(window.passive_income) : calendarTotal(datedIncome)
+              }
+            >
+              {short
+                ? window
+                  ? `≈ ${wholeMoneyText(window.passive_income)}`
+                  : "—"
+                : `≈ ${calendarTotal(datedIncome, true)}`}
+            </dd>
+          </div>
+        )}
+        {ladder && (
           <div>
             <dt>Вклады · оценка без даты</dt>
             <dd title={deposits?.length ? calendarTotal(deposits) : undefined}>
@@ -373,18 +378,22 @@ export function PayoutCalendar({
             </dd>
           </div>
         )}
-        <div>
-          <dt>Возврат номинала · не доход</dt>
-          <dd
-            title={
-              short ? window && moneyText(window.redemption_principal) : calendarTotal(redemptions)
-            }
-          >
-            {short
-              ? wholeMoneyText(window?.redemption_principal, "—")
-              : calendarTotal(redemptions, true)}
-          </dd>
-        </div>
+        {(!short || window) && (
+          <div>
+            <dt>Возврат номинала · не доход</dt>
+            <dd
+              title={
+                short
+                  ? window && moneyText(window.redemption_principal)
+                  : calendarTotal(redemptions)
+              }
+            >
+              {short
+                ? wholeMoneyText(window?.redemption_principal, "—")
+                : calendarTotal(redemptions, true)}
+            </dd>
+          </div>
+        )}
       </dl>
       {ladder && !hasSnapshots && <p className="muted tiny">{noDepositSnapshots}</p>}
       {!short && coverage && estimates && (
@@ -413,7 +422,7 @@ export function PayoutCalendar({
           </Segmented>
         )}
       </div>
-      {!short && columns.length > 0 && (
+      {!short && !waiting && columns.length > 0 && (
         <IncomeColumns
           label="Прогноз выплат по месяцам"
           grouped={hasInterest}
@@ -455,7 +464,7 @@ export function PayoutCalendar({
           )}
           {version === "v1" &&
             !ladder &&
-            (ladderQuery.isFetching ? (
+            (waiting ? (
               <UiV2Loading label="Уточняем проценты и выплаты…" />
             ) : (
               <UiV2WidgetState
@@ -521,7 +530,8 @@ export function PayoutCalendar({
               )}
             </>
           ) : (
-            !short && (
+            !short &&
+            (version !== "v1" || ladder) && (
               <p>
                 {calendar.length
                   ? "Выбранного месяца нет в календаре."

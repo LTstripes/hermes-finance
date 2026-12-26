@@ -111,7 +111,11 @@ afterEach(() => {
   localStorage.clear();
   sessionStorage.clear();
 });
-function setup(path = "/v2/returns", modify?: (w: InvestmentWindow) => void) {
+function setup(
+  path = "/v2/returns",
+  modify?: (w: InvestmentWindow) => void,
+  monthly?: (data: unknown[]) => Promise<Response>,
+) {
   const reads: string[] = [];
   const reports = [12, 11, 10].map((id) => ({
     id,
@@ -128,7 +132,21 @@ function setup(path = "/v2/returns", modify?: (w: InvestmentWindow) => void) {
       let data: unknown;
       if (pathname === "/api/months") data = reports;
       else if (pathname === "/api/returns/overall") data = overallFixture();
-      else if (
+      else if (pathname === "/api/returns/investment-results/monthly") {
+        const values = p.getAll("reporting_month_id").map((id) => {
+          const result = investmentResultsFixture({
+            reportingMonthId: Number(id),
+            view: "summary",
+            months: [1],
+            scopes: p.getAll("scope"),
+            assetClasses: p.getAll("asset_class") as InvestmentAssetClass[],
+          });
+          modify?.(result.windows[0]);
+          return result;
+        });
+        if (monthly) return monthly(values);
+        data = values;
+      } else if (
         pathname === "/api/returns/investment-results" ||
         pathname === "/api/returns/asset-result"
       ) {
@@ -160,6 +178,79 @@ function setup(path = "/v2/returns", modify?: (w: InvestmentWindow) => void) {
   );
   return reads;
 }
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+it("keeps totals readable without drawing zeros or gaps until the chart succeeds", async () => {
+  const hold = deferred();
+  let fail = true;
+  const reads = setup(
+    undefined,
+    (w) => {
+      if (w.months === 1) w.totals.result.known_kopecks = "0";
+    },
+    async (values) => {
+      await hold.promise;
+      return fail ? new Response(null, { status: 503 }) : Response.json(values);
+    },
+  );
+  expect(
+    await screen.findByText("Загружаем результат по месяцам…", {}, { timeout: 4000 }),
+  ).toBeVisible();
+  expect(screen.getByRole("table", { name: "Результат по инструментам" })).toBeVisible();
+  const chart = () => screen.queryByRole("group", { name: "Результат по месяцам" });
+  expect(chart()).toBeNull();
+  expect(screen.queryByText(/Прочерк/)).toBeNull();
+  hold.resolve();
+  const error = await screen.findByRole("alert");
+  expect(error).toHaveTextContent("Не удалось загрузить результат по месяцам");
+  expect(chart()).toBeNull();
+  fail = false;
+  fireEvent.click(within(error).getByRole("button", { name: "Повторить" }));
+  const ready = await screen.findByRole("group", { name: "Результат по месяцам" });
+  expect(within(ready).getByRole("button", { name: /Ноябрь.*0\s*₽/i })).toBeInTheDocument();
+  expect(screen.getByText(/Прочерк/)).toBeVisible();
+  expect(reads.filter((r) => r.includes("/monthly?"))).toEqual(
+    Array(2).fill("GET /api/returns/investment-results/monthly?reporting_month_id=10"),
+  );
+  expect(reads.filter((r) => r.includes("view=detail"))).toHaveLength(1);
+});
+
+it("shows confirmed gaps without a zero axis when all selected monthly amounts are unavailable", async () => {
+  setup(undefined, (w) => {
+    if (w.months === 1) {
+      w.totals.result.known_kopecks = null;
+      w.totals.result.coverage = "unavailable";
+    }
+  });
+  const chart = await screen.findByRole("group", { name: "Результат по месяцам" });
+  expect(within(chart).getByRole("button", { name: /Ноябрь.*Нет данных/i })).toBeInTheDocument();
+  expect(
+    within(chart).getByRole("button", { name: /Январь.*Нет закрытого отчёта/i }),
+  ).toBeInTheDocument();
+  expect(chart).not.toHaveTextContent(/0\s*₽/);
+});
+
+it("never inserts a late chart into another period", async () => {
+  const hold = deferred();
+  const reads = setup(undefined, undefined, async (values) => {
+    if (values.length === 1) await hold.promise;
+    return Response.json(values);
+  });
+  await screen.findByText("Загружаем результат по месяцам…");
+  fireEvent.click(screen.getByRole("button", { name: "3 мес." }));
+  const chart = await screen.findByRole("group", { name: "Результат по месяцам" });
+  await act(async () => hold.resolve());
+  expect(within(chart).getAllByRole("button")).toHaveLength(3);
+  expect(reads.filter((r) => r.includes("/monthly?")).at(-1)).toContain(
+    "reporting_month_id=10&reporting_month_id=11",
+  );
+});
 it("keeps the new screen on a bare entry and uses server totals with opposite period signs", async () => {
   const reads = setup(undefined, (w) => {
     if (w.months === 1) {

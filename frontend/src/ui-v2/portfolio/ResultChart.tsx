@@ -1,13 +1,15 @@
-import { useQueries } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import type { ReportingMonth } from "../../api/types";
 import {
-  investmentResultsQuery,
+  monthlyResultsQuery,
   type InvestmentSelection,
   type InvestmentWindow,
 } from "../../api/investmentResults";
 import { ChartSelection } from "../../components/charts/ChartSelection";
 import { formatMonth, shortMonthLabel } from "../../lib/format";
 import { reportIndex } from "../monthSelection";
+import { useReturnsInvalidated } from "../returns/useReturnsInvalidated";
+import { UiV2Loading, UiV2WidgetState } from "../UiV2StateBlocks";
 import { rubleAxisTick } from "../rubleAxis";
 import sheet from "../ReportSheet.module.css";
 import { amountText, amountNote } from "./investmentPresentation";
@@ -18,11 +20,13 @@ export function ResultChart({
   window,
   reports,
   month,
+  current,
 }: {
   selection: InvestmentSelection;
   window: InvestmentWindow;
   reports: ReportingMonth[];
   month: ReportingMonth;
+  current?: InvestmentWindow;
 }) {
   const months = Array.from({ length: window.months }, (_, index) => {
     const date = new Date(Date.UTC(month.year, month.month - window.months + index, 1));
@@ -35,35 +39,28 @@ export function ResultChart({
   });
   // A window is not the sum of its calendar bars. Never substitute a neighbouring report.
   const closed = months.flatMap(({ report }) => (report ? [report] : []));
-  const queries = useQueries({
-    queries: closed.map((report) => ({
-      ...investmentResultsQuery({
-        ...selection,
-        reportingMonthId: report.id,
-        months: [1],
-        view: "summary",
-      }),
-      staleTime: 5 * 60 * 1000,
-      retry: false,
-    })),
-  });
+  // Only the unfiltered 1+12 detail already supplies the last monthly bar.
+  const requested = closed.filter((report) => !current || report.id !== month.id);
+  const options = monthlyResultsQuery(requested, selection);
+  const query = useQuery(options);
+  const stale = useReturnsInvalidated(options.queryKey);
+  if (requested.length && (query.isPending || query.isFetching))
+    return <UiV2Loading label="Загружаем результат по месяцам…" />;
+  if (requested.length && (query.isError || stale))
+    return (
+      <UiV2WidgetState
+        title="Не удалось загрузить результат по месяцам"
+        retry={() => void query.refetch()}
+      />
+    );
   const bars = months.map(({ year, n, label, report }) => {
-    const query = report ? queries[closed.indexOf(report)] : null;
-    const item =
-      report &&
-      query?.isSuccess &&
-      !query.isFetching &&
-      query.data.snapshot_date === report.snapshot_date
-        ? query.data.windows[0]
-        : null;
+    const item = !report
+      ? null
+      : current && report.id === month.id
+        ? current
+        : (query.data?.[requested.indexOf(report)] ?? null);
     const result = item?.totals.result;
-    const reason = !report
-      ? "Нет закрытого отчёта"
-      : query?.isFetching
-        ? "Загрузка…"
-        : !item
-          ? "Не удалось загрузить"
-          : "Нет данных";
+    const reason = !report ? "Нет закрытого отчёта" : "Нет данных";
     const value = result?.known_kopecks == null ? null : Number(result.known_kopecks) / 100;
     const caption =
       value == null
@@ -76,7 +73,7 @@ export function ResultChart({
     low = Math.min(0, ...values);
   const y = (v: number) => (high === low ? 50 : ((high - v) * 100) / (high - low));
   const zero = y(0);
-  const ticks = [high, high / 2, 0, low / 2, low].filter(
+  const ticks = (values.length ? [high, high / 2, 0, low / 2, low] : []).filter(
     (v, i) => i === 2 || Math.abs(y(v) - zero) >= (i === 0 || i === 4 ? 15 : 16),
   );
   return (
@@ -163,19 +160,6 @@ export function ResultChart({
           {bars.some((bar) => bar.value == null) && "Прочерк — нет данных за месяц. "}
           {bars.some((bar) => bar.result?.coverage === "partial") && "Штриховка — известная часть."}
         </small>
-      )}
-      {queries.some((q) => q.isError) && (
-        <button
-          type="button"
-          className={styles.action}
-          onClick={() =>
-            queries.forEach((q) => {
-              if (q.isError) void q.refetch();
-            })
-          }
-        >
-          Повторить загрузку отдельных месяцев
-        </button>
       )}
     </div>
   );

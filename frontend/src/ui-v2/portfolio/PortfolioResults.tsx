@@ -1,16 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { useRef } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
-import {
-  investmentResultsQuery,
-  type InvestmentAssetClass,
-  type InvestmentMonths,
-  type InvestmentSelection,
-} from "../../api/investmentResults";
-import { listMonths } from "../../api/months";
+import { investmentResultsQuery, type InvestmentSelection } from "../../api/investmentResults";
 import type { ReportingMonth } from "../../api/types";
-import { queryKeys } from "../../queryClient";
-import { sortReportingMonths } from "../monthSelection";
 import sheet from "../ReportSheet.module.css";
 import { Benchmark } from "../returns/Benchmark";
 import { InstrumentReferenceBatchAction } from "../returns/InstrumentReferenceBatchAction";
@@ -23,32 +15,19 @@ import { UiV2Shell } from "../UiV2Shell";
 import { UiV2Loading, UiV2Notice, UiV2WidgetState, isQueryReady } from "../UiV2StateBlocks";
 import { classNames, periodName } from "./investmentPresentation";
 import styles from "./Portfolio.module.css";
-import { PortfolioTitle, selectedReport } from "./PortfolioTitle";
+import { PortfolioTitle } from "./PortfolioTitle";
+import { periods, type usePortfolioRead } from "./usePortfolioRead";
 import { ResultChart } from "./ResultChart";
 import { ResultFigures } from "./ResultFigures";
 import { ResultInstruments } from "./ResultInstruments";
 
-const periods: InvestmentMonths[] = [1, 3, 12];
-function SelectedResults({ month, reports }: { month: ReportingMonth; reports: ReportingMonth[] }) {
+type Read = ReturnType<typeof usePortfolioRead>;
+
+function SelectedResults({ month, read }: { month: ReportingMonth; read: Read }) {
   const [params, setParams] = useSearchParams();
   const { hash } = useLocation();
-  const months = periods.find((value) => String(value) === (params.get("months") ?? "12"));
-  const account = params.get("account") ?? "";
-  const kind = params.get("asset_class");
-  const asset = (Object.keys(classNames) as InvestmentAssetClass[]).find((value) => value === kind);
-  const invalid =
-    !months ||
-    (kind != null && !asset) ||
-    ["account", "asset_class", "months", "instrument", "view"].some(
-      (key) => params.getAll(key).length > 1,
-    );
-  const base: InvestmentSelection = {
-    reportingMonthId: month.id,
-    months: months === 3 ? [3] : [1, 12],
-  };
-  const options = investmentResultsQuery(base);
-  const unfiltered = useQuery({ ...options, enabled: !invalid });
-  const stale = useReturnsInvalidated(options.queryKey);
+  const { reports, account, asset, months, invalid, unfiltered } = read;
+  const stale = useReturnsInvalidated(read.key);
   const available =
     !stale && unfiltered.isSuccess && unfiltered.data.snapshot_date === month.snapshot_date
       ? unfiltered.data.windows.find((w) => w.months === months)
@@ -109,7 +88,9 @@ function SelectedResults({ month, reports }: { month: ReportingMonth; reports: R
               onChange={(event) => update("account", event.target.value)}
             >
               <option value="">Все счета</option>
-              {account && !validAccount && <option value={account}>Счёт недоступен</option>}
+              {account && !validAccount && (
+                <option value={account}>{available ? "Счёт недоступен" : "Проверяем счёт…"}</option>
+              )}
               {available?.accounts?.map((group) => (
                 <option key={group.id} value={group.id}>
                   {group.label}
@@ -157,6 +138,9 @@ function SelectedResults({ month, reports }: { month: ReportingMonth; reports: R
               {window.months > 1 && (
                 <ResultChart
                   window={window}
+                  current={
+                    filtered ? undefined : unfiltered.data?.windows.find((w) => w.months === 1)
+                  }
                   selection={selection}
                   month={month}
                   reports={reports}
@@ -205,16 +189,10 @@ function SelectedResults({ month, reports }: { month: ReportingMonth; reports: R
   );
 }
 
-export default function PortfolioResults() {
+export default function PortfolioResults({ read }: { read: Read }) {
   const [params] = useSearchParams();
-  const query = useQuery({
-    queryKey: queryKeys.months,
-    queryFn: ({ signal }) => listMonths(signal),
-  });
-  const reports = sortReportingMonths(query.data ?? []);
-  const month = selectedReport(reports, params);
-  if (month && !query.isError)
-    return <SelectedResults key={month.id} month={month} reports={reports} />;
+  const { query, month } = read;
+  if (month && !query.isError) return <SelectedResults key={month.id} month={month} read={read} />;
   return (
     <UiV2Shell active="returns" busy={query.isFetching} header={<h1>Портфель</h1>}>
       {query.isError ? (

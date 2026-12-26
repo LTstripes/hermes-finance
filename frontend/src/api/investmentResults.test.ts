@@ -1,9 +1,46 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createQueryClient } from "../queryClient";
 import { investmentResultsFixture } from "../test/investmentResultsFixture";
-import { investmentResultsKey, investmentResultsQuery } from "./investmentResults";
+import {
+  investmentResultsKey,
+  investmentResultsQuery,
+  monthlyResultsQuery,
+} from "./investmentResults";
 
 afterEach(() => vi.unstubAllGlobals());
+
+it("rejects missing, reordered, foreign and incorrectly dated chart windows", async () => {
+  const items = [10, 11].map((reportingMonthId) =>
+    investmentResultsFixture({ reportingMonthId, months: [1], view: "summary" }),
+  );
+  const reports = items.map(({ reporting_month_id: id, snapshot_date }) => ({ id, snapshot_date }));
+  const client = createQueryClient();
+  const options = monthlyResultsQuery(reports, {
+    reportingMonthId: 11,
+    scopes: ["account:1"],
+    assetClasses: ["stock"],
+  });
+  const fetcher = vi.fn();
+  vi.stubGlobal("fetch", fetcher);
+  for (const bad of [
+    [],
+    [...items].reverse(),
+    [{ ...items[0], snapshot_date: "2030-01-01" }, items[1]],
+    [{ ...items[0], currency: "USD" }, items[1]],
+  ]) {
+    fetcher.mockResolvedValueOnce(Response.json(bad));
+    await expect(client.fetchQuery(options)).rejects.toThrow();
+  }
+  fetcher.mockResolvedValueOnce(Response.json(items));
+  expect(await client.fetchQuery(options)).toEqual(items.map((r) => r.windows[0]));
+  expect(fetcher.mock.calls[0][0]).toBe(
+    "/api/returns/investment-results/monthly?reporting_month_id=10&reporting_month_id=11&scope=account%3A1&asset_class=stock",
+  );
+  expect(fetcher.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
+  await client.invalidateQueries({ queryKey: investmentResultsKey });
+  expect(client.getQueryState(options.queryKey)?.isInvalidated).toBe(true);
+  client.clear();
+});
 
 it("binds the windows, accounts, classes, report and view to both the request and its cache", async () => {
   const selection = {

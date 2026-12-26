@@ -1,6 +1,7 @@
 import { queryOptions } from "@tanstack/react-query";
 import { apiRequest } from "./client";
 import type { ReturnPeriod } from "./returnAccount";
+import type { ReportingMonth } from "./types";
 
 export type InvestmentMonths = 1 | 3 | 12;
 export type InvestmentAssetClass = "stock" | "bond" | "other" | "deposit" | "gold";
@@ -83,6 +84,18 @@ export type InvestmentSelection = {
 
 export const investmentResultsKey = ["returns", "investment-results"] as const;
 
+function confirmWindows(data: InvestmentResults, id: number, months: readonly InvestmentMonths[]) {
+  if (
+    data.contract_version !== "investment_results_v1" ||
+    data.reporting_month_id !== id ||
+    data.unit !== "integer_kopecks" ||
+    data.currency !== "RUB" ||
+    data.windows.length !== months.length ||
+    data.windows.some((window, index) => window.months !== months[index])
+  )
+    throw new Error("Investment results contract mismatch");
+}
+
 export function investmentResultsQuery(selection: InvestmentSelection) {
   const { reportingMonthId, months = [1, 12], view = "detail", scopes, assetClasses } = selection;
   const params = new URLSearchParams({ reporting_month_id: String(reportingMonthId), view });
@@ -96,16 +109,37 @@ export function investmentResultsQuery(selection: InvestmentSelection) {
       const data = await apiRequest<InvestmentResults>(`/api/returns/investment-results?${query}`, {
         signal,
       });
-      if (
-        data.contract_version !== "investment_results_v1" ||
-        data.reporting_month_id !== reportingMonthId ||
-        data.unit !== "integer_kopecks" ||
-        data.currency !== "RUB" ||
-        data.windows.length !== months.length ||
-        data.windows.some((window, index) => window.months !== months[index])
-      )
-        throw new Error("Investment results contract mismatch");
+      confirmWindows(data, reportingMonthId, months);
       return data;
+    },
+  });
+}
+
+export function monthlyResultsQuery(
+  reports: Pick<ReportingMonth, "id" | "snapshot_date">[],
+  { scopes, assetClasses }: InvestmentSelection,
+) {
+  const params = new URLSearchParams();
+  for (const report of reports) params.append("reporting_month_id", String(report.id));
+  for (const scope of scopes ?? []) params.append("scope", scope);
+  for (const asset of assetClasses ?? []) params.append("asset_class", asset);
+  const dates = reports.map((r) => r.snapshot_date);
+  return queryOptions({
+    queryKey: [...investmentResultsKey, "monthly", params.toString(), dates],
+    enabled: reports.length > 0,
+    retry: false,
+    queryFn: async ({ signal }) => {
+      const data = await apiRequest<InvestmentResults[]>(
+        `/api/returns/investment-results/monthly?${params}`,
+        { signal },
+      );
+      if (!Array.isArray(data) || data.length !== reports.length)
+        throw new Error("Incomplete monthly results");
+      return data.map((result, index) => {
+        confirmWindows(result, reports[index].id, [1]);
+        if (result.snapshot_date !== dates[index]) throw new Error("Mismatched snapshot");
+        return result.windows[0];
+      });
     },
   });
 }

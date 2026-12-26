@@ -20,6 +20,7 @@ import {
 import { validIsin } from "../returns/navigation";
 import { overviewQuery, type Overall } from "../returns/overall";
 import { useReturnsInvalidated } from "../returns/useReturnsInvalidated";
+import { UiV2Loading } from "../UiV2StateBlocks";
 import { moneyText } from "../valueFormat";
 import { wholeMoneyText } from "../wholeMoney";
 import { classNames, colors, kopecks } from "./investmentPresentation";
@@ -233,6 +234,14 @@ export function ResultInstruments({
   });
   const overall = useQuery({ ...overviewQuery, enabled: hasSecurities });
   const stale = useReturnsInvalidated(overviewQuery.queryKey);
+  const extra = [securities, deposits, overall].filter((q) => q.isEnabled);
+  const loading = extra.some((q) => q.isPending || q.isFetching);
+  const missing = (sources: typeof extra) =>
+    sources.some((q) => q.isPending || q.isFetching)
+      ? "…"
+      : sources.some((q) => q.isError)
+        ? "Ошибка"
+        : "—";
   const snapshot: Snapshot = {
     month,
     deposits: deposits.isSuccess ? deposits.data : [],
@@ -291,11 +300,17 @@ export function ResultInstruments({
     if (!first) return null;
     const item = first.item;
     const date = item.asset_class === "deposit" ? item.period?.end : first.date;
+    const rateSources = item.asset_class === "deposit" ? [deposits] : item.isin ? [overall] : [];
+    const valueSources =
+      item.asset_class !== "deposit" && holdings.some((h) => h.item.snapshot_id != null)
+        ? [...rateSources, securities]
+        : rateSources;
     return (
       <tr key={group.id}>
         <th scope="row">
           <button
             className={styles.open}
+            id={`result-row-${group.id}`}
             type="button"
             onClick={() => change({ instrument: group.id })}
           >
@@ -312,7 +327,8 @@ export function ResultInstruments({
         <td>{account}</td>
         {showCost && (
           <td title={shared ? undefined : (first.exact ?? undefined)}>
-            {value ?? (shared && holdings.some((h) => h.value) ? "По счетам" : "—")}
+            {value ??
+              (shared && holdings.some((h) => h.value) ? "По счетам" : missing(valueSources))}
           </td>
         )}
         {showPayouts && (
@@ -344,7 +360,7 @@ export function ResultInstruments({
                 </small>
               </span>
             ) : (
-              "—"
+              missing(rateSources)
             )}
           </td>
         )}
@@ -435,12 +451,13 @@ export function ResultInstruments({
             ) && "* — известная часть. По остальным данным нет подтверждения."}
           </small>
         )}
-        {[securities, deposits, overall].some((q) => q.isError) && (
+        {loading && <UiV2Loading label="Загружаем стоимость и ставки…" />}
+        {extra.some((q) => q.isError) && (
           <button
             type="button"
             className={styles.action}
             onClick={() =>
-              [securities, deposits, overall].forEach((q) => {
+              extra.forEach((q) => {
                 if (q.isError) void q.refetch();
               })
             }
@@ -452,6 +469,7 @@ export function ResultInstruments({
       <SidePanel
         title={current?.group.label ?? "Позиция недоступна"}
         open={params.has("instrument")}
+        fallbackFocusId={current && `result-row-${current.group.id}`}
         onClose={() => change({ instrument: null })}
       >
         {current ? (

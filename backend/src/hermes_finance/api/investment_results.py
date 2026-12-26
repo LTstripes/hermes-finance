@@ -133,12 +133,50 @@ def investment_results(
         or any(v and len(set(v)) != len(v) for v in (months, asset_class, scope))
     ):
         raise HTTPException(422, "returns_selection_invalid", headers=headers)
+    return _read(
+        session,
+        reporting_month_id,
+        tuple(map(int, months)) if months else (1, 12),
+        view == "summary",
+        asset_class,
+        scope,
+    )
+
+
+@router.get(
+    "/investment-results/monthly",
+    response_model=list[InvestmentResults],
+    response_model_exclude_unset=True,
+)
+@cached_read_endpoint
+def monthly_results(
+    request: Request,
+    response: Response,
+    reporting_month_id: Annotated[list[int], Query(min_length=1, max_length=12)],
+    asset_class: Annotated[list[AssetClass] | None, Query()] = None,
+    scope: Annotated[list[str] | None, Query()] = None,
+    session: Session = Depends(session_for_request),
+):
+    no_store(response)
+    if (
+        set(request.query_params) - {"reporting_month_id", "asset_class", "scope"}
+        or any(not 0 < n < 2**63 for n in reporting_month_id)
+        or any(v and len(set(v)) != len(v) for v in (reporting_month_id, asset_class, scope))
+    ):
+        raise HTTPException(422, "returns_selection_invalid", headers={"Cache-Control": "no-store"})
+    # The endpoint wrapper holds one source_read_snapshot. Reuse verified
+    # statements, while each report retains its own boundary and coverage.
+    return [_read(session, key, (1,), True, asset_class, scope) for key in reporting_month_id]
+
+
+def _read(session, reporting_month_id, months, summary, asset_class, scope):
+    headers = {"Cache-Control": "no-store"}
     try:
         return read_investment_results(
             session,
             reporting_month_id=reporting_month_id,
-            months=tuple(map(int, months)) if months else (1, 12),
-            summary=view == "summary",
+            months=months,
+            summary=summary,
             asset_classes=asset_class,
             scopes=scope,
         )
