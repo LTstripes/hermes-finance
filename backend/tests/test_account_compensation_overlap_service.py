@@ -95,13 +95,13 @@ def test_overlap_needs_the_same_unique_money_and_current_source_proof(monkeypatc
     )
     monkeypatch.setattr(source_investment_proofs, "read_reports", lambda *a, **k: [report])
     credit = InstrumentEvent(
-        "row",
-        "synthetic",
-        "native",
-        None,
-        "UNRESOLVED",
-        tuple(refs),
-        day,
+        event_key="row",
+        provider="synthetic",
+        native_source_account="native",
+        isin=None,
+        kind="UNRESOLVED",
+        source_references=tuple(refs),
+        event_date=day,
         classification="unknown",
         classification_origin="default_rule",
         classification_status="assumed",
