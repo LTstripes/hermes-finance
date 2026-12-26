@@ -297,8 +297,8 @@ export function reconciliation(data: Analysis) {
     : delta === null
       ? "Нет сопоставимого итога"
       : incomplete
-        ? "Учтённые суммы совпадают"
-        : "Расходы совпадают";
+        ? "Учтённые расходы в дневнике и отчёте совпадают"
+        : "Расходы в дневнике и отчёте совпадают";
   return {
     label: incomplete ? `${label} · неполный охват` : label,
     warn: incomplete || delta === null || differences,

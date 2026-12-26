@@ -962,7 +962,7 @@ test("category review, grouped cadence and undo preserve a closed diary and reco
       await page.reload();
       await expect(checkboxes).toHaveCount(2);
       await expect(page.locator("summary").filter({ hasText: "Сверка месяца" })).toContainText(
-        "Расходы совпадают",
+        "Расходы в дневнике и отчёте совпадают",
       );
     }
     const before = await state();
@@ -1015,4 +1015,63 @@ test("category review, grouped cadence and undo preserve a closed diary and reco
     expect(await close()).toEqual(reportState);
     await expect(undo).toHaveCount(0);
   }
+});
+
+test("spending: a refund changes review progress independently of net expenses", async ({
+  page,
+}) => {
+  const selected = "2017-10";
+  const buffer = Buffer.from(`---
+finance_expenses: 1
+month: ${selected}
+---
+
+| Дата | Сумма | Категория | Описание | Оплата |
+| --- | --- | --- | --- | --- |
+| 01.10 | 1000 | Книги | Заказ | нал |
+| 02.10 | -100 | Книги | Возврат | нал |
+`);
+  const preview = await page.request.post("/api/spending/preview", {
+    multipart: {
+      month: selected,
+      manual: { name: "manual.md", mimeType: "text/markdown", buffer },
+    },
+  });
+  expect(preview.ok()).toBeTruthy();
+  const { preview_id } = await preview.json();
+  const apply = await page.request.post(`/api/spending/preview/${preview_id}/apply`, { data: {} });
+  expect(apply.ok()).toBeTruthy();
+
+  await page.goto(`/v2/spending?month=${selected}`);
+  const review = page.getByRole("link", { name: /Разобрано 0,0%/ });
+  await expect(review).toContainText("Не разобрано · 1 100 ₽ · 2 операции");
+  await review.press("Enter");
+  const unknown = page.getByRole("button", { name: /Не разобрано/ });
+  const all = page.getByRole("button", { name: /Все расходы/ });
+  await expect(unknown).toBeFocused();
+  await expect(unknown).toHaveAttribute("aria-pressed", "true");
+  await expect(unknown).toContainText("1 100 ₽ · 2 операции");
+  await expect(all).toContainText("900 ₽");
+  await expect(page.getByText(/В выборке/)).toContainText("расходы 900 ₽ · к разбору 1 100 ₽");
+
+  const dialog = page.getByRole("dialog", { name: "Настройки разбора" });
+  const save = dialog.getByRole("button", { name: "Сохранить" });
+  await page.getByRole("button", { name: "Разобрать операцию 1" }).click();
+  await dialog.getByLabel("Регулярность").selectOption("regular");
+  await save.click();
+  await expect(page.getByText(/Разобрано 90,9%/)).toContainText("1 000 ₽ из 1 100 ₽");
+  await expect(unknown).toContainText("100 ₽ · 1 операция");
+  await expect(page.getByRole("button", { name: /Разобрать операцию/ })).toHaveCount(1);
+  await page.getByRole("button", { name: "Разобрать операцию 2" }).click();
+  await dialog.getByLabel("Вернули за покупку").selectOption(`${selected}:e1`);
+  await save.click();
+  await expect(page.getByText(/Разобрано 100,0%/)).toContainText("900 ₽ из 900 ₽");
+  await expect(unknown).toContainText("0 ₽ · 0 операций");
+  await expect(page.getByText("Таких операций в выборке нет.")).toBeVisible();
+  await all.click();
+  await expect(page).not.toHaveURL(/bucket=unknown/);
+  await page.reload();
+  await expect(all).toHaveAttribute("aria-pressed", "true");
+  await expect(all).toContainText("900 ₽");
+  await expect(page.getByRole("button", { name: /Разобрать операцию/ })).toHaveCount(2);
 });

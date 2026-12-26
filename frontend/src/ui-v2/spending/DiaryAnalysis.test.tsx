@@ -97,9 +97,12 @@ it("explains account changes while preserving the common subtotal and month choi
     ...data,
     financial: { ...evidence, report: data.diary, diary_minus_report: "0.00" },
   };
-  expect(reconciliation(matching)).toEqual({ label: "Расходы совпадают", warn: false });
+  expect(reconciliation(matching)).toEqual({
+    label: "Расходы в дневнике и отчёте совпадают",
+    warn: false,
+  });
   expect(reconciliation({ ...matching, limits: ["partial_statement"] })).toEqual({
-    label: "Учтённые суммы совпадают · неполный охват",
+    label: "Учтённые расходы в дневнике и отчёте совпадают · неполный охват",
     warn: true,
   });
   expect(reconciliation(data)).toEqual({

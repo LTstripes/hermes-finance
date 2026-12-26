@@ -34,6 +34,7 @@ import {
 import { analysisPath, useDiaryContext } from "./ExpenseTabs";
 import { PaymentRuleDialog } from "./PaymentRuleDialog";
 import { ReserveCard } from "./ReserveCard";
+import { ReviewLink } from "./ReviewProgress";
 import styles from "./Spending.module.css";
 import { operationForms } from "./SpendingOperations";
 
@@ -83,7 +84,7 @@ function Components({ analysis }: { analysis: FullAnalysis }) {
           ["ordinary", "Обычные"],
           ["events", "События"],
           ["one_off", "Разовые"],
-          ["unknown", "Не разобрано"],
+          ["unknown", "Расходы без разметки"],
           ["known", "Все известные расходы"],
         ] as const
       ).map(([key, label]) => (
@@ -96,10 +97,12 @@ function Components({ analysis }: { analysis: FullAnalysis }) {
           <strong>{formatMoney(life[key])} ›</strong>
         </Link>
       ))}
-      <p className={sheet.muted}>
-        В разбивке возвраты уменьшают итог. В остатке разбора учитывается сумма, на которую повлияет
-        разметка.
-      </p>
+      {life.known !== analysis.editor.coverage.total && (
+        <p className={sheet.muted}>
+          Здесь возвраты вычтены из расходов. В разборе возвраты без связи с покупкой этого месяца
+          учитываются отдельно.
+        </p>
+      )}
     </>
   );
 }
@@ -254,31 +257,7 @@ export function MonthlyBreakdown({
       >
         {children}
       </MetricStrip>
-      {coverage?.remaining != null && (
-        <Link
-          className={styles.queue}
-          to={coverage.remaining_count ? `${review}&bucket=unknown` : review}
-        >
-          <span>
-            {coverage.remaining_count ? (
-              <>
-                Осталось разобрать{" "}
-                <strong>
-                  {coverage.remaining_count}{" "}
-                  {pluralRu(coverage.remaining_count, ["операцию", "операции", "операций"])} на{" "}
-                  {formatMoney(coverage.remaining)}
-                </strong>
-              </>
-            ) : (
-              <>
-                Неразобранных операций нет · {formatMoney(coverage.remaining)}
-                {incomplete && " по известным данным"}
-              </>
-            )}
-          </span>
-          <strong>{coverage.remaining_count ? "Разобрать" : "К разбору"} →</strong>
-        </Link>
-      )}
+      {coverage && <ReviewLink month={month} value={coverage} incomplete={incomplete} />}
       {query.isError && (
         <p role="alert">
           Разбор временно недоступен.{" "}
