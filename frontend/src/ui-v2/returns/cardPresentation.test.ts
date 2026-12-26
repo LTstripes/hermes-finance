@@ -7,7 +7,7 @@ import {
 } from "./cardPresentation";
 import { instrumentCardFixture } from "./overallFixtures";
 
-test("sold requires current known zero quantities on every account, not merely an eligible detail", () => {
+test("closure requires current known zero quantities on every account, not merely an eligible detail", () => {
   const card = instrumentCardFixture();
   card.summary.quantity.value = "0";
   for (const account of card.accounts) {
@@ -16,14 +16,14 @@ test("sold requires current known zero quantities on every account, not merely a
     account.detail.analysis.coverage.quantity.complete = true;
     account.detail.analysis.closing.reason_codes = [];
   }
-  expect(cardQuantityStatus(card)).toEqual({ partial: false, sold: true });
+  expect(cardQuantityStatus(card)).toEqual({ partial: false, closed: true });
   card.summary.quantity.reason_codes = ["instrument_accounts_missing_or_excluded"];
-  expect(cardQuantityStatus(card)).toEqual({ partial: true, sold: false });
+  expect(cardQuantityStatus(card)).toEqual({ partial: true, closed: false });
   card.summary.quantity.reason_codes = [];
   if (!card.accounts[1].detail) throw new Error("missing synthetic detail");
   card.accounts[1].detail.closing_quantity = card.accounts[1].detail.analysis.closing.quantity =
     null;
-  expect(cardQuantityStatus(card)).toEqual({ partial: true, sold: false });
+  expect(cardQuantityStatus(card)).toEqual({ partial: true, closed: false });
 });
 
 test("exact breakdown requires the same fully known account set for P&L and every component", () => {

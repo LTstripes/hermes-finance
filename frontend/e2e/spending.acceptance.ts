@@ -61,7 +61,7 @@ month: ${month}
 
 test("spending: mixed category types reconcile in the table, drill-down and signed history", async ({
   page,
-}) => {
+}, info) => {
   const report = await page.request.post("/api/months", {
     data: { year: 2018, month: 10, snapshot_date: "2018-10-31" },
   });
@@ -70,7 +70,7 @@ test("spending: mixed category types reconcile in the table, drill-down and sign
   for (const [category, expense_type, amount] of [
     ["ПРОДУКТЫ", "mandatory", "100.00"],
     ["продукты", "comfortable", "60.00"],
-    ["Досуг", "comfortable", "20.00"],
+    ["Путешествия", "comfortable", "20.00"],
   ]) {
     const entry = await page.request.post("/api/expenses", {
       data: { reporting_month_id: id, category, amount: { amount, currency: "RUB" }, expense_type },
@@ -111,6 +111,8 @@ test("spending: mixed category types reconcile in the table, drill-down and sign
     .filter({ has: page.getByRole("heading", { name: "Категории", exact: true }) });
   const total = panel.getByText("Итого", { exact: true }).locator("..");
   const category = panel.getByRole("button", { name: /^Продукты/ });
+  await expect(category).toContainText("Разные типы");
+  await expect(panel.getByRole("button", { name: /^Путешествия/ })).toContainText("Тип · Комфорт");
   await expect(category).toHaveCount(1);
   await expect(category).toContainText(/120\s*₽/);
   await expect(total).toHaveText(/140\s*₽/);
@@ -152,6 +154,35 @@ test("spending: mixed category types reconcile in the table, drill-down and sign
     expect(height).toBeGreaterThan(0);
   }
   expect(boxes[1].height / boxes[0].height).toBeCloseTo(4 / 3, 2);
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.route("**/api/spending/operations?*", (route) => route.fulfill({ status: 503 }), {
+    times: 1,
+  });
+  await panel.getByRole("link", { name: "Все операции →" }).click();
+  const operations = page.locator("#spending-operations");
+  await operations.getByRole("button", { name: "Повторить" }).click();
+  await expect(operations).toContainText(/4 операции на 140\s*₽/);
+  const type = operations.getByRole("combobox", { name: "Тип расходов" });
+  const destination = operations.getByRole("combobox", { name: "Категория" });
+  await expect(type).toHaveValue("");
+  await destination.focus();
+  await destination.selectOption({ label: "Путешествия" });
+  await expect(destination).toBeFocused();
+  await expect(operations).toContainText(/1 операция на 20\s*₽/);
+  await expect(operations.getByRole("row")).toHaveCount(2);
+  await type.selectOption("mandatory");
+  await expect(operations).toContainText("Операций нет");
+  await page.goBack();
+  await expect(type).toHaveValue("");
+  await page.reload();
+  await expect(destination.locator("option:checked")).toHaveText("Путешествия");
+  await expect(operations).toContainText(/1 операция на 20\s*₽/);
+  await operations.screenshot({ path: info.outputPath("spending-category.png") });
+  await type.selectOption("comfortable");
+  await destination.selectOption("");
+  await expect(operations).toContainText(/2 операции на 80\s*₽/);
+  await expect(total).toHaveText(/80\s*₽/);
 });
 
 test("spending: CSV and Markdown, disappearance, manual decision, saved review and charts", async ({

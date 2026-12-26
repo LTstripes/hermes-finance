@@ -2,6 +2,7 @@ import type { InstrumentEndpoint, InstrumentEvent } from "../../api/sourceReturn
 import { formatQuantity } from "../../lib/format";
 import { reasonCopy } from "../../lib/reasonCopy";
 import { money } from "../SourceInstrumentDetail";
+import { confirmedClosed } from "./cardPresentation";
 import type { CleanInstrument, InstrumentCard } from "./cards";
 import styles from "./InstrumentCard.module.css";
 import { compareDecimal, dateLabel, validDate } from "./model";
@@ -38,7 +39,7 @@ function endpointCheck(point: InstrumentEndpoint<string>, part: Part, label: str
   return null;
 }
 
-function endpointGaps({ clean, detail }: Account) {
+function endpointGaps({ clean, detail }: Account, closingQuantity: string | null | undefined) {
   if (!clean || !detail) return [];
   const { opening, closing, coverage } = detail.analysis;
   const explained = new Set<string>();
@@ -49,7 +50,7 @@ function endpointGaps({ clean, detail }: Account) {
   ] as const) {
     // _clean_endpoint accepts a proved empty position without a printed value.
     if (
-      /^-?0+(?:\.0+)?$/.test(point.quantity ?? "") &&
+      /^-?0+(?:\.0+)?$/.test((point === closing ? closingQuantity : point.quantity) ?? "") &&
       (point.reported_value_kopecks === null || point.reported_value_kopecks === "0") &&
       point.economic_value_kopecks === null &&
       point.reason_codes.every(
@@ -291,7 +292,8 @@ export function InstrumentResultCheck({ account, bond }: { account: Account; bon
   ] as const;
   const analysis = detail?.analysis;
   const coverage = analysis?.coverage;
-  const quantity = analysis?.closing.quantity;
+  const closed = confirmedClosed(account);
+  const quantity = analysis?.closing.quantity ?? (closed ? detail?.closing_quantity : null);
   const wrongQuantity =
     quantity != null &&
     detail?.closing_quantity != null &&
@@ -318,13 +320,14 @@ export function InstrumentResultCheck({ account, bond }: { account: Account; bon
       (coverage?.events.reason_codes.includes("incomplete_source_coverage")
         ? reasonCopy("incomplete_source_coverage", { surface: "returns" }).message
         : "Есть неподтверждённые операции."),
-    ...endpointGaps(account),
+    ...endpointGaps(account, quantity),
     coverage?.payouts.reason_codes.includes("pdf_xml_payout_mismatch")
       ? reasonCopy("pdf_xml_payout_mismatch", { surface: "returns" }).message
       : coverage && !coverage.payouts.complete && "Не все выплаты подтверждены.",
     wrongQuantity
       ? `В карточке другое количество — ${formatQuantity(detail.closing_quantity)}.`
       : detail &&
+        (!closed || coverage?.quantity.reason_codes.includes("quantity_reconciliation_mismatch")) &&
         (!coverage?.quantity.complete || detail.closing_quantity == null || quantity == null) &&
         "Количество по операциям не сверено.",
     nkdConflict && reasonCopy("source_nkd_conflict", { surface: "returns" }).message,

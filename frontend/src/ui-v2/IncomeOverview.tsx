@@ -143,9 +143,14 @@ function historyColumns(
         <>
           <b>{label} · факт</b>
           <strong>{moneyText(p.total_actual, "Данные неполные")}</strong>
-          <span>Зарплата · {moneyText(p.salary_actual, "нет данных")}</span>
-          <span>Премия · {moneyText(p.bonus_net)}</span>
-          <span>Пассивный доход · {moneyText(p.passive_actual, "нет данных")}</span>
+          <dl className={styles.incomeParts}>
+            <dt>Зарплата</dt>
+            <dd>{moneyText(p.salary_actual, "нет данных")}</dd>
+            <dt>Премия</dt>
+            <dd>{moneyText(p.bonus_net)}</dd>
+            <dt>Пассивный доход</dt>
+            <dd>{moneyText(p.passive_actual, "нет данных")}</dd>
+          </dl>
         </>
       );
       return {
@@ -339,7 +344,7 @@ export function IncomeOverview({
         },
       ]}
     >
-      <div className={styles.mainChart}>
+      <div className={styles.mainChart} data-mode={mode}>
         <div className={sheet.sectionHead}>
           <h2>{caption}</h2>
           {forecast ? (

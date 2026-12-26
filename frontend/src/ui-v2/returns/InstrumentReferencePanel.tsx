@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { ApiClientError } from "../../api/client";
 import {
   confirmInstrumentReferenceMapping,
   discoverInstrumentReference,
@@ -247,6 +248,10 @@ export function InstrumentReferencePanel({ isin }: { isin: string }) {
   });
   const reading = cardQuery.isFetching || refresh.isPending || confirm.isPending;
   const card = cardQuery.isError ? undefined : cardQuery.data;
+  const missing =
+    cardQuery.error instanceof ApiClientError &&
+    cardQuery.error.status === 404 &&
+    cardQuery.error.code === "instrument_not_found";
   const orderedEvents = card ? sortedEvents(card.events) : [];
   const today = new Date().toISOString().slice(0, 10);
   const upcomingEvent = orderedEvents.find((event) => {
@@ -265,8 +270,9 @@ export function InstrumentReferencePanel({ isin }: { isin: string }) {
         <div>
           <h2 id="instrument-reference-title">Сведения об инструменте</h2>
           <p className={styles.note}>
-            Сохранённые данные Т‑Инвест. Справочные события сами по себе не подтверждают выплату или
-            изменение финансовых расчётов.
+            {missing
+              ? "В справочнике нет этой бумаги. История по выпискам остаётся доступной."
+              : "Сохранённые данные Т‑Инвест. Справочные события сами по себе не подтверждают выплату или изменение финансовых расчётов."}
           </p>
         </div>
         <div className={styles.actions}>
@@ -288,7 +294,7 @@ export function InstrumentReferencePanel({ isin }: { isin: string }) {
       </div>
       {cardQuery.isPending || reading ? (
         <p className={styles.note}>Загружаем сохранённую карточку…</p>
-      ) : cardQuery.isError ? (
+      ) : cardQuery.isError && !missing ? (
         <p role="alert" className={styles.error}>
           Не удалось прочитать сохранённые сведения.{" "}
           <button type="button" onClick={() => void cardQuery.refetch()}>

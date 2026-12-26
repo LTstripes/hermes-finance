@@ -90,7 +90,7 @@ function Line({
         {row.category}
         {row.description && row.description !== row.category && <small>{row.description}</small>}
         <small>
-          {typeLabels[row.expense_type]}
+          Тип · {typeLabels[row.expense_type]}
           {row.group !== "Без группы" && ` · ${row.group}`}
         </small>
         {row.payment && (
@@ -425,7 +425,7 @@ export function DiaryLife({
                   setSelection(undefined);
                 }}
               >
-                {typeLabels[type as keyof typeof typeLabels]} ×
+                Тип в дневнике · {typeLabels[type as keyof typeof typeLabels]} ×
               </Button>
             )}
             <Input

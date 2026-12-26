@@ -68,7 +68,7 @@
   }
 }
 .tip[data-wide="true"] {
-  --tip-width: min(270px, var(--tip-visible, 100%));
+  --tip-width: min(var(--chart-wide-tip, 270px), var(--tip-visible, 100%));
 }
 .tip > strong {
   display: block;

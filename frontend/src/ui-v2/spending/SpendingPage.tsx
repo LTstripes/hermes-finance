@@ -134,16 +134,23 @@ function MonthCategories({
         )
       }
     >
-      <Segmented aria-label="Тип расходов">
-        <Button aria-pressed={!type} onClick={() => update({ type: null })}>
-          Все
-        </Button>
-        {types.map((value) => (
-          <Button key={value} aria-pressed={type === value} onClick={() => update({ type: value })}>
-            {typeLabels[value]}
+      <div className={styles.actions}>
+        <span className={sheet.muted}>Тип расходов</span>
+        <Segmented aria-label="Тип расходов">
+          <Button aria-pressed={!type} onClick={() => update({ type: null })}>
+            Все
           </Button>
-        ))}
-      </Segmented>
+          {types.map((value) => (
+            <Button
+              key={value}
+              aria-pressed={type === value}
+              onClick={() => update({ type: value })}
+            >
+              {typeLabels[value]}
+            </Button>
+          ))}
+        </Segmented>
+      </div>
       {rows.length === 0 && (
         <UiV2WidgetState title={type ? "Трат этого типа нет" : "Трат в этом месяце нет"} />
       )}
@@ -177,7 +184,16 @@ function MonthCategories({
                           : typeColors[category.type],
                       }}
                     />
-                    {category.name}
+                    <span>
+                      {category.name}
+                      {!type && (
+                        <small className={sheet.muted}>
+                          {category.mixed_types
+                            ? "Разные типы"
+                            : `Тип · ${typeLabels[category.type]}`}
+                        </small>
+                      )}
+                    </span>
                   </span>
                   <Money value={category.amount} />
                   <span>{formatPercent(category.share_percent, { share: true })}</span>
@@ -497,6 +513,21 @@ export default function SpendingPage() {
                           {result.categories.map((item) => (
                             <option value={item.id} key={item.id}>
                               {item.name}
+                            </option>
+                          ))}
+                        </Select>
+                      </label>
+                      <label className={sheet.select} htmlFor="spending-type-filter">
+                        Тип расходов{" "}
+                        <Select
+                          id="spending-type-filter"
+                          value={categoryType ?? ""}
+                          onChange={(event) => update({ type: event.target.value || null })}
+                        >
+                          <option value="">Все</option>
+                          {types.map((item) => (
+                            <option value={item} key={item}>
+                              {typeLabels[item]}
                             </option>
                           ))}
                         </Select>

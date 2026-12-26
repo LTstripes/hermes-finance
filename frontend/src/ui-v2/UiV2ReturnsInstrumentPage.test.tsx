@@ -71,7 +71,7 @@ function setup(
 }
 afterEach(() => vi.unstubAllGlobals());
 
-test("combined instrument result and split use server totals with explained unknowns", async () => {
+function aggregatedCardFixture() {
   const card = instrumentCardFixture();
   const metric = (value: string | null) => ({
     value,
@@ -99,6 +99,11 @@ test("combined instrument result and split use server totals with explained unkn
     simple_return: rate("simple_return"),
     xirr: rate("xirr"),
   };
+  return { ...card, aggregate: card.aggregate };
+}
+
+test("combined instrument result and split use server totals with explained unknowns", async () => {
+  const card = aggregatedCardFixture();
   vi.stubGlobal(
     "fetch",
     vi.fn(async () => response(card)),
@@ -115,6 +120,52 @@ test("combined instrument result and split use server totals with explained unkn
   expect(total).toHaveTextContent("+25 ₽");
   expect(total).toHaveTextContent("+12,5%");
 });
+
+test.each(["closed", "unknown", "missing"])(
+  "multi-account closure when the last account is %s",
+  async (state) => {
+    const unknown = state === "unknown";
+    const card = aggregatedCardFixture();
+    card.aggregate.is_open = unknown ? null : false;
+    card.aggregate.current_value.value = unknown ? null : "0";
+    card.aggregate.unrealized_result.value = unknown ? null : "0";
+    card.aggregate.realized_result.value = "12500";
+    card.aggregate.pnl.status = "partial";
+    for (const rate of [card.aggregate.simple_return, card.aggregate.xirr]) {
+      rate.value = null;
+      rate.status = "unavailable";
+    }
+    card.summary.quantity = { value: "0", partial: false, reason_codes: [] };
+    for (const account of card.accounts) {
+      if (!account.detail || !account.clean) throw new Error("Missing synthetic account");
+      account.clean.is_open = false;
+      account.detail.closing_quantity = "0";
+      account.detail.analysis.closing.quantity = null;
+      account.detail.analysis.coverage.quantity.complete = false;
+    }
+    const other = card.accounts[1];
+    if (unknown && other.clean && other.detail) {
+      other.clean.is_open = null;
+      other.detail.closing_quantity = null;
+      card.summary.quantity.partial = true;
+    }
+    addIsinSummary(card);
+    if (state === "missing") card.isin_summary?.account_refs.push("source-account-3");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => response(card)),
+    );
+    setup("/v2/returns/instrument/RU000A000002");
+    const result = await screen.findByRole("region", { name: "Позиции и результат по счетам" });
+    if (state !== "closed") {
+      expect(result).toHaveTextContent("Не по всем счетам подтверждён остаток");
+      expect(result).not.toHaveTextContent("Позиция закрыта");
+    } else {
+      expect(result).toHaveTextContent("Позиция закрыта по всем счетам");
+      expect(result).not.toHaveTextContent("Не по всем счетам подтверждён остаток");
+    }
+  },
+);
 
 test("a linked account keeps its catalogue name in the visible calculation-gap explanation", async () => {
   const card = instrumentCardFixture();
@@ -192,8 +243,7 @@ test("uses the canonical server short name after the navigation hint", async () 
   expect(screen.getAllByText("RU000A000002", { exact: false }).length).toBeGreaterThan(0);
 });
 
-test("ISIN totals preserve selected scope and show a monthly execution gap", async () => {
-  const card = instrumentCardFixture();
+function addIsinSummary(card: ReturnType<typeof instrumentCardFixture>) {
   card.accounts[0].ai_account_ref = "source-account-1";
   card.accounts[1].ai_account_ref = "source-account-2";
   const part = (value: string) => ({ value, known_kopecks: value, exclusions: [] });
@@ -212,6 +262,11 @@ test("ISIN totals preserve selected scope and show a monthly execution gap", asy
       exclusions: [{ account_ref: "source-account-2", reason_codes: ["clean_trades_incomplete"] }],
     },
   };
+}
+
+test("ISIN totals preserve selected scope and show a monthly execution gap", async () => {
+  const card = instrumentCardFixture();
+  addIsinSummary(card);
   card.accounts[0].reconciliation = {
     period_start: "2030-05-01",
     period_end: "2030-05-31",
@@ -1174,6 +1229,20 @@ test("a stale statement, quantity mismatch, wrong valuation date and NKD conflic
   expect(check).not.toHaveTextContent("сходятся до копейки");
 });
 
+test("selected account uses the confirmed closing quantity when the raw endpoint is absent", async () => {
+  const { clean, detail, open } = bondCheckFixture();
+  clean.is_open = false;
+  const { closing, coverage } = detail.analysis;
+  closing.quantity = closing.economic_value_kopecks = closing.reported_value_kopecks = null;
+  closing.reason_codes = ["missing_endpoint"];
+  coverage.quantity = coverage.endpoints = { complete: false, reason_codes: closing.reason_codes };
+  const check = await open();
+  expect(screen.getByRole("heading", { name: "Позиция закрыта" })).toBeVisible();
+  expect(screen.queryByText(/Не по всем счетам подтверждён остаток/)).toBeNull();
+  expect(check).toHaveTextContent("Остаток на 31.05.2030 — 0 шт.");
+  expect(check).not.toHaveTextContent(/Количество по операциям не сверено|Нет сопоставимой оценки/);
+});
+
 test("one kopeck in the economic opening value prevents a false match even when the arithmetic balances", async () => {
   const { detail, open } = bondCheckFixture();
   detail.analysis.opening.economic_value_kopecks = "9007199254740992";
@@ -1554,7 +1623,7 @@ test("included account with missing quantity does not turn a known zero into a s
   );
   setup("/v2/returns/instrument/RU000A000002");
   await screen.findByRole("heading", { level: 1, name: "Учебная акция" });
-  expect(screen.queryByRole("heading", { name: "Позиция продана" })).toBeNull();
+  expect(screen.queryByRole("heading", { name: "Позиция закрыта" })).toBeNull();
   const quantity = within(screen.getByRole("region", { name: "Известное количество инструмента" }));
   expect(quantity.getByRole("heading", { name: "Количество" })).toBeVisible();
   expect(quantity.getByText("0")).toBeVisible();

@@ -15,6 +15,60 @@ import { fulfillMonthPlate } from "./visual-fixtures";
 
 type IncomeScene = "normal" | "no-closed" | "first-closed" | "zero" | "partial";
 
+test("ui-v2 income composition keeps separate rows at both edges @viewport-owned", async ({
+  page,
+}, info) => {
+  const { errors, unexpected } = await installIncomeApi(page);
+  const data = incomeSeriesFixture(makeUiV2PassiveHistory());
+  const last = data.points[data.points.length - 1];
+  last.salary_actual = { amount: "123456789012345.67", currency: "RUB" };
+  last.total_actual = { amount: "123456789029845.67", currency: "RUB" };
+  await page.route("**/api/analytics/total-income?*", (route) => route.fulfill({ json: data }));
+  await page.goto("/v2/income?month=91");
+  const chart = page.getByRole("group", { name: "Состав дохода" });
+  const columns = chart.getByRole("button");
+  const tip = chart.getByRole("tooltip");
+  for (const theme of ["light", "dark"]) {
+    if (theme === "dark") await page.getByRole("button", { name: "Тёмная тема" }).click();
+    for (const width of [1280, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.evaluate(() => {
+        document.documentElement.style.zoom = "1.25";
+      });
+      await page.mouse.move(0, 0);
+      await columns.first().hover();
+      await expect(tip.locator("dt")).toHaveText(["Зарплата", "Премия", "Пассивный доход"]);
+      await expect(tip.locator("dd").nth(1)).toHaveText("0 ₽");
+      await expect(tip).toBeInViewport({ ratio: 1 });
+      await columns.first().press("End");
+      await expect(columns.last()).toBeFocused();
+      await expect(tip.locator("dd").first()).toHaveText("123 456 789 012 345,67 ₽");
+      expect(
+        await tip.evaluate((node) => {
+          const box = node.getBoundingClientRect();
+          const rows = [...node.querySelectorAll("dd")].map((value) =>
+            value.getBoundingClientRect(),
+          );
+          return (
+            box.left >= 0 &&
+            box.right <= innerWidth &&
+            node.scrollWidth <= node.clientWidth &&
+            rows.every(
+              (row, index) =>
+                row.right === rows[0].right && (!index || row.top > rows[index - 1].bottom),
+            )
+          );
+        }),
+      ).toBe(true);
+      await chart.screenshot({ path: info.outputPath(`income-composition-${width}-${theme}.png`) });
+      await page.keyboard.press("Escape");
+      await expect(tip).toHaveCount(0);
+    }
+  }
+  expect(errors).toEqual([]);
+  expect(unexpected).toEqual([]);
+});
+
 test("ui-v2 income: distinguish salary estimates and monthly bonus by keyboard @viewport-owned", async ({
   page,
 }, testInfo) => {

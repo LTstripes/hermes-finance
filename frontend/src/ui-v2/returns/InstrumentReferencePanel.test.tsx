@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, test, vi } from "vitest";
+import { ApiClientError } from "../../api/client";
 import type { InstrumentReferenceCard } from "../../api/instrumentReference";
 import { InstrumentReferenceBatchAction } from "./InstrumentReferenceBatchAction";
 import { InstrumentReferencePanel } from "./InstrumentReferencePanel";
@@ -82,6 +83,31 @@ beforeEach(() => {
   api.batch.mockImplementation(async (isins: string[]) => ({
     results: isins.map((isin) => ({ isin, status: "current" })),
   }));
+});
+
+test("a missing instrument in the catalogue leaves the statement history available", async () => {
+  api.get.mockRejectedValueOnce(
+    new ApiClientError(404, { code: "instrument_not_found", message: "Synthetic", details: [] }),
+  );
+  setup(<InstrumentReferencePanel isin="RU000A000000" />);
+  expect(await screen.findByText(/В справочнике нет этой бумаги/)).toBeVisible();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByRole("button")).toBeNull();
+});
+
+test.each([
+  [404, "not_found"],
+  [500, "instrument_not_found"],
+  [0, "network_error"],
+] as const)("a reference error %i %s can be retried", async (status, code) => {
+  const user = userEvent.setup();
+  api.get.mockRejectedValueOnce(
+    new ApiClientError(status, { code, message: "Synthetic", details: [] }),
+  );
+  setup(<InstrumentReferencePanel isin="RU000A000000" />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Не удалось прочитать");
+  await user.click(screen.getByRole("button", { name: "Повторить" }));
+  expect(await screen.findByText("0 RUB")).toBeVisible();
 });
 
 test("reads the saved card on open and refreshes only after an explicit click", async () => {

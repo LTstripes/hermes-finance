@@ -144,7 +144,8 @@ export function ReturnsInstrumentCard({
     : null;
   const invalidated = useReturnsInvalidated(options.queryKey);
   const card = !query.isError && !invalidated ? selection?.card : undefined;
-  const multiple = !selectedScope && (card?.isin_summary?.account_refs.length ?? 0) > 1;
+  const accountCount = selectedScope ? 0 : (card?.isin_summary?.account_refs.length ?? 0);
+  const multiple = accountCount > 1;
   const data = card?.aggregate
     ? {
         ...card,
@@ -197,6 +198,10 @@ export function ReturnsInstrumentCard({
     (row) => operationFilter === "all" || row.side === operationFilter,
   );
   const quantityStatus = data ? cardQuantityStatus(data) : null;
+  const quantityWarning = (quantityStatus?.partial ||
+    accountCount > (card?.accounts.length ?? 0)) && (
+    <p className={styles.caveat}>Не по всем счетам подтверждён остаток.</p>
+  );
   const reconciliation =
     data?.accounts.flatMap((account) =>
       (account.payout_reconciliation ?? []).map((row) => ({ ...row, account })),
@@ -467,7 +472,7 @@ export function ReturnsInstrumentCard({
                 <dl className={styles.position}>
                   {data.summary.quantity.value !== null && (
                     <section aria-label="Известное количество инструмента">
-                      <h3>{quantityStatus?.sold ? "Позиция продана" : "Количество"}</h3>
+                      <h3>{quantityStatus?.closed ? "Позиция закрыта" : "Количество"}</h3>
                       <strong>{formatQuantity(data.summary.quantity.value)}</strong>
                       {!!data.summary.valuation_dates.length && (
                         <small>На {data.summary.valuation_dates.map(dateLabel).join(", ")}</small>
@@ -489,12 +494,7 @@ export function ReturnsInstrumentCard({
                   )}
                 </dl>
               </div>
-              {quantityStatus?.partial && (
-                <p className={styles.caveat}>
-                  Не по всем счетам подтверждён остаток. Показанное известное количество не
-                  означает, что позиция полностью продана.
-                </p>
-              )}
+              {quantityWarning}
               <div className={styles.bridge}>
                 <h3 className={styles.bridgeTitle}>Из чего сложился результат</h3>
                 <div className={styles.equation}>
@@ -558,6 +558,9 @@ export function ReturnsInstrumentCard({
           {!!data.accounts.length && (
             <section className={styles.section} aria-label="Позиции и результат по счетам">
               <h2>По счетам</h2>
+              {multiple &&
+                (quantityWarning ||
+                  (quantityStatus?.closed && <p>Позиция закрыта по всем счетам.</p>))}
               <div className={styles.scroll}>
                 <table
                   aria-label="Инструмент по счетам"
