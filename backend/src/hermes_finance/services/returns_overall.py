@@ -1245,6 +1245,43 @@ def read_instrument_card(session, isin, *, overview=None):
         }
 
 
+def _card_quantity(card):
+    """Use the same per-account inventory proof as the list, independently of P&L."""
+    quantities = []
+    for account in card["accounts"]:
+        detail = account["detail"]
+        quantity = detail.get("closing_quantity") if detail else None
+        is_open = (account["clean"] or {}).get("is_open")
+        # A current statement chain can prove disposal even when the last
+        # native statement no longer prints the position. Keep its raw analysis.
+        if is_open is False and quantity is None:
+            quantity = "0"
+            if detail:
+                detail["closing_quantity"] = quantity
+        if quantity is not None:
+            units = Decimal(quantity)
+            if units.is_finite() and units >= 0 and is_open == (units > 0):
+                quantities.append(units)
+    if (
+        quantities
+        and len(quantities) == len(card["accounts"])
+        and (card["aggregate"] or {}).get("is_open") == any(quantities)
+    ):
+        with localcontext() as context:
+            context.prec = 80
+            value = format(sum(quantities, Decimal(0)), "f")
+        return {"value": value, "partial": False, "reason_codes": []}
+    # In particular, zero on one account is not an all-account zero.
+    previous = card["summary"].get("quantity", {})
+    if previous.get("value") is not None and Decimal(previous["value"]) > 0:
+        return previous
+    return {
+        "value": None,
+        "partial": True,
+        "reason_codes": ["instrument_accounts_missing_or_excluded"],
+    }
+
+
 def read_clean_instrument_card(session, isin):
     """Keep original operations while using the overview's clean account periods."""
     from hermes_finance.services.clean_instrument_return import read_clean_overview
@@ -1387,6 +1424,7 @@ def read_clean_instrument_card(session, isin):
             )
 
         card["summary"].update(
+            quantity=_card_quantity(card),
             pnl=total("known_result"),
             coupons=total("coupons"),
             dividends=total("dividends"),
@@ -1399,16 +1437,6 @@ def read_clean_instrument_card(session, isin):
             rate=_unknown("combined_rate_periods_and_flows_not_proven", rate=True),
         )
         if whole:
-            quantities = [
-                account["detail"]["closing_quantity"] if account["detail"] else None
-                for account in card["accounts"]
-            ]
-            if None not in quantities:
-                card["summary"]["quantity"] = {
-                    "value": format(sum(Decimal(q) for q in quantities), "f"),
-                    "partial": False,
-                    "reason_codes": [],
-                }
             card["summary"].update(partial=False, reason_codes=notes)
             card["reason_codes"] = notes
             if len(card["accounts"]) == 1:

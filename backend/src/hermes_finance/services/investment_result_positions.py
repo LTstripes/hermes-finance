@@ -10,13 +10,19 @@ from hermes_finance.persistence import InKindMovement
 from hermes_finance.services import returns_view
 from hermes_finance.services.asset_result import SECURITIES, _deposit_items
 from hermes_finance.services.asset_result_gold import gold_boundary_result, gold_item
-from hermes_finance.services.clean_instrument_return import clean_gold_metric, read_clean_account
+from hermes_finance.services.clean_instrument_return import (
+    clean_gold_metric,
+    proved_empty,
+    read_clean_account,
+    read_disposal_dates,
+)
 from hermes_finance.services.instruments import list_instruments
 from hermes_finance.services.investment_reconciliation import reconcile, summarize
 from hermes_finance.services.owner_manual_gold_history import read_gold_histories
 from hermes_finance.services.positions import list_position_snapshots
 from hermes_finance.services.returns_overall import _account_mappings, _identity_conflict
 from hermes_finance.services.source_instrument_returns import _identities
+from hermes_finance.services.source_monthly_internal_evidence import verified_account_compensation
 from hermes_finance.services.source_monthly_returns import _source_read_inputs
 
 
@@ -111,6 +117,7 @@ class InvestmentInputs:
         self.catalogue = {i.id: i for i in self.instruments}
         by_id = {m.id: m for m in self.months}
         self.positions = []
+        self.held_on = defaultdict(set)
         self.metals = defaultdict(list)
         self.current = {}
         for row in list_position_snapshots(session):
@@ -123,6 +130,8 @@ class InvestmentInputs:
                 self.metals[key].append((row, by_id[row.reporting_month_id]))
             else:
                 self.positions.append(row)
+                if row.quantity or row.market_value_kopecks:
+                    self.held_on[key].add(by_id[row.reporting_month_id].snapshot_date)
         self.histories = {
             (h["account_id"], h["instrument_id"]): h
             for h in read_gold_histories(session)
@@ -160,6 +169,74 @@ def _security_closed(row, month, end):
     ):
         return False
     return None
+
+
+def _archived(session, row, scope, inputs, start, end, disposals):
+    """Require known empty boundaries and no activity on this account in (start, end]."""
+    analysis = row.analysis
+    if (
+        not analysis
+        or row.account_id is None
+        or row.reasons
+        or row.snapshot_conflict
+        or row.result_gaps - {"position_closure_unconfirmed"}
+        or row.executions
+        or row.payments
+        or row.unmatched_income
+        or row.period != (start, end)
+        or (analysis.opening_date, analysis.closing_date) != (start, end)
+        or any(start <= day <= end for day in inputs.held_on[row.key])
+        or any(
+            row.item[key]["value"] not in (None, "0")
+            for key in ("known_result", "buys", "sells", "payouts", "redemption")
+        )
+    ):
+        return False
+    # Any movement, even an offsetting purchase and sale or a late payment,
+    # belongs in the selected history. Ambiguous attribution also blocks hiding.
+    ignored = {"unallocated_instrument_cost"}
+    if verified_account_compensation(analysis):
+        ignored.add("unallocated_compensation")
+    if any(
+        e.isin is not None
+        or e.effective_isin is not None
+        or e.collision_isins
+        or not e.reason_codes
+        or set(e.reason_codes) - ignored
+        for e in analysis.events
+    ):
+        return False
+    allowed = ignored | {
+        "missing_endpoint",
+        "missing_quantity",
+        "instrument_type_unknown",
+        "bond_valuation_basis_unknown",
+    }
+    if any(
+        (not c.complete and not c.reason_codes) or set(c.reason_codes) - allowed
+        for c in analysis.coverage.values()
+    ):
+        return False
+    for point in (analysis.opening, analysis.closing):
+        if (
+            point.quantity not in (None, 0)
+            or point.reported_value_kopecks not in (None, 0)
+            or point.economic_value_kopecks not in (None, 0)
+            or (point.quantity is None and point.source_references)
+        ):
+            return False
+    if analysis.opening.quantity == 0 and proved_empty(analysis, row.isin):
+        return True
+    # An omitted row alone says nothing. Only a complete, reconciled history
+    # with its last delivery before the window can fill the missing evidence.
+    if not analysis.history_start < start or analysis.history_end < end:
+        return False
+    if scope not in disposals:
+        disposals[scope] = read_disposal_dates(
+            session, scope.removeprefix("source:"), analysis.history_start, analysis.history_end
+        )
+    last = disposals[scope].get(row.isin)
+    return last is not None and last <= start
 
 
 def _security(row, source, inputs, start, end, transfers):
@@ -302,10 +379,12 @@ def _securities(session, inputs, start, end, gaps, scopes):
         for account in (movement.source_account_id, movement.destination_account_id)
         if account is not None
     }
-    rows = [
-        _security(row, by_ref.get(row.ref), inputs, start, end, transfers)
-        for row in review.holdings.values()
-    ]
+    rows, archived, disposals = [], set(), {}
+    for row in review.holdings.values():
+        position = _security(row, by_ref.get(row.ref), inputs, start, end, transfers)
+        rows.append(position)
+        if _archived(session, row, position["scope"], inputs, start, end, disposals):
+            archived.add(position["id"])
     # Unlinked legacy and non-RUB positions may have no #1444 row at all.
     # Keep their coverage visible without joining by a name or ticker.
     for key, snap in review.snapshots.items():
@@ -339,7 +418,7 @@ def _securities(session, inputs, start, end, gaps, scopes):
                 "components": {},
             }
         )
-    return rows, review.linked
+    return rows, review.linked, archived
 
 
 def _excluded(value, reasons):
@@ -462,7 +541,7 @@ def read_positions(session, inputs, start, end, classes, scopes):
 
     # Filters only select leaves of the already reconciled report. They
     # cannot remove a competing source or make a snapshot newly eligible.
-    rows, holdings = _securities(session, inputs, start, end, gaps, scopes)
+    rows, holdings, archived = _securities(session, inputs, start, end, gaps, scopes)
     if not classes & SECURITIES:
         gaps.clear()
     covered = {
@@ -501,4 +580,4 @@ def read_positions(session, inputs, start, end, classes, scopes):
         for row in rows
         if row["asset_class"] in classes and (selected(row["account"]) or selected(row["scope"]))
     ]
-    return selected_rows, gaps, holdings
+    return selected_rows, gaps, holdings, archived

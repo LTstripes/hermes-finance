@@ -75,7 +75,7 @@ def _sign(value):
     return "positive" if number > 0 else "negative" if number < 0 else "zero"
 
 
-def _instrument_rows(positions, period):
+def _instrument_rows(positions, period, archived=()):
     """Use the same displayed row for a sign, a rank and a drill-down across accounts."""
     by_id = {row["id"]: row for row in positions}
     for group in _breakdown(positions, _instrument):
@@ -89,6 +89,7 @@ def _instrument_rows(positions, period):
             and not result["estimate"]
             and all(row["period"] == period for row in members),
             "closed": False if False in states else None if None in states else True,
+            "archived": all(key in archived for key in group["position_ids"]),
         }
 
 
@@ -132,11 +133,15 @@ def _window(session, inputs, months, *, capital, classes, scopes):
         for day in (_start(end, i) for i in reversed(range(months)))
         if day not in closed
     ]
-    positions, gaps, holdings = read_positions(session, inputs, start, end, classes, scopes)
+    positions, gaps, holdings, archived = read_positions(
+        session, inputs, start, end, classes, scopes
+    )
     if not positions:
         gaps.add("investment_components_missing")
-    instruments = list(_instrument_rows(positions, period))
+    instruments = list(_instrument_rows(positions, period, archived))
     counts = Counter(row["sign"] for row in instruments)
+    archived_counts = Counter(row["sign"] for row in instruments if row["archived"])
+    signs = ("positive", "negative", "zero", "unknown")
     class_rows = _breakdown(positions, lambda p: p["asset_class"], {k: k for k in CLASSES})
     leaders, others = _leaders(instruments)
     totals = _totals(positions, gaps)
@@ -160,7 +165,8 @@ def _window(session, inputs, months, *, capital, classes, scopes):
         "reason_codes": sorted(reasons),
         "totals": totals,
         "class_results": {row["id"]: row["totals"]["result"] for row in class_rows},
-        "sign_counts": {key: counts[key] for key in ("positive", "negative", "zero", "unknown")},
+        "sign_counts": {key: counts[key] for key in signs},
+        "archived_counts": {key: archived_counts[key] for key in signs},
         "leaders": leaders,
         "others": others,
     }

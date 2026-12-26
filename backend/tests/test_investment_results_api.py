@@ -90,6 +90,10 @@ def _check_sums(window):
         )
         counts[row["sign"]] += 1
     assert counts == window["sign_counts"]
+    assert window["archived_counts"] == {
+        sign: sum(r["archived"] and r["sign"] == sign for r in window["instruments"])
+        for sign in counts
+    }
     for key in window["totals"]:
         for breakdown in ("classes", "accounts", "instruments", "positions"):
             known = [_known(r, key) for r in window[breakdown] if _known(r, key) is not None]
@@ -740,6 +744,73 @@ def test_coverage_weights_each_account_of_one_isin_independently(database):
         assert second["capital_coverage"]["share_percent"] == "0.00"
 
 
+@pytest.mark.parametrize(
+    "case", ["absent", "explicit", "dividend", "reopened", "round_trip", "gap", "snapshot"]
+)
+def test_archived_only_after_proved_disposal_without_any_period_activity(database, case):
+    with database.session_factory() as session:
+        _accept(session, _xml([(9, "2", "200"), (10, "-2", "220")], closing=("0", "0")))
+    zero = ("0", "0", "0", "0")
+    held = ("0", "1", "0", "100")
+    trades = ((ISIN, "1", "100", "0", "0"), (ISIN, "-1", "100", "0", "0"))
+    month = 6 if case == "gap" else 5
+    save(
+        database,
+        month,
+        stock=held if case == "reopened" else zero if case in {"explicit", "round_trip"} else None,
+        bond=None,
+        trades=trades if case == "round_trip" else trades[:1] if case == "reopened" else (),
+        extra=(("Дивиденды", ISIN, "10"),) if case == "dividend" else (),
+    )
+    with database.session_factory() as session:
+        report = _month(session, month)
+        if case == "snapshot":
+            _position(session, report)
+        report.status = "closed"
+        session.commit()
+    before = snapshot(database)
+    with TestClient(create_app(database)) as client:
+        window, quarter = _read(client, months=[1, 3])
+        (paper,) = window["instruments"]
+        assert paper["archived"] == (case in {"absent", "explicit"})
+        assert not quarter["instruments"][0]["archived"]
+        if case == "absent":
+            assert paper["sign"] == "unknown" and _known(window) is None
+            assert window["archived_counts"]["unknown"] == 1
+            (compact,) = _read(client, months=1, view="summary")
+            assert compact["archived_counts"] == window["archived_counts"]
+            card = client.get("/api/returns/instrument-card", params={"isin": ISIN}).json()
+            assert card["aggregate"]["is_open"] is False
+            assert card["summary"]["quantity"] == {
+                "value": "0",
+                "partial": False,
+                "reason_codes": [],
+            }
+            assert card["accounts"][0]["detail"]["events"]
+        if case == "explicit":
+            assert _known(paper) == "0" and window["archived_counts"]["zero"] == 1
+        _check_sums(window)
+    assert snapshot(database) == before
+
+
+def test_one_uncovered_account_blocks_archive_of_the_whole_isin(database):
+    with database.session_factory() as session:
+        _second_account(session)
+        _accept(session, _xml([(9, "2", "200"), (10, "-2", "220")], closing=("0", "0")))
+        _other_statement(session, _xml([(9, "3", "300")], closing=("3", "330")))
+        _month(session, 5).status = "closed"
+        session.commit()
+    save(database, 5, stock=None, bond=None, trades=())
+    with TestClient(create_app(database)) as client:
+        (window,) = _read(client, months=1)
+        (paper,) = window["instruments"]
+        assert len(paper["position_ids"]) == 2 and not paper["archived"]
+        assert window["archived_counts"]["unknown"] == 0
+        (sold,) = _read(client, months=1, scope="account:1")
+        assert sold["instruments"][0]["archived"]
+        assert sold["archived_counts"]["unknown"] == 1
+
+
 def test_sale_and_remaining_position_across_two_accounts_reconcile_with_card(database):
     with database.session_factory() as session:
         other = _second_account(session)
@@ -777,6 +848,7 @@ def test_sale_and_remaining_position_across_two_accounts_reconcile_with_card(dat
         assert _known(single) == "3000" and len(single["accounts"]) == 1
         (sold,) = _read(client, months=1, scope="account:1", asset_class="stock")
         assert _known(sold) == "2000" and sold["instruments"][0]["closed"] is True
+        assert not sold["instruments"][0]["archived"]
         assert sold["capital_coverage"]["reason"] == "zero_base"
         assert sold["capital_coverage"]["share_percent"] is None
         assert sold["sign_counts"] == compact["sign_counts"]

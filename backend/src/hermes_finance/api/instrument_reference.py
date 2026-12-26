@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from hermes_finance.api.errors import _error_response
 from hermes_finance.api.market_data import _runtime_settings, moscow_today
 from hermes_finance.api.settings import session_for_request
 from hermes_finance.market_data.routing import read_t_invest_token
@@ -70,22 +72,28 @@ def _raise_reference_error(error: InstrumentReferenceError) -> None:
     raise HTTPException(status_code=status_code, detail={"code": error.code, "message": str(error)})
 
 
-def _instrument_by_isin(session: Session, isin: str) -> Instrument:
+def _find_instrument(session: Session, isin: str) -> Instrument | None:
     normalized = isin.strip().upper()
-    instrument = session.scalar(
+    return session.scalar(
         select(Instrument).where(func.upper(func.trim(Instrument.isin)) == normalized)
     )
+
+
+def _instrument_by_isin(session: Session, isin: str) -> Instrument:
+    instrument = _find_instrument(session, isin)
     if instrument is None:
         raise HTTPException(status_code=404, detail={"code": "instrument_not_found"})
     return instrument
 
 
-@router.get("/reference/by-isin/{isin}")
+@router.get("/reference/by-isin/{isin}", response_model=dict[str, object])
 def get_instrument_reference_by_isin(
     isin: str,
     session: Session = Depends(session_for_request),
-) -> dict[str, object]:
-    instrument = _instrument_by_isin(session, isin)
+) -> dict[str, object] | JSONResponse:
+    instrument = _find_instrument(session, isin)
+    if instrument is None:
+        return _error_response(404, "instrument_not_found", "Instrument not found")
     return read_instrument_reference(session, instrument.id)
 
 

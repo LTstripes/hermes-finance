@@ -587,6 +587,20 @@ def read_clean_account(
         )
 
 
+def read_disposal_dates(session, source_account, start, end):
+    """Last delivered movement of each proved empty holding in the full history."""
+    from hermes_finance.database import snapshot_read_result
+    from hermes_finance.services.source_monthly_returns import source_read_snapshot
+
+    with source_read_snapshot(session):
+        return snapshot_read_result(
+            session,
+            "clean_disposal_dates",
+            (source_account, start, end),
+            lambda: _read_clean_account(session, source_account, start, end, disposals_only=True),
+        )
+
+
 def _read_clean_account(
     session,
     source_account,
@@ -597,6 +611,7 @@ def _read_clean_account(
     include_purchases=False,
     include_position_rates=False,
     include_position_results=False,
+    disposals_only=False,
 ):
     """Return one exact source scope and period without saving an attestation."""
     from hermes_finance.services.investment_executions import (
@@ -628,7 +643,8 @@ def _read_clean_account(
         if all(original is not None and not error for original, _, error in selected):
             views = [view for _, view, _ in selected]
     instruments = []
-    names = _catalogue_names(session, source.instruments)
+    disposals = {}
+    names = {} if disposals_only else _catalogue_names(session, source.instruments)
     accepted = accepted_executions(session, source.native_source_account or source_account)
     chain = None
     checked_chain = False
@@ -703,6 +719,22 @@ def _read_clean_account(
             if recovered is not None:
                 clean = recovered
                 rate_inputs = {}
+        if disposals_only:
+            # Use the same two proofs as position_results. A zero monetary
+            # valuation or a sale in isolation cannot attest a disposal.
+            if recovered is not None or (
+                clean.closing_value.value == 0 and proved_empty(purchase_analysis, row.isin)
+            ):
+                movements = [
+                    event
+                    for event in analysis.events
+                    if event.isin == row.isin and event.kind in {"BUY", "SELL", "REDEMPTION"}
+                ]
+                if any(e.kind in {"SELL", "REDEMPTION"} for e in movements) and all(
+                    e.depository_settlement_date for e in movements
+                ):
+                    disposals[row.isin] = max(e.depository_settlement_date for e in movements)
+            continue
         metrics = asdict(clean)
         if not include_position_rates:
             metrics.pop("simple_return")
@@ -763,6 +795,8 @@ def _read_clean_account(
                 purchase_analysis, clean, row.isin, instrument_type=row.instrument_type
             )
         instruments.append(item)
+    if disposals_only:
+        return disposals
     return {
         "contract_version": "clean_instrument_return_v1",
         "authority": "provisional",

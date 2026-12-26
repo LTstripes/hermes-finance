@@ -80,6 +80,7 @@ class InstrumentBreakdown(Breakdown):
     sign: Literal["positive", "negative", "zero", "unknown"]
     rank_eligible: bool
     closed: bool | None
+    archived: bool
 
 
 class SignCounts(DTO):
@@ -133,6 +134,7 @@ class Window(DTO):
     totals: Totals
     class_results: dict[AssetClass, Amount]
     sign_counts: SignCounts
+    archived_counts: SignCounts
     leaders: list[Contribution]
     others: Remainder
     capital_coverage: CapitalCoverage | None = None
