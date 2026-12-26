@@ -4,7 +4,7 @@ No account return, capital bridge, cash balance or percentage enters these sums.
 """
 
 from calendar import monthrange
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date
 
 from hermes_finance.services import returns_view
@@ -67,27 +67,45 @@ def _instrument(row):
     return f"isin:{row['isin']}" if row["isin"] else row["id"]
 
 
-def _leaders(instruments, rows, period):
+def _sign(value):
+    if value is None:
+        return "unknown"
+    number = int(value)
+    return "positive" if number > 0 else "negative" if number < 0 else "zero"
+
+
+def _instrument_rows(positions, period):
+    """Use the same displayed row for a sign, a rank and a drill-down across accounts."""
+    by_id = {row["id"]: row for row in positions}
+    for group in _breakdown(positions, _instrument):
+        members = [by_id[key] for key in group["position_ids"]]
+        result = group["totals"]["result"]
+        states = {row["closed"] for row in members}
+        yield {
+            **group,
+            "sign": _sign(result["known_kopecks"]),
+            "rank_eligible": result["coverage"] == "complete"
+            and not result["estimate"]
+            and all(row["period"] == period for row in members),
+            "closed": False if False in states else None if None in states else True,
+        }
+
+
+def _leaders(instruments):
     """Rank only complete comparable contributions. Never manufacture a residual."""
-    periods = {row["id"]: row["period"] for row in rows}
     known, positive, negative = {}, [], []
     unranked = 0
     for group in instruments:
         identity = group["id"]
-        result = group["totals"]["result"]
-        value = result["known_kopecks"]
-        if value is None:
+        value = group["totals"]["result"]["known_kopecks"]
+        if group["sign"] == "unknown":
             continue
         known[identity] = value
-        if (
-            result["coverage"] != "complete"
-            or result["estimate"]
-            or any(periods[k] != period for k in group["position_ids"])
-        ):
+        if not group["rank_eligible"]:
             unranked += 1
             continue
-        if int(value):
-            side = positive if int(value) > 0 else negative
+        if group["sign"] != "zero":
+            side = positive if group["sign"] == "positive" else negative
             side.append({"id": identity, "label": group["label"], "amount_kopecks": value})
 
     def top(side):
@@ -116,8 +134,10 @@ def _window(session, inputs, months, *, summary, classes, scopes):
     positions, gaps = read_positions(session, inputs, start, end, classes, scopes)
     if not positions:
         gaps.add("investment_components_missing")
-    instruments = _breakdown(positions, _instrument)
-    leaders, others = _leaders(instruments, positions, period)
+    instruments = list(_instrument_rows(positions, period))
+    counts = Counter(row["sign"] for row in instruments)
+    class_rows = _breakdown(positions, lambda p: p["asset_class"], {k: k for k in CLASSES})
+    leaders, others = _leaders(instruments)
     totals = _totals(positions, gaps)
     reasons = set(gaps)
     if missing:
@@ -138,13 +158,15 @@ def _window(session, inputs, months, *, summary, classes, scopes):
         "missing_closed_months": missing,
         "reason_codes": sorted(reasons),
         "totals": totals,
+        "class_results": {row["id"]: row["totals"]["result"] for row in class_rows},
+        "sign_counts": {key: counts[key] for key in ("positive", "negative", "zero", "unknown")},
         "leaders": leaders,
         "others": others,
     }
     if not summary:
         window.update(
             positions=positions,
-            classes=_breakdown(positions, lambda p: p["asset_class"], {k: k for k in CLASSES}),
+            classes=class_rows,
             accounts=_breakdown(positions, lambda p: p["account"], inputs.labels),
             instruments=instruments,
         )

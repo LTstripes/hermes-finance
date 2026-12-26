@@ -25,6 +25,7 @@ export type InvestmentPosition = {
   instrument_id: number | null;
   snapshot_id: number | null;
   isin: string | null;
+  closed: boolean | null;
   period: ReturnPeriod | null;
   valuation_date: string | null;
   price_date: string | null;
@@ -50,6 +51,12 @@ export type InvestmentBreakdown = {
   position_ids: string[];
   totals: InvestmentTotals;
 };
+export type InvestmentSign = "positive" | "negative" | "zero" | "unknown";
+export type InvestmentInstrument = InvestmentBreakdown & {
+  sign: InvestmentSign;
+  rank_eligible: boolean;
+  closed: boolean | null;
+};
 export type InvestmentContribution = { id: string; label: string; amount_kopecks: string };
 export type InvestmentWindow = {
   months: InvestmentMonths;
@@ -57,12 +64,14 @@ export type InvestmentWindow = {
   missing_closed_months: string[];
   reason_codes: string[];
   totals: InvestmentTotals;
+  class_results: Partial<Record<InvestmentAssetClass, InvestmentAmount>>;
+  sign_counts: Record<InvestmentSign, number>;
   leaders: InvestmentContribution[];
   others: { amount_kopecks: string | null; count: number; unranked_count: number };
   positions?: InvestmentPosition[] | null;
   classes?: InvestmentBreakdown[] | null;
   accounts?: InvestmentBreakdown[] | null;
-  instruments?: InvestmentBreakdown[] | null;
+  instruments?: InvestmentInstrument[] | null;
 };
 export type InvestmentResults = {
   contract_version: "investment_results_v1";

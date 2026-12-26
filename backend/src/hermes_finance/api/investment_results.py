@@ -48,6 +48,7 @@ class Position(DTO):
     instrument_id: int | None
     snapshot_id: int | None
     isin: str | None
+    closed: bool | None
     period: Period | None
     valuation_date: date | None
     price_date: date | None
@@ -75,6 +76,19 @@ class Breakdown(DTO):
     totals: Totals
 
 
+class InstrumentBreakdown(Breakdown):
+    sign: Literal["positive", "negative", "zero", "unknown"]
+    rank_eligible: bool
+    closed: bool | None
+
+
+class SignCounts(DTO):
+    positive: int
+    negative: int
+    zero: int
+    unknown: int
+
+
 class Contribution(DTO):
     id: str
     label: str
@@ -93,12 +107,14 @@ class Window(DTO):
     missing_closed_months: list[str]
     reason_codes: list[str]
     totals: Totals
+    class_results: dict[AssetClass, Amount]
+    sign_counts: SignCounts
     leaders: list[Contribution]
     others: Remainder
     positions: list[Position] | None = None
     classes: list[Breakdown] | None = None
     accounts: list[Breakdown] | None = None
-    instruments: list[Breakdown] | None = None
+    instruments: list[InstrumentBreakdown] | None = None
 
 
 class InvestmentResults(DTO):

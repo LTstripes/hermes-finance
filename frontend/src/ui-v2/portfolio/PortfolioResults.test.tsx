@@ -273,7 +273,7 @@ it.each([
         },
       ];
       const group = { id, label, position_ids: [id], totals };
-      w.instruments = [group];
+      w.instruments = [{ ...group, sign: "unknown", rank_eligible: false, closed: null }];
       w.accounts = [{ ...group, id: source.account, label: "Счёт 1" }];
       w.classes = [{ ...group, id: "gold" }];
       w.totals = totals;
