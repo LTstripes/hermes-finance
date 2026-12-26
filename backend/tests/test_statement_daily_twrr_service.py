@@ -1,0 +1,281 @@
+"""End-of-day estimates are distinct from the evidence for exact TWRR."""
+
+import json
+from datetime import date
+from decimal import Decimal
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+from test_portfolio_dietz_service import END, NAMES, START, _proof, save_joint_month
+from test_statement_import_mybroker import database as database
+from test_statement_import_mybroker_preflight import snapshot
+
+from hermes_finance.domain.daily_twrr import daily_twrr
+from hermes_finance.main import create_app
+from hermes_finance.services import asset_result
+from hermes_finance.services import statement_daily_twrr as service
+from hermes_finance.services.portfolio_dietz import _Incomplete
+from hermes_finance.services.source_monthly_returns import source_read_snapshot
+from hermes_finance.services.statement_closes import ClosePrices, statement_close
+
+MID = date(2030, 1, 15)
+ISIN = "RU0000000001"
+
+
+def test_chain_on_dates_of_signed_flows_including_last_day():
+    # Unit prices 1 -> 1.10 -> 1.32. Buy 50 units on day 15, withdraw 25 at close.
+    flows = [(MID, 5000), (END, -3300), (MID, 500)]
+    assert daily_twrr(START, END, 10000, 16500, flows, {MID: 16500}) == Decimal("0.32")
+    assert daily_twrr(START, END, 10000, 10000, [], {}) == 0
+    assert daily_twrr(START, END, 100, 0, [(END, -100)], {}) == 0
+    assert daily_twrr(START, END, 100, 0, [], {}) == -1
+
+
+@pytest.mark.parametrize(
+    "opening,flows,closes",
+    [
+        (0, [], {}),
+        (100, [(START, 10)], {}),
+        (100, [(MID, 1)], {}),
+        (100, [(MID, 20), (MID, -20)], {}),
+        (100, [(MID, -100)], {MID: 0}),
+        (100, [(MID, 1)], {MID: -1}),
+        (100, [(END, 101)], {}),
+    ],
+)
+def test_no_unknown_marks_zero_base_or_outside_flows(opening, flows, closes):
+    assert daily_twrr(START, END, opening, 100, flows, closes) is None
+
+
+def _book(**changes):
+    row = dict(day=str(MID), isin=ISIN, kind="bond", clean_rub="100.002", accrued_rub="0.002")
+    row.update(changes)
+    return ClosePrices(
+        json.dumps(dict(version="settled_closes_rub_v1", source="synthetic", quotes=[row])).encode()
+    )
+
+
+def _view():
+    return dict(
+        document=dict(
+            covered_from="2030-01-01",
+            covered_to=str(END),
+            rub_money=[dict(currency="RUB", beginning_amount="100.00", ending_amount="101.03")],
+            money=[
+                dict(currency="RUB", amount="1.00", date=str(MID)),
+                dict(currency="RUB", amount="0.03", date=str(END)),
+            ],
+            positions=[dict(isin=ISIN, beginning_actual_quantity="1", actual_quantity="5")],
+            trades=[
+                dict(
+                    state=state,
+                    repo_observed=False,
+                    depo_settlement_date=delivery,
+                    core=dict(isin=ISIN, quantity=str(n)),
+                )
+                for state, delivery, n in (
+                    ("settled", str(MID), 1),
+                    ("settled", "2030-01-16", 3),
+                    ("pending", "2030-02-01", 6),
+                )
+            ],
+        ),
+        proposals=[dict(isin=ISIN, instrument_type="bond")],
+    )
+
+
+def test_accrued_and_clean_are_rounded_once_after_actual_delivery_and_with_cash():
+    assert statement_close(_view(), START, END, MID, _book().index()) == 30101
+
+
+@pytest.mark.parametrize(
+    "changes, reason",
+    [
+        ({"accrued_rub": None}, "incompatible_basis"),
+        ({"kind": "stock"}, "incompatible_basis"),
+        ({"day": "2030-01-14"}, "missing_price"),
+        ({"clean_rub": "0"}, "incompatible_basis"),
+    ],
+)
+def test_reject_wrong_basis_or_date(changes, reason):
+    with pytest.raises(_Incomplete, match=reason):
+        statement_close(_view(), START, END, MID, _book(**changes).index())
+
+
+def test_reconcile_all_settlements_and_cash_no_replacement_by_zero():
+    view = _view()
+    view["document"]["trades"].pop(1)
+    with pytest.raises(_Incomplete, match="incomplete_holdings"):
+        statement_close(view, START, END, MID, _book().index())
+    view = _view()
+    view["document"]["money"].pop()
+    with pytest.raises(_Incomplete, match="missing_cash"):
+        statement_close(view, START, END, MID, _book().index())
+    obj = json.loads(_book().raw)
+    obj["quotes"] *= 2
+    with pytest.raises(_Incomplete, match="invalid_prices"):
+        ClosePrices(json.dumps(obj).encode()).index()
+    with pytest.raises(_Incomplete, match="invalid_prices"):
+        _book(day=1894665600).index()
+    with pytest.raises(_Incomplete, match="invalid_prices"):
+        ClosePrices(_book().raw.replace(b'"quotes":', b'"quotes": [], "quotes":')).index()
+
+
+@pytest.mark.parametrize(
+    "start_second,included,ok",
+    [
+        (date(2030, 1, 16), True, True),
+        (date(2030, 1, 17), True, False),
+        (date(2030, 1, 15), True, False),
+        (date(2030, 1, 16), False, False),
+    ],
+)
+def test_daily_scope_uses_whole_membership_history(monkeypatch, start_second, included, ok):
+    rows = [
+        service.Membership(
+            account_id=1, effective_from=START, effective_to=MID, include_in_returns=True
+        ),
+        service.Membership(
+            account_id=1, effective_from=start_second, effective_to=END, include_in_returns=included
+        ),
+    ]
+    session = SimpleNamespace(scalars=lambda q: rows)
+    monkeypatch.setattr(service, "_performance_currency", lambda s: ("RUB", set()))
+    monkeypatch.setattr(service.proofs, "read_reports", lambda *a, **kw: [])
+    result = service.statement_daily_twrr(session, {"a": 1}, START, END, ClosePrices())
+    assert result["reason"] == ("statement_month_missing" if ok else "statement_scope_ambiguous")
+
+
+def test_real_saved_report_has_no_authority_to_create_exact_points(database, monkeypatch):
+    save_joint_month(database, monkeypatch)
+    before = snapshot(database)
+    with database.session_factory() as session, source_read_snapshot(session):
+        plans = [p for _, p in service.proofs._report_rows(session)]
+        accounts = {p["native_account"]: i + 1 for i, p in enumerate(plans)}
+        result = service.statement_daily_twrr(session, accounts, START, END, ClosePrices())
+        assert result["account_count"] == 2 and result["flow_dates"]
+        assert result["reason"] in {"twrr_base", "missing_price", "incomplete_holdings"}
+        assert result["value"] is None
+    assert snapshot(database) == before
+
+
+def test_daily_account_and_portfolio_need_same_members_and_closes(database, monkeypatch):
+    accounts = {name + "-000": i + 1 for i, name in enumerate(NAMES)}
+    plans = [
+        dict(
+            native_account=name,
+            intake_id=i,
+            source_account=NAMES[i],
+            source_sha256=str(i),
+            batch_id="a",
+            batch_digest="b",
+            batch_accounts=NAMES,
+        )
+        for i, name in enumerate(accounts)
+    ]
+    reports = [_proof(0, 10000, 12000, (15, 1000), (15, 500)), _proof(1, 10000, 11000)]
+    reports[1]["interval"]["reason_codes"] = ["source_control_mismatch"]
+    monkeypatch.setattr(service.proofs, "read_reports", lambda *a, **kw: reports)
+    monkeypatch.setattr(
+        service.proofs,
+        "_report_rows",
+        lambda s: [(SimpleNamespace(id=i), p) for i, p in enumerate(plans)],
+    )
+
+    def statement(session, plan, schedule):
+        view = _view()
+        if schedule:
+            view["document"]["positions"] = []
+            view["document"]["trades"] = []
+        return view, 500 if schedule else 0
+
+    monkeypatch.setattr(service, "_statement", statement)
+    with database.session_factory() as session:
+
+        def read(a=accounts, prices=ClosePrices()):
+            return service.statement_daily_twrr(session, a, START, END, prices)
+
+        one = read({plans[1]["native_account"]: 2})
+        assert one["value"] == "0.1" and one["status"] == "estimated" and not one["flow_dates"]
+        missing = read()
+        assert missing["value"] is None and missing["reason"] == "missing_price"
+        assert (missing["missing_account_id"], missing["missing_date"]) == (2, str(MID))
+        result = read(prices=_book())
+        assert result["warnings"] == ["source_control_mismatch"]
+        assert result["flow_dates"] == result["priced_dates"] == [str(MID)]
+        assert result["net_funding_kopecks"] == "1000" and result["gifts_kopecks"] == "500"
+        expected = Decimal(40201 - 1500) / 20000 * 23000 / 40201 - 1
+        assert abs(Decimal(result["value"]) - expected) < Decimal("1e-26")
+        assert read({**accounts, "third": 3})["reason"] == "statement_scope_ambiguous"
+        reports[1]["status"] = "stale"
+        assert read(prices=_book())["reason"] == "investment_proof_stale"
+
+
+def test_proven_broker_transfer_only_cancels_in_joint_scope(monkeypatch):
+    accounts = {name + "-000": i + 1 for i, name in enumerate(NAMES)}
+    plans = [dict(native_account=n, intake_id=i) for i, n in enumerate(accounts)]
+    pair = [
+        SimpleNamespace(
+            operation="internal transfer",
+            narrative="со счета 1234567-000 на счет 7654321-000",
+            classification=kind,
+            date=MID,
+            amount_kopecks=value,
+            status="confirmed",
+            intake_id=i,
+        )
+        for i, (kind, value) in enumerate([("external_withdrawal", -30), ("external_deposit", 30)])
+    ]
+    reports = [_proof(0, 100, 80, (15, -30)), _proof(1, 200, 230, (15, 30))]
+    monkeypatch.setattr(
+        service,
+        "_selected",
+        lambda s, acc, *args: [
+            (p, r["interval"])
+            for p, r in zip(plans, reports, strict=True)
+            if p["native_account"] in acc
+        ],
+    )
+    monkeypatch.setattr(service, "_statement", lambda *args: (_view(), 0))
+
+    def read(scope):
+        return service.statement_daily_twrr(
+            SimpleNamespace(scalars=lambda _: pair), scope, START, END, ClosePrices()
+        )
+
+    result = read(accounts)
+    assert result["flow_dates"] == [] and result["net_funding_kopecks"] == "0"
+    assert abs(Decimal(result["value"]) - Decimal(1) / 30) < Decimal("1e-26")
+    assert read({plans[0]["native_account"]: 1})["flow_dates"] == [str(MID)]
+    pair.pop()
+    assert read(accounts)["reason"] == "overall_internal_transfer_unproven"
+
+
+def test_optional_quote_changes_invalidate_the_asset_result_only(database, monkeypatch, tmp_path):
+    calls = []
+
+    def track(session, **kwargs):
+        calls.append(kwargs["prices"].raw)
+        return original(session, **kwargs)
+
+    from hermes_finance.api import asset_result as api
+
+    original = asset_result.read_asset_result
+    monkeypatch.setattr(api, "read_asset_result", track)
+    app = create_app(database)
+    path = tmp_path / "closes.json"
+    app.state.daily_close_prices_path = path
+    with TestClient(app) as client:
+
+        def get():
+            response = client.get("/api/returns/asset-result", params={"start": START, "end": END})
+            assert response.status_code == 200
+            assert response.json()["performance"]["daily_twrr"] is None
+
+        get()
+        path.write_bytes(_book().raw)
+        get()
+        path.write_bytes(_book(clean_rub="200.002").raw)
+        get()
+    assert calls == [None, _book().raw, _book(clean_rub="200.002").raw]

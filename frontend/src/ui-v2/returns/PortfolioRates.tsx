@@ -1,16 +1,36 @@
 import { Link, useSearchParams } from "react-router";
 import { performanceDetailHref } from "../capitalPerformanceContext";
 import sheet from "../ReportSheet.module.css";
-import { displayCompactRate, periodLabel, type Period } from "./model";
+import {
+  dateLabel,
+  displayCompactRate,
+  displayMetric,
+  periodLabel,
+  type Period,
+  unavailable,
+} from "./model";
 import styles from "./AssetResult.module.css";
 import { canonicalId, validDetailPeriod } from "./navigation";
 import { portfolioSelectionQuery } from "./portfolioSelection";
 import { Info } from "./ReturnsInfo";
 
 type Rate = { value: string | null; reason: string | null };
+type DailyTwrr = Rate & {
+  method: "daily_twrr";
+  status: "estimated" | "unavailable";
+  account_count: number;
+  warnings: string[];
+  flow_dates: string[];
+  priced_dates: string[];
+  missing_date: string | null;
+  missing_account_id: number | null;
+  gifts_kopecks: string | null;
+  net_funding_kopecks: string | null;
+};
 export type SelectedRates = {
   account_ids?: number[] | null;
   security_basis?: "snapshot" | "statement" | null;
+  daily_twrr?: DailyTwrr | null;
   membership_review?: { scope: "account" | "portfolio"; account_ids: number[] } | null;
   period: Period | null;
   xirr: Rate;
@@ -78,14 +98,111 @@ function membershipHref(data: SelectedRates, params: URLSearchParams) {
   return `${href}&${extra}#performance-preparation`;
 }
 
-export function PortfolioRates({ data }: { data: SelectedRates }) {
+export function estimatedTwrr(data?: SelectedRates | null) {
+  const daily = data?.daily_twrr;
+  return data?.period &&
+    data.twrr.value === null &&
+    daily?.method === "daily_twrr" &&
+    daily.status === "estimated" &&
+    daily.value !== null
+    ? daily
+    : null;
+}
+
+function dailyGap(daily: DailyTwrr) {
+  const day = daily.missing_date ? ` на ${dateLabel(daily.missing_date)}` : "";
+  switch (daily.reason) {
+    case "invalid_prices":
+    case "missing_price":
+      return `Для дневной TWRR проверь котировки закрытия${day}.`;
+    case "missing_cash":
+    case "incomplete_holdings":
+      return `Для дневной TWRR сверь остатки денег и поставки бумаг${day}.`;
+    case "incompatible_basis":
+      return `Для дневной TWRR проверь рублёвые цены и НКД${day}.`;
+    case "overall_internal_transfer_unproven":
+      return "Для дневной TWRR сверь обе стороны перевода между счетами.";
+    case "investment_proof_stale":
+      return "Для дневной TWRR повтори сверку выписок за этот период.";
+    case "twrr_base":
+      return "Для дневной TWRR нужна положительная стоимость в начале каждого интервала.";
+    case "statement_month_missing":
+      return "Для дневной TWRR выбери границы одной сверенной выписки.";
+    case "statement_accounts_incomplete":
+    case "statement_scope_ambiguous":
+      return "Для дневной TWRR нужны выписки за одни даты по неизменному составу счетов.";
+    case "unknown_flow":
+    case "unresolved_movement":
+    case "statement_reconciliation_incomplete":
+      return "Для дневной TWRR сверь движения денег и бумаг за этот период.";
+    case "missing_endpoint":
+      return "Для дневной TWRR нужны обе граничные оценки счёта.";
+    default:
+      return null;
+  }
+}
+
+function DailyExplanation({ daily }: { daily: DailyTwrr }) {
+  const money = (value: string | null) => displayMetric({ ...unavailable, value, unit: "kopecks" });
+  return (
+    <>
+      <p>
+        {daily.account_count === 1
+          ? "В расчёте один счёт."
+          : `Количество счетов в расчёте — ${daily.account_count}.`}{" "}
+        {daily.flow_dates.length
+          ? `Даты внешних движений — ${daily.flow_dates.map(dateLabel).join(", ")}. Вводы и выводы учтены в конце дня. Для точной TWRR нужны оценки всего состава до и после каждого движения.`
+          : "Сравнили стоимость на границах выписки, включая деньги и бумаги."}
+      </p>
+      {daily.warnings.includes("source_control_mismatch") && (
+        <p>
+          Контрольные суммы в выписках расходятся. Для оценки использованы остатки по фактической
+          поставке.
+        </p>
+      )}
+      {daily.warnings.includes("assumed_flow") && (
+        <p>Часть движений определена автоматически по назначению платежа.</p>
+      )}
+      {daily.warnings.includes("source_sections_not_financially_accepted") && (
+        <p>Часть разделов выписки ещё не подтверждена в учёте.</p>
+      )}
+      {daily.gifts_kopecks !== null && daily.gifts_kopecks !== "0" && (
+        <p>
+          Чистый ввод {money(daily.net_funding_kopecks)} · подарки брокера{" "}
+          {money(daily.gifts_kopecks)}. Оба потока исключены из заработка.
+        </p>
+      )}
+    </>
+  );
+}
+
+export function PortfolioRates({
+  data,
+  scopes,
+}: {
+  data: SelectedRates;
+  scopes?: { account_id?: number | null; label?: string }[];
+}) {
   const [params] = useSearchParams();
   const review = membershipHref(data, params);
+  const daily = estimatedTwrr(data);
+  const sharedMembership =
+    daily &&
+    [data.xirr, data.twrr].every(
+      (m) => m.value === null && (m.reason === "membership" || m.reason === "membership_history"),
+    );
+  const gap =
+    data.twrr.value === null && data.daily_twrr?.status === "unavailable"
+      ? dailyGap(data.daily_twrr)
+      : null;
+  const missingId = data.daily_twrr?.missing_account_id;
+  const missingAccount =
+    missingId != null ? scopes?.find((s) => s.account_id === missingId)?.label : null;
   const fields = [
     ["XIRR годовых", data.xirr, "Годовая доходность с учётом дат и сумм вводов и выводов денег."],
     [
-      "TWRR за период",
-      data.twrr,
+      daily ? "Дневная TWRR · оценка" : "TWRR за период",
+      daily ?? data.twrr,
       "Доходность за указанный период без влияния внешних денежных потоков.",
     ],
   ] as const;
@@ -102,27 +219,51 @@ export function PortfolioRates({ data }: { data: SelectedRates }) {
               <strong>
                 {metric.value === null
                   ? "—"
-                  : (i === 0 && data.estimate ? "≈ " : "") +
-                    displayCompactRate(
-                      {
-                        value: metric.value,
-                        unit: "fraction",
-                        method: "",
-                        reason_codes: [],
-                        estimate: false,
-                      },
-                      false,
-                    )}
+                  : i === 1 && daily
+                    ? "≈ " +
+                      displayMetric({ ...unavailable, value: metric.value, unit: "fraction" })
+                    : (i === 0 && data.estimate ? "≈ " : "") +
+                      displayCompactRate(
+                        {
+                          value: metric.value,
+                          unit: "fraction",
+                          method: "",
+                          reason_codes: [],
+                          estimate: false,
+                        },
+                        false,
+                      )}
               </strong>
               <Info label={name}>
                 <p>{explanation}</p>
+                {i === 1 && daily && <DailyExplanation daily={daily} />}
               </Info>
             </div>
-            {!same && messages[i] && <small className={styles.meta}>{messages[i]}</small>}
+            {!sharedMembership && !same && messages[i] && (
+              <small className={styles.meta}>{messages[i]}</small>
+            )}
           </div>
         ))}
       </div>
       {same && <small className={styles.meta}>{messages[0]}</small>}
+      {gap && (
+        <div className={styles.meta}>
+          {missingAccount && <strong>{missingAccount} · </strong>}
+          {gap}
+        </div>
+      )}
+      {daily && (
+        <small className={styles.meta}>
+          {daily.flow_dates.length
+            ? `Учтена стоимость на конец дня для всех дат внешних движений (${daily.priced_dates.length}).`
+            : "Внешних движений по выписке не было. Оценка по стоимости на начало и конец периода."}
+        </small>
+      )}
+      {sharedMembership && (
+        <div className={styles.meta}>
+          Для XIRR и точной TWRR нужно подтвердить историю участия счетов.
+        </div>
+      )}
       {review && (
         <div>
           <Link to={review}>Проверить состав счетов</Link>

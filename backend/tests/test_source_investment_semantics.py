@@ -44,6 +44,9 @@ SEMANTIC_MODULES = (
     "services/returns_view.py",
     "services/portfolio_annual_return.py",
     "services/portfolio_dietz.py",
+    "services/statement_closes.py",
+    "services/statement_daily_twrr.py",
+    "domain/daily_twrr.py",
     "services/portfolio_annual_evidence.py",
     "services/benchmark.py",
     "services/benchmark_evidence.py",
@@ -157,9 +160,11 @@ SEMANTIC_MODULES = (
 # as-of boundaries, source identities and financial operands in each snapshot.
 # V40 seals the exact reviewed promotional cash references separately from the
 # saved classifications. Existing receipts never infer a new gift approval.
+# Daily TWRR only reads current V40 reports. Optional closing quotes cannot
+# change persisted statement proofs or the exact performance register.
 SEMANTICS_PIN = (
     "source_investment_semantics_v40",
-    "9bdb1ed83dbf19d6104ab263f86957d72e0daa64546d1d2de9337f6752d8471d",
+    "de5d2b9da5c6e16be2059cf1ff3d1a10a8349a3c524ac19bdfa29b9d6a429de5",
 )
 
 

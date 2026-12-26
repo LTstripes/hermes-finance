@@ -10,6 +10,7 @@ from hermes_finance.api.read_cache import cached_read_endpoint
 from hermes_finance.api.returns_view import DTO, Period, no_store
 from hermes_finance.api.settings import session_for_request
 from hermes_finance.services.asset_result import read_asset_result
+from hermes_finance.services.statement_closes import ClosePrices
 
 router = APIRouter(prefix="/api/returns", tags=["returns"])
 AssetClass = Literal["stock", "bond", "deposit", "gold", "other"]
@@ -56,9 +57,25 @@ class MembershipReview(DTO):
     account_ids: list[int]
 
 
+class DailyTwrr(DTO):
+    method: Literal["daily_twrr"]
+    status: Literal["estimated", "unavailable"]
+    value: str | None
+    reason: str | None
+    account_count: int
+    warnings: list[str]
+    flow_dates: list[date]
+    priced_dates: list[date]
+    missing_date: date | None
+    missing_account_id: int | None
+    gifts_kopecks: str | None
+    net_funding_kopecks: str | None
+
+
 class SelectedRates(DTO):
     account_ids: list[int] | None = None
     security_basis: Literal["snapshot", "statement"] | None = None
+    daily_twrr: DailyTwrr | None = None
     membership_review: MembershipReview | None = None
     estimate: bool = False
     period: Period | None
@@ -100,6 +117,10 @@ class AssetResult(DTO):
     classes: list[Group]
 
 
+def _prices(request: Request) -> ClosePrices:
+    return ClosePrices.read(getattr(request.app.state, "daily_close_prices_path", None))
+
+
 @router.get("/asset-result", response_model=AssetResult)
 @cached_read_endpoint
 def asset_result(
@@ -111,6 +132,7 @@ def asset_result(
     start: date | None = None,
     end: date | None = None,
     session: Session = Depends(session_for_request),
+    prices: ClosePrices = Depends(_prices),
 ):
     no_store(response)
     if (
@@ -129,6 +151,7 @@ def asset_result(
             start=start,
             end=end,
             broker=mode == "broker",
+            prices=prices,
         )
     except ValueError as exc:
         if str(exc) != "unknown account selection":

@@ -18,6 +18,8 @@ from hermes_finance.services.clean_instrument_return import read_clean_account
 from hermes_finance.services.returns_overall import _account_mappings, _identity_conflict
 from hermes_finance.services.selected_rates import selected_rates
 from hermes_finance.services.source_monthly_returns import _source_read_inputs, source_read_snapshot
+from hermes_finance.services.statement_closes import ClosePrices
+from hermes_finance.services.statement_daily_twrr import statement_daily_twrr
 
 CLASSES = ("stock", "bond", "deposit", "gold", "other")
 SECURITIES = {"stock", "bond", "other"}
@@ -242,7 +244,14 @@ def _statement_month(session, start, end):
 
 
 def read_asset_result(
-    session, *, asset_classes, selected_scopes, start=None, end=None, broker=False
+    session,
+    *,
+    asset_classes,
+    selected_scopes,
+    start=None,
+    end=None,
+    broker=False,
+    prices=ClosePrices(),
 ):
     with source_read_snapshot(session):
         canonical = returns_view._source_scopes(session)
@@ -335,22 +344,42 @@ def read_asset_result(
             for row in catalog
             if row["id"] in applicable
         ]
+        performance = selected_rates(
+            session,
+            classes=classes,
+            all_classes=set(CLASSES),
+            selected=selected,
+            options=scope_options,
+            explicit_scope=bool(selected_scopes),
+            groups=result,
+            start=start,
+            end=end,
+            broker=broker,
+            catalog=catalog,
+        )
+        # Restrict the estimate to the entire selected account(s), never a
+        # category selection or a portfolio that includes deposits or gold.
+        if requested and (
+            broker or (selected_scopes and classes == set(CLASSES) and len(selected) == 1)
+        ):
+            linked = {
+                row["id"].removeprefix("source:"): row["account_id"]
+                for row in scope_options
+                if row["id"] in selected and row["id"].startswith("source:")
+            }
+            if (
+                linked
+                and len(linked) == len(selected)
+                and (not broker or set(linked.values()) == brokers)
+                and not any(_identity_conflict(native, mappings, reverse) for native in linked)
+            ):
+                performance["daily_twrr"] = statement_daily_twrr(
+                    session, linked, start, end, prices
+                )
         return dict(
             period=requested,
             statement_month=_statement_month(session, start, end) if broker else None,
-            performance=selected_rates(
-                session,
-                classes=classes,
-                all_classes=set(CLASSES),
-                selected=selected,
-                options=scope_options,
-                explicit_scope=bool(selected_scopes),
-                groups=result,
-                start=start,
-                end=end,
-                broker=broker,
-                catalog=catalog,
-            ),
+            performance=performance,
             scopes=scope_options,
             classes=result,
             amount_kopecks=_sum(i["amount_kopecks"] for i in all_items),

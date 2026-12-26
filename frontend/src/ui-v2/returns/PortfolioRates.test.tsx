@@ -9,6 +9,20 @@ afterEach(cleanup);
 const period = { start: "2030-01-31", end: "2032-01-31" };
 const missing = { value: null, reason: "membership" };
 const zero = { value: "0", reason: null };
+const daily: NonNullable<SelectedRates["daily_twrr"]> = {
+  method: "daily_twrr",
+  status: "estimated",
+  value: "0.02345",
+  reason: null,
+  account_count: 1,
+  warnings: [],
+  flow_dates: [],
+  priced_dates: [],
+  missing_date: null,
+  missing_account_id: null,
+  gifts_kopecks: "0",
+  net_funding_kopecks: "0",
+};
 const link = () => screen.queryByRole("link", { name: "Проверить состав счетов" });
 
 function show(overrides: Partial<SelectedRates>, filters = "") {
@@ -27,6 +41,63 @@ function show(overrides: Partial<SelectedRates>, filters = "") {
     </MemoryRouter>,
   );
 }
+
+test("shows the daily period estimate without upgrading exact TWRR or echoing the same gap", () => {
+  show({ daily_twrr: daily });
+  expect(screen.getByText("≈ 2,35%")).toBeVisible();
+  expect(screen.getByText("Дневная TWRR · оценка")).toBeVisible();
+  expect(screen.getAllByText(/Для XIRR и точной TWRR/)).toHaveLength(1);
+  expect(screen.getByText(/Оценка по стоимости/)).toBeVisible();
+  expect(screen.getAllByText("—")).toHaveLength(1);
+});
+
+test("explains gifts and same-day pricing and shows an estimated zero", async () => {
+  show({
+    daily_twrr: {
+      ...daily,
+      value: "0",
+      gifts_kopecks: "100",
+      warnings: [
+        "source_control_mismatch",
+        "assumed_flow",
+        "source_sections_not_financially_accepted",
+      ],
+      net_funding_kopecks: "10000",
+      flow_dates: ["2030-02-15"],
+      priced_dates: ["2030-02-15"],
+    },
+  });
+  expect(screen.getByText("≈ 0,00%")).toBeVisible();
+  await userEvent.click(screen.getByLabelText("Подробнее: Дневная TWRR · оценка"));
+  expect(screen.getByText(/подарки брокера/)).toBeVisible();
+  expect(screen.getByText(/Контрольные суммы/)).toBeVisible();
+  expect(screen.getByText(/назначению платежа/)).toBeVisible();
+  expect(screen.getByText(/разделов выписки/)).toBeVisible();
+  expect(screen.getByText(/15.02.2030/)).toBeVisible();
+});
+
+test("keeps the exact result and never borrows an estimate from a missing period", () => {
+  show({ twrr: zero, daily_twrr: daily });
+  expect(screen.queryByText("Дневная TWRR · оценка")).toBeNull();
+  expect(screen.getByText("TWRR за период")).toBeVisible();
+  cleanup();
+  show({ period: null, daily_twrr: daily });
+  expect(screen.queryByText("≈ 2,35%")).toBeNull();
+});
+
+test("names the first missing close without manufacturing a rate", () => {
+  show({
+    daily_twrr: {
+      ...daily,
+      status: "unavailable",
+      value: null,
+      reason: "missing_price",
+      missing_date: "2030-02-15",
+    },
+  });
+  expect(screen.getByText(/котировки закрытия на 15.02.2030/)).toBeVisible();
+  expect(screen.getAllByText("—")).toHaveLength(2);
+});
 
 test("shares a membership gap and opens the actual interval without guessing a portfolio account", () => {
   show({});

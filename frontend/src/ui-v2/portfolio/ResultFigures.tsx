@@ -7,7 +7,7 @@ import { SidePanel } from "../../components/ui/SidePanel";
 import { MetricStrip } from "../MetricStrip";
 import sheet from "../ReportSheet.module.css";
 import { displayCompactRate, periodLabel, samePeriod, unavailable } from "../returns/model";
-import { PortfolioRates, selectedRateReason, type SelectedRates } from "../returns/PortfolioRates";
+import { estimatedTwrr, PortfolioRates, selectedRateReason, type SelectedRates } from "../returns/PortfolioRates";
 import { StatementReturns, type StatementMonth } from "../returns/StatementReturns";
 import { accountHref } from "../returns/overall";
 import { useReturnsInvalidated } from "../returns/useReturnsInvalidated";
@@ -68,7 +68,7 @@ export function ResultValue({
 type RateResponse = {
   performance?: SelectedRates;
   period: SelectedRates["period"];
-  scopes: { id: string; account_id: number | null }[];
+  scopes: { id: string; label?: string; account_id: number | null }[];
   classes: {
     id: InvestmentAssetClass;
     items: {
@@ -203,7 +203,8 @@ export function ResultFigures({
   const matched =
     !invalidated && !rates.isError ? matchingRates(rates.data, window, account, asset) : null;
   const annual = matched?.xirr.value;
-  const twrr = matched?.twrr.value;
+  const daily = estimatedTwrr(matched);
+  const twrr = matched?.twrr.value ?? daily?.value;
   const valuationNote =
     coverage?.parts.some((part) => part.status === "valuation_mismatch") &&
     (twrr != null || annual != null)
@@ -312,13 +313,13 @@ export function ResultFigures({
           },
           {
             label:
-              twrr == null && annualText
+              daily ? "Дневная TWRR за период" : twrr == null && annualText
                 ? "Доходность · XIRR годовых"
                 : "Доходность за период · TWRR",
             icon: <span aria-hidden="true">›</span>,
             value:
               twrr != null
-                ? displayCompactRate({ ...unavailable, value: twrr, unit: "fraction" })
+                ? (daily ? "≈ " : "") + displayCompactRate({ ...unavailable, value: twrr, unit: "fraction" })
                 : (annualText ?? (rates.isFetching ? "…" : "—")),
             note: (
               <>
@@ -370,7 +371,7 @@ export function ResultFigures({
             <>
               {matched ? (
                 <>
-                  <PortfolioRates data={matched} />
+                  <PortfolioRates data={matched} scopes={rates.data?.scopes} />
                   {valuationNote && <p>{valuationNote}.</p>}
                   {shortPeriod && <p>{shortPeriodWarning}</p>}
                 </>

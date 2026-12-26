@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     database_path: Path = REPOSITORY_ROOT / "data" / "finance.db"
     frontend_dist: Path = REPOSITORY_ROOT / "frontend" / "dist"
     reviewed_bond_valuation_path: Path | None = None
+    daily_close_prices_path: Path | None = None
     returns_account_display_names: dict[str, str] = Field(default_factory=dict)
     t_invest_read_only_token: SecretStr | None = None
 

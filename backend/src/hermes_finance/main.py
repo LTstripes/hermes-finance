@@ -163,6 +163,7 @@ def create_app(
     configure_private_logging()
     application = FastAPI(title="Finance API", version=__version__)
     application.state.returns_account_display_names = Settings().returns_account_display_names
+    application.state.daily_close_prices_path = Settings().daily_close_prices_path
     application.state.quote_preview_evidence = QuotePreviewEvidenceStore()
     application.state.acceptance_payout_refresh = AcceptanceRefresh()
     application.state.reviewed_bond_valuation_path = (
