@@ -3,6 +3,7 @@ import { Link } from "react-router";
 import {
   investmentResultsQuery,
   type InvestmentAmount,
+  type InvestmentAssetClass,
   type InvestmentWindow,
   type InvestmentTotals,
   type InvestmentBreakdown,
@@ -11,7 +12,11 @@ import type { ReportingMonth } from "../api/types";
 import { SidePanel } from "../components/ui/SidePanel";
 import { formatDate, formatMonth, pluralRu } from "../lib/format";
 import { fromKopecks, rub } from "../lib/money";
+import { DataStatus } from "./DataStatus";
 import { rememberInstrumentScroll } from "./instrumentScroll";
+import { amountNote, classNames, resultHref } from "./portfolio/investmentPresentation";
+import { filters, resultTableLink } from "./portfolio/resultTable";
+import sheet from "./ReportSheet.module.css";
 import { useReturnsInvalidated } from "./returns/useReturnsInvalidated";
 import { Segmented } from "./SelectionIndicator";
 import styles from "./UiV2Home.module.css";
@@ -25,25 +30,59 @@ const measures = [
   ["payouts", "Выплаты"],
   ["price_change", "Изменение цены"],
 ] as const;
+const classes = Object.keys(classNames) as InvestmentAssetClass[];
+const signs = ["positive", "negative", "zero", "unknown"] as const;
 
 type Measure = keyof InvestmentTotals;
 type Detail = Measure | "others" | "instrument";
 
-function Figure({ kopecks, exact = false }: { kopecks: string | null; exact?: boolean }) {
+function Figure({
+  kopecks,
+  exact = false,
+  marked,
+}: {
+  kopecks: string | null;
+  exact?: boolean;
+  marked?: InvestmentAmount;
+}) {
   const value = kopecks === null ? null : rub(fromKopecks(BigInt(kopecks)));
+  const note = marked && kopecks === null ? "нет данных" : amountNote(marked);
   return (
     <strong
       className="money"
       data-tone={moneyTone(value)}
-      title={moneyDeltaText(value, "Нет данных")}
+      title={value ? [moneyDeltaText(value), note].filter(Boolean).join(" · ") : "Нет данных"}
     >
+      {marked?.estimate && "≈ "}
       {(exact ? moneyDeltaText : moneyWholeDeltaText)(value, "—")}
+      {marked?.coverage === "partial" && <sup aria-hidden="true">*</sup>}
+      {note && <span className={sheet.visuallyHidden}> {note}</span>}
     </strong>
   );
 }
 
-function Amount({ amount, exact }: { amount: InvestmentAmount; exact?: boolean }) {
+function Remainder({ window, exact }: { window: InvestmentWindow; exact?: boolean }) {
+  // Ranked rows are complete and exact. Any estimates are in the known remainder.
+  return (
+    <Figure
+      kopecks={window.others.amount_kopecks}
+      exact={exact}
+      marked={window.others.unranked_count > 0 ? window.totals.result : undefined}
+    />
+  );
+}
+
+function Amount({
+  amount,
+  exact,
+  marked,
+}: {
+  amount: InvestmentAmount;
+  exact?: boolean;
+  marked?: boolean;
+}) {
   if (amount.coverage === "not_applicable") return <small>Не применимо</small>;
+  if (marked) return <Figure kopecks={amount.known_kopecks} exact={exact} marked={amount} />;
   return (
     <>
       <Figure kopecks={amount.known_kopecks} exact={exact} />
@@ -54,14 +93,12 @@ function Amount({ amount, exact }: { amount: InvestmentAmount; exact?: boolean }
   );
 }
 
-function portfolio(report: number, months: number, id?: string) {
-  const params = new URLSearchParams({
-    view: "results",
-    month: String(report),
-    months: String(months),
-  });
-  if (id) params.set("instrument", id);
-  return `/v2/returns?${params}`;
+function sameAmount(actual?: InvestmentAmount, expected?: InvestmentAmount) {
+  return (
+    actual?.known_kopecks === expected?.known_kopecks &&
+    actual?.coverage === expected?.coverage &&
+    actual?.estimate === expected?.estimate
+  );
 }
 
 function AccountDetails({
@@ -141,21 +178,16 @@ function InvestmentDetails({
     window.period.end !== summary.period.end ||
     window.others.amount_kopecks !== summary.others.amount_kopecks ||
     window.others.count !== summary.others.count ||
+    window.others.unranked_count !== summary.others.unranked_count ||
+    signs.some((sign) => window.sign_counts[sign] !== summary.sign_counts[sign]) ||
+    classes.some((key) => !sameAmount(window.class_results[key], summary.class_results[key])) ||
     window.leaders.length !== summary.leaders.length ||
     window.leaders.some(
       (leader, index) =>
         leader.id !== summary.leaders[index].id ||
         leader.amount_kopecks !== summary.leaders[index].amount_kopecks,
     ) ||
-    measures.some(([key]) => {
-      const actual = window.totals[key];
-      const expected = summary.totals[key];
-      return (
-        actual.known_kopecks !== expected.known_kopecks ||
-        actual.coverage !== expected.coverage ||
-        actual.estimate !== expected.estimate
-      );
-    })
+    measures.some(([key]) => !sameAmount(window.totals[key], summary.totals[key]))
   )
     return <UiV2WidgetState title="Данные изменились. Обнови Обзор, чтобы сверить суммы." />;
   const measure = detail === "others" || detail === "instrument" ? "result" : detail;
@@ -178,7 +210,7 @@ function InvestmentDetails({
       </span>
       {instrument && <h3>{instrument.label}</h3>}
       {detail === "others" ? (
-        <Figure exact kopecks={window.others.amount_kopecks} />
+        <Remainder window={window} exact />
       ) : (
         <Amount exact amount={(instrument ?? window).totals[measure]} />
       )}
@@ -193,7 +225,7 @@ function InvestmentDetails({
           учитываться выплаты из выписки без подтверждённого зачисления.
         </p>
       ) : (
-        <p>Выплаты уже учтены в результате. Неполные данные могут скрывать и убытки.</p>
+        <p>Выплаты уже учтены в результате.</p>
       )}
       {window.missing_closed_months.length > 0 && (
         <p>Нет закрытых отчётов за {window.missing_closed_months.length} мес.</p>
@@ -220,7 +252,7 @@ function InvestmentDetails({
             </summary>
             <AccountDetails group={group} window={window} />
             <Link
-              to={portfolio(report, window.months, group.id)}
+              to={resultHref(report, window.months, { instrument: group.id })}
               onClick={rememberInstrumentScroll}
             >
               Вклад в портфеле →
@@ -229,12 +261,68 @@ function InvestmentDetails({
         ),
       )}
       <Link
-        to={portfolio(report, window.months, instrument?.id)}
+        to={resultHref(report, window.months, instrument ? { instrument: instrument.id } : {})}
         onClick={rememberInstrumentScroll}
       >
         {instrument ? "Инструмент в портфеле" : "Все в портфеле"} →
       </Link>
     </>
+  );
+}
+
+function ResultBreakdown({ window }: { window: InvestmentWindow }) {
+  const { class_results, totals, missing_closed_months, leaders, others } = window;
+  const amounts = [...Object.values(totals), ...Object.values(class_results)];
+  const partial = amounts.some((a) => a.coverage === "partial");
+  const unavailable = amounts.some((a) => a.coverage === "unavailable");
+  const estimate = amounts.some((a) => a.estimate);
+  const missing = missing_closed_months.length;
+  const outsideRanking = leaders.length > 0 && others.unranked_count > 0;
+  return (
+    <div className={styles.resultDetails}>
+      <details>
+        <summary>Вклад по классам</summary>
+        <p className={styles.note}>
+          {formatDate(window.period.start)} → {formatDate(window.period.end)} · по закрытию дня
+        </p>
+        <dl>
+          {classes.map((key) => {
+            const amount = class_results[key];
+            if (!amount) return null;
+            return (
+              <div key={key} className={styles.pair}>
+                <dt>{key === "deposit" ? "Проценты по вкладам" : classNames[key]}</dt>
+                <dd>
+                  <Amount amount={amount} marked exact />
+                </dd>
+              </div>
+            );
+          })}
+        </dl>
+        <p className={styles.note}>Выплаты уже учтены в результате каждого класса.</p>
+      </details>
+      <DataStatus
+        marked
+        partial={partial}
+        unavailable={unavailable}
+        estimate={estimate}
+        label={
+          !partial && !unavailable && !estimate && (missing || outsideRanking)
+            ? missing
+              ? "Пропуски в отчётах"
+              : "Почему часть строк вне рейтинга"
+            : undefined
+        }
+      >
+        {missing > 0 && (
+          <p>Нет закрытых отчётов за {missing} мес. Выписки могут охватывать весь период.</p>
+        )}
+        {outsideRanking && (
+          <p>В рейтинг входят только ненулевые суммы за весь период без пропусков и допущений.</p>
+        )}
+        {totals.result.coverage === "partial" && <p>Среди недостающих сумм могут быть убытки.</p>}
+      </DataStatus>
+    </div>
   );
 }
 
@@ -247,7 +335,11 @@ function Contributions({
   report: number;
   show: (detail: Detail, id?: string) => void;
 }) {
-  const { leaders, others, totals } = window;
+  const { leaders, others, totals, sign_counts } = window;
+  const known = sign_counts.positive + sign_counts.negative + sign_counts.zero;
+  const count = known + sign_counts.unknown;
+  if (!count) return <p className={styles.note}>Нет данных о позициях за этот период.</p>;
+  const showKnown = !leaders.length && known > 0;
   const max = leaders.reduce((maximum, row) => {
     const raw = BigInt(row.amount_kopecks);
     const value = raw < 0n ? -raw : raw;
@@ -268,20 +360,45 @@ function Contributions({
               {label}
               {key === "price_change" && <span aria-hidden="true"> ⓘ</span>}
             </span>
-            <Amount amount={totals[key]} />
+            <Amount amount={totals[key]} marked />
           </button>
         ))}
       </div>
+      <ResultBreakdown window={window} />
       <div className={styles.chartHead}>
         <h3>Вклад инструментов</h3>
         <Link
+          id={showKnown ? "home-results-known" : "home-results-all"}
           className={styles.link}
-          to={portfolio(report, window.months)}
+          to={
+            showKnown
+              ? resultTableLink(report, window.months, "known")
+              : resultHref(report, window.months)
+          }
           onClick={rememberInstrumentScroll}
         >
-          Все в портфеле →
+          {showKnown ? "Показать известные суммы" : "Все в портфеле"} →
         </Link>
       </div>
+      <nav className={styles.signs} aria-label="Строки по знаку результата">
+        <span>
+          {count} {pluralRu(count, ["строка", "строки", "строк"])}
+        </span>
+        {signs.map((sign) => (
+          <Link
+            key={sign}
+            id={`home-results-${sign}`}
+            className={styles.link}
+            to={resultTableLink(report, window.months, sign)}
+            onClick={rememberInstrumentScroll}
+          >
+            {filters[sign]} <b>{sign_counts[sign]}</b>
+          </Link>
+        ))}
+      </nav>
+      {window.class_results.deposit && (
+        <p className={styles.note}>Каждая запись вклада на дату отчёта — отдельная строка.</p>
+      )}
       {leaders.length > 0 && (
         <ol className={styles.leaders} aria-label="Крупнейшие вклады за период">
           {leaders.map((row) => {
@@ -311,9 +428,15 @@ function Contributions({
         </ol>
       )}
       {leaders.length === 0 && (
-        <p className={styles.note}>Нет сопоставимых ненулевых результатов за этот период.</p>
+        <p className={styles.noRanking}>
+          {!known
+            ? "Пока нет оценок результата за этот период."
+            : known === sign_counts.zero
+              ? "Все известные результаты равны нулю."
+              : "Для рейтинга нужны ненулевые суммы за весь период без пропусков и допущений."}
+        </p>
       )}
-      {others.count > 0 && (
+      {leaders.length > 0 && others.count > 0 && (
         <button
           id="home-contribution-others"
           className={`${styles.leader} ${styles.others}`}
@@ -321,31 +444,12 @@ function Contributions({
           onClick={() => show("others")}
         >
           <span>
-            {leaders.length ? "Ещё " : ""}
-            {others.count} {pluralRu(others.count, ["позиция", "позиции", "позиций"])}
+            Ещё {others.count} {pluralRu(others.count, ["строка", "строки", "строк"])}
           </span>
-          <Figure kopecks={others.amount_kopecks} />
+          <Remainder window={window} />
           <span aria-hidden="true">›</span>
         </button>
       )}
-      <div className={styles.limits}>
-        {totals.result.known_kopecks !== null && (
-          <button type="button" onClick={() => show("result")}>
-            Известная часть ⓘ
-          </button>
-        )}
-        <span>
-          {others.unranked_count
-            ? "Часть сумм вне рейтинга из-за разного охвата."
-            : window.missing_closed_months.length
-              ? `Нет закрытых отчётов за ${window.missing_closed_months.length} мес.`
-              : totals.result.coverage === "partial"
-                ? "Неполные данные могут скрывать убытки."
-                : totals.result.known_kopecks !== null
-                  ? "Выплаты уже входят в итог."
-                  : "Для итога не хватает данных."}
-        </span>
-      </div>
     </>
   );
 }
@@ -401,7 +505,7 @@ export function HomeInvestmentResults({
       ) : !window ? (
         <UiV2Skeleton label="Загружаем результат инвестиций" />
       ) : (
-        <Contributions window={window} report={month.id} show={show} />
+        <Contributions key={window.months} window={window} report={month.id} show={show} />
       )}
       <SidePanel
         open={!!selected}

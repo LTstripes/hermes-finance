@@ -16,28 +16,10 @@ import { displayWhole } from "../src/ui-v2/returns/model";
 import {
   homeSummaryFixture,
   instrumentCardFixture,
+  instrumentReferenceFixture,
   overallFixture,
 } from "../src/ui-v2/returns/overallFixtures";
 import { fulfillMonthPlate, syntheticApiResponse } from "./visual-fixtures";
-
-function instrumentReferenceFixture(isin: string) {
-  return {
-    instrument: { isin, name: "Синтетическая облигация", instrument_type: "bond" },
-    mapping: { state: "unmapped", provider: "t_invest", provider_instrument_id: null },
-    status: "unavailable",
-    last_checked_at: null,
-    last_success_at: null,
-    last_changed_at: null,
-    source_as_of: null,
-    data: {},
-    previous_changed_content: {},
-    groups: {},
-    field_freshness: {},
-    coverage: {},
-    reason_codes: [],
-    events: [],
-  };
-}
 
 async function fulfillReturnsNeighbour(
   route: Route,
