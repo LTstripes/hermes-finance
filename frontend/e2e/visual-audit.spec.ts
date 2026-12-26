@@ -385,13 +385,12 @@ test("spending laptop reserve and annual payment @viewport-owned", async ({ page
   await page.getByRole("button", { name: "Тестовый магазин", exact: true }).first().click();
   const card = page.getByRole("dialog", { name: "Карточка покупки" });
   await expect(card.getByLabel("Интервал, месяцев")).toHaveValue("12");
-  await expect(card.getByText(/В среднем за месяц/)).toContainText(/2\s000/);
+  await expect(card.getByText("В среднем за месяц · 2 000 ₽", { exact: true })).toBeVisible();
   await capture("annual-card");
   await page.goto("/v2/spending/reserve");
   await expect(page.getByText("12 мес.", { exact: true })).toBeVisible();
-  await expect(page.getByRole("row").filter({ hasText: "Тестовый магазин" }).last()).toContainText(
-    /24\s000/,
-  );
+  const payment = page.getByRole("cell").filter({ hasText: "Тестовый магазин" });
+  await expect(payment.getByText("24 000 ₽", { exact: true })).toBeVisible();
   const setup = page.getByRole("button", { name: "Настроить подушку", exact: true });
   await expect(setup).toHaveAttribute("aria-expanded", "false");
   await expect(page.getByLabel("С", { exact: true })).toBeHidden();
@@ -457,7 +456,15 @@ test("spending empty state @viewport-owned", async ({ page }, testInfo) => {
   ).toBeVisible();
   await expect(page.getByText("В отчёте за выбранный месяц нет записей о расходах")).toBeVisible();
   await expect(page.getByText(/Пока видны только записи отчёта/)).toHaveCount(0);
-  await expect(page.getByText(/0\s*₽/)).toHaveCount(0);
+  const reserve = page
+    .locator("section")
+    .filter({ has: page.getByRole("heading", { name: "Подушка", exact: true }) });
+  await expect(reserve.getByText("24 000 ₽", { exact: true })).toBeVisible();
+  await expect(reserve.getByText("на 31.10.2026", { exact: true })).toBeVisible();
+  await expect(reserve.getByRole("progressbar")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /Расходы в октябре/ })).toHaveCount(0);
+  // Match zero even in a sentence, but never the tail of a balance such as 24 000 ₽.
+  await expect(page.getByText(/(?<![\d.,])0(?:[.,]0{1,2})?\s*₽/)).toHaveCount(0);
   await assertAuditState(page, unhandled, []);
   const dir = path.resolve(".visual-audit", "spending", testInfo.project.name);
   fs.mkdirSync(dir, { recursive: true });
