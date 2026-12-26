@@ -1958,6 +1958,25 @@ def test_account_rows_of_other_issues_do_not_hide_a_reconciled_bond():
     assert result.pnl.assumptions == ("account_money_unattributed",)
 
 
+@pytest.mark.parametrize("case", ["verified", "unproved", "second_unknown"])
+def test_only_verified_account_compensation_leaves_security_pnl_unchanged(case):
+    codes = ("unallocated_compensation",)
+    analysis = scoped_case(payout_reasons=codes)
+    buy, unknown = analysis.events
+    credit = replace(
+        unknown,
+        reason_codes=codes,
+        attribution_basis="legacy_text"
+        if case == "unproved"
+        else "current_account_compensation_proof",
+    )
+    analysis.events = (buy, credit) + ((unknown,) if case == "second_unknown" else ())
+    analysis.coverage["events"] = Coverage(False, codes)
+    result = project_clean_analysis(analysis, "ZZ0000000011", instrument_type="bond")
+    assert result.pnl.value == -3000
+    assert result.pnl.status == ("supported" if case == "verified" else "provisional")
+
+
 @pytest.mark.parametrize(
     "instrument_type, amortization_isin, incomplete",
     [

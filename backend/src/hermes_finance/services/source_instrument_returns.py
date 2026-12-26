@@ -1604,7 +1604,13 @@ def _prepare_instrument_inputs(
         apply_verified_compensations,
     )
 
-    events = apply_verified_compensations(session, source_account, selected, events)
+    events = apply_verified_compensations(
+        session,
+        source_account,
+        selected,
+        events,
+        overlap_scope=native_scope if clean_projection and not gaps else None,
+    )
     resolved_scopes = {
         (e.isin, e.depository_settlement_date.replace(day=1))
         for e in events

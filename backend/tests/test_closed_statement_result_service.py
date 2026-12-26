@@ -124,6 +124,27 @@ def inputs(nkd=True):
     )
 
 
+def test_closed_result_retains_provisional_amount_with_verified_account_only_credit():
+    args = inputs(False)
+    analysis = args[1]
+    codes = ("unallocated_compensation",)
+    analysis.coverage["payouts"] = Coverage(False, codes)
+    analysis.reason_codes += codes
+    extra = replace(
+        event("credit", "UNRESOLVED", SALE, 17),
+        isin=None,
+        reason_codes=codes,
+        attribution_basis="current_account_compensation_proof",
+    )
+    analysis.events = (*analysis.events, extra)
+    result = closed.closed_amount(*args)
+    assert result.pnl.value == 410
+    assert result.pnl.status == "provisional"
+    assert result.payouts.value == 10
+    analysis.events = (*analysis.events, replace(extra, attribution_basis="legacy_text"))
+    assert closed.closed_amount(*args) is None
+
+
 @pytest.mark.parametrize("nkd,expected", [(True, 420), (False, 410)])
 def test_closed_amount_uses_current_legs_before_fees_without_inventing_rates(nkd, expected):
     args = inputs(nkd)

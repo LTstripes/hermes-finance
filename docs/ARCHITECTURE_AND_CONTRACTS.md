@@ -8682,6 +8682,15 @@ matching that template, retaining original saved data; manual/confirmed choices
 remain authoritative. Other refunds, unresolved compensation and unallocated
 account-wide taxes retain their existing blockers. No pre-tax result is added.
 
+For clean security amounts, a compensation verified by a current account proof
+stays in account cash exactly once and adds nothing to any security payout.
+An overlapping export without its own proof may repeat this row only in a
+single native scope with one identical default-classified occurrence per
+covering statement, matching timestamp, operation and narrative, and no
+conflicting amount. Missing or ambiguous evidence retains the warning.
+This does not rewrite Money, attest new sources or upgrade the provisional
+XML/PDF-only amounts of closed positions.
+
 Let B be purchase cash including fees/paid NKD; S sale cash including received NKD
 less fees; C,D actual credited coupons/dividends; R principal redemption;
 F,T separate attributable costs/taxes not already embedded:

@@ -10,6 +10,7 @@ from hermes_finance.domain.clean_instrument_return import (
     cost_only_trade,
     trade_amount_with_nkd,
 )
+from hermes_finance.services.source_monthly_internal_evidence import verified_account_compensation
 from hermes_finance.services.source_trade_identity import trade_settlement_gap
 
 # Account-level gaps that statement quantities and an instrument's own trades
@@ -305,6 +306,8 @@ def project_clean_analysis(
 ):
     """Do not change or attest the events, the account bridge, or source receipts."""
     ignored_cost_reasons = {"unallocated_instrument_cost", "native_commission_unavailable"}
+    if verified_account_compensation(analysis):
+        ignored_cost_reasons.add("unallocated_compensation")
     if getattr(analysis.coverage, "unresolved_cost_only", False):
         ignored_cost_reasons.add("unresolved_account_cash_attribution")
     cost_sign_events = [e for e in analysis.events if "cost_sign_conflict" in e.reason_codes]
@@ -679,7 +682,17 @@ def _read_clean_account(
             and source.native_source_account == source_account
             and analysis is not None
             and (historical or "sale_nkd_reconciliation_unproven" in analysis.reason_codes)
-            and not any(g.isin == row.isin or g.code != "unrecognized_money" for g in source.gaps)
+            and all(
+                g.isin != row.isin
+                and (
+                    g.code == "unrecognized_money"
+                    or (
+                        g.code == "unallocated_compensation"
+                        and verified_account_compensation(analysis)
+                    )
+                )
+                for g in source.gaps
+            )
         ):
             from hermes_finance.services.closed_statement_result import closed_amount, current_chain
 
