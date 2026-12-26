@@ -636,12 +636,23 @@ it("switches the composition window and mode over closed reports with visible ga
   mount();
 
   expect(await screen.findByTestId("capital-composition")).toHaveAttribute("data-point-count", "4");
-  expect(screen.getByText(/Пропуски означают неизвестную историю/i)).toBeVisible();
-  fireEvent.click(screen.getByRole("button", { name: "3 мес" }));
-  expect(screen.getByTestId("capital-composition")).toHaveAttribute("data-point-count", "2");
-  fireEvent.click(screen.getByRole("button", { name: "Доли" }));
-  expect(screen.getByRole("button", { name: "Доли" })).toHaveAttribute("aria-pressed", "true");
-  fireEvent.click(screen.getByRole("button", { name: "На дату" }));
+  const panel = within(screen.getByTestId("capital-panel-capital-composition-title"));
+  expect(panel.getByText(/Пропуски означают неизвестную историю/i)).toBeVisible();
+  fireEvent.click(panel.getByRole("button", { name: "3 мес" }));
+  expect(panel.getByTestId("capital-composition")).toHaveAttribute("data-point-count", "2");
+  const shares = panel.getByRole("button", { name: "Доли" });
+  fireEvent.click(shares);
+  expect(shares).toHaveAttribute("aria-pressed", "true");
+  fireEvent.click(panel.getByRole("button", { name: "На дату" }));
+  expect(await panel.findByTestId("capital-snapshot")).toBeVisible();
+  fireEvent.click(panel.getByRole("button", { name: "История" }));
+  expect(panel.getByTestId("capital-composition")).toHaveAttribute("data-point-count", "2");
+  expect(panel.getByRole("button", { name: "Доли" })).toHaveAttribute("aria-pressed", "true");
+});
+
+it("matches snapshot and holdings figures and filters positions at the same date", async () => {
+  const { mount } = setup("/v2/capital?composition=snapshot");
+  mount();
   const snapshot = await screen.findByTestId("capital-snapshot");
   expect(snapshot.querySelectorAll("circle")).toHaveLength(4);
   expect(snapshot).toHaveTextContent("31.07.2031");
@@ -658,9 +669,6 @@ it("switches the composition window and mode over closed reports with visible ga
   expect(screen.getByText("Фильтр: Акции")).toBeVisible();
   expect(screen.getByTestId("capital-holding-position-501")).toBeVisible();
   expect(screen.queryByTestId("capital-holding-position-502")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "История" }));
-  expect(screen.getByTestId("capital-composition")).toHaveAttribute("data-point-count", "2");
-  expect(screen.getByRole("button", { name: "Доли" })).toHaveAttribute("aria-pressed", "true");
 });
 
 it("waits for the touch click before scrolling to avoid activating a row under the sector", async () => {
