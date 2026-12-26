@@ -154,23 +154,25 @@ def _monthly_prices(session, month, refs, bridge):
 
 
 def portfolio_summary(session, month, refs, bridge, prices):
-    end = month.snapshot_date
-    calendar = {
-        "end": end.isoformat() if end else None,
-        "rate_unit": "fraction",
-        "reason": None,
-        "groups": [],
-    }
-    if month.status != "closed" or end is None:
+    # Portfolio selects the last day of the reporting month, even when the
+    # owner's snapshot was taken later. Never read beyond an earlier snapshot.
+    end = month.period_end
+    calendar = {"end": None, "rate_unit": "fraction", "reason": None, "groups": []}
+    if month.status != "closed" or month.snapshot_date is None:
         calendar["reason"] = "closed_snapshot_required"
-    elif end.year < 2 or end != month.period_end or end.day != monthrange(end.year, end.month)[1]:
+    elif end.year < 2 or month.snapshot_date < end or end.day != monthrange(end.year, end.month)[1]:
         calendar["reason"] = "month_end_required"
     if calendar["reason"]:
         monthly = _unavailable(calendar["reason"])
     else:
+        calendar["end"] = end.isoformat()
         with source_read_snapshot(session):
             calendar["groups"] = list(_groups(session, end, refs, prices or ClosePrices()))
-            monthly = _monthly_prices(session, month, refs, bridge)
+            monthly = (
+                _monthly_prices(session, month, refs, bridge)
+                if month.snapshot_date == end
+                else _unavailable("period_mismatch")
+            )
         if not calendar["groups"]:
             calendar["reason"] = "no_verified_statement_scope"
     return {"statement_calendar": calendar, "monthly_class_prices": monthly}

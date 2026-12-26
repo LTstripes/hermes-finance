@@ -434,6 +434,11 @@ def statement_period(session, accounts, start, end, book, result, *, needs=None)
             del values[d]
     missing = [(d, aid) for d, aid in missing if d in values]
     calculation = compare_daily_period(start, end, frozenset(accounts.values()), values, flows)
+    # One method can fail independently of the other two. Preserve the
+    # domain's direct-period diagnostics even if daily TWRR is available.
+    result["warnings"] = sorted(
+        warnings | set(calculation.direct.reason_codes) | set(calculation.period.xirr_reason_codes)
+    )
     if (
         calculation.direct.opening_kopecks is not None
         and calculation.direct.closing_kopecks is not None

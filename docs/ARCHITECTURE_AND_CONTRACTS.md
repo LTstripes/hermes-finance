@@ -16097,14 +16097,18 @@ Saved [3.18.0](schemas/ai_financial_review.v3_18.schema.json),
   leading label and its structured share, including partial coverage.
 
 - In both pairs and single downloads, `sections.returns_summary.data.statement_calendar`
-  uses the same closed reporting date, statement calendar reader and local closing
-  prices as Portfolio. Group by portfolio account refs joined via `account_links`.
+  uses the same reporting month end, statement calendar reader and local closing
+  prices as Portfolio. Require a closed report with a snapshot on or after
+  that date. A later snapshot does not move the calendar or support either
+  `statement_month` or class attribution for another month. Group by portfolio
+  account refs joined via `account_links`.
   Use the combined group as supplied. Year and quarter stop at the report end.
   Opening and closing amounts, net funding excluding gifts, broker gifts and
   P&L are nullable integer kopeck strings. Daily TWRR, period XIRR and Modified
   Dietz are fractions rounded half-up to six decimal places. The status and
-  reason under `daily_twrr` apply only to that estimate. Keep available endpoint
-  results when intermediate prices are missing. Preserve the exact portfolio
+  reason under `daily_twrr` apply only to that estimate. Period warnings retain
+  direct Dietz and period XIRR reason codes from the domain. Keep available
+  endpoint results when intermediate prices are missing. Preserve the exact portfolio
   `period_twrr`, history, inception XIRR and separate joint month as distinct scopes.
 - `monthly_class_prices` in the same summary projects the report month's
   stock and bond price changes from Portfolio. Ignore archived instruments,

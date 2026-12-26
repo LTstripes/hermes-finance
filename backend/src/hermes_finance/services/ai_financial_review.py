@@ -2611,7 +2611,8 @@ def assemble_ai_financial_review(
         clean_data, clean_overall, clean_overview, twrr
     )
     statement_month = None
-    if current_month.status == "closed" and current_month.snapshot_date is not None:
+    # A later snapshot can be the end of an entirely different calendar month.
+    if current_month.status == "closed" and current_month.snapshot_date == current_month.period_end:
         statement_month = build_portfolio_dietz(
             session,
             month_end=current_month.snapshot_date,

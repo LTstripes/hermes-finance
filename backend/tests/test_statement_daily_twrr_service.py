@@ -23,6 +23,35 @@ MID = date(2030, 1, 15)
 ISIN = "RU0000000001"
 
 
+@pytest.mark.parametrize(
+    ("closing", "flow", "key", "reason"),
+    [
+        (0, 0, "xirr_period", "not_computable_xirr_no_valid_root"),
+        (100, -500, "modified_dietz", "non_positive_dietz_denominator"),
+    ],
+)
+def test_calendar_preserves_independent_rate_reasons(monkeypatch, closing, flow, key, reason):
+    from hermes_finance.services import statement_period as periods
+
+    first = date(2030, 1, 1)
+    part = SimpleNamespace(
+        start=START,
+        end=END,
+        opening=(100, {}, 100),
+        closing=(closing, {}, closing),
+        at=lambda d: (closing if d == END else 100, {}),
+    )
+    legs = [(first, flow, "confirmed")] if flow else []
+    monkeypatch.setattr(service, "_check_scope", lambda *_: None)
+    monkeypatch.setattr(periods, "_marks", lambda *_: ({}, {}))
+    monkeypatch.setattr(
+        periods, "_series", lambda *_: ({"a": [part]}, legs, 0, {first} if flow else set())
+    )
+    result = service.statement_daily_twrr(None, {"a": 1}, START, END, ClosePrices(), calendar=True)
+    assert result["status"] == "estimated" and result["value"] is not None
+    assert result[key] is None and reason in result["warnings"]
+
+
 def test_chain_on_dates_of_signed_flows_including_last_day():
     # Unit prices 1 -> 1.10 -> 1.32. Buy 50 units on day 15, withdraw 25 at close.
     flows = [(MID, 5000), (END, -3300), (MID, 500)]
