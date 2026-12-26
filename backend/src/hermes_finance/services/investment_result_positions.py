@@ -179,6 +179,28 @@ def _security_closed(row, month, end):
     return None
 
 
+def _account_adjustment(event):
+    """Only a confirmed, signed account posting excluded by statement_return_adjustment."""
+    if (
+        event.classification not in {"broker_fee_excluded", "broker_promo_gift_excluded"}
+        or event.classification_status != "confirmed"
+        or not event.current
+        or not event.counted
+        or event.kind != "UNRESOLVED"
+        or event.quantity_delta is not None
+        or len(event.cash_legs) != 1
+    ):
+        return False
+    (leg,) = event.cash_legs
+    if leg.role != event.classification or leg.date != event.event_date:
+        return False
+    return (
+        leg.account_cash_kopecks < 0
+        if leg.role == "broker_fee_excluded"
+        else leg.account_cash_kopecks > 0
+    )
+
+
 def _archived(session, row, scope, inputs, start, end, disposals):
     """Require known empty boundaries and no activity on this account in (start, end]."""
     analysis = row.analysis
@@ -213,7 +235,7 @@ def _archived(session, row, scope, inputs, start, end, disposals):
         e.isin is not None
         or e.effective_isin is not None
         or e.collision_isins
-        or not e.reason_codes
+        or (not e.reason_codes and not _account_adjustment(e))
         or set(e.reason_codes) - ignored
         for e in analysis.events
     ):

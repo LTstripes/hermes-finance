@@ -3,6 +3,7 @@
 import calendar
 from dataclasses import asdict
 from datetime import date
+from decimal import Decimal
 from types import SimpleNamespace
 from xml.etree import ElementTree as ET
 
@@ -791,6 +792,47 @@ def test_archived_only_after_proved_disposal_without_any_period_activity(databas
             assert _known(paper) == "0" and window["archived_counts"]["zero"] == 1
         _check_sums(window)
     assert snapshot(database) == before
+
+
+@pytest.mark.parametrize("case", ["confirmed", "unidentified", "issue", "late_dividend"])
+def test_only_confirmed_account_adjustments_leave_a_disposed_security_in_archive(
+    database, monkeypatch, case
+):
+    from hermes_finance.services import source_monthly_returns
+
+    with database.session_factory() as session:
+        _accept(session, _xml([(9, "2", "200"), (10, "-2", "220")], closing=("0", "0")))
+        _month(session, 5).status = "closed"
+        session.commit()
+    extra = [
+        ("Комиссия", ISIN if case == "issue" else "Synthetic fee", "-2"),
+        ("Перевод", "Synthetic promotion", "7"),
+    ]
+    if case == "late_dividend":
+        extra.append(("Дивиденды", ISIN, "10"))
+    save(database, 5, stock=None, bond=None, trades=(), extra=extra)
+
+    def adjustment(session, source, row, **kwargs):
+        if case != "unidentified":
+            return {-2: "broker_fee_excluded", 7: "broker_promo_gift_excluded"}.get(
+                Decimal(row["amount"])
+            )
+        return None
+
+    monkeypatch.setattr(source_monthly_returns, "statement_return_adjustment", adjustment)
+    with TestClient(create_app(database)) as client:
+        (window,) = _read(client, months=1)
+        assert window["instruments"][0]["archived"] == (case == "confirmed")
+        if case == "confirmed":
+            assert _known(window) is None
+            card = client.get("/api/returns/instrument-card", params={"isin": ISIN}).json()
+            assert card["aggregate"]["is_open"] is False
+            assert card["summary"]["quantity"] == {
+                "value": "0",
+                "partial": False,
+                "reason_codes": [],
+            }
+            assert card["accounts"][0]["clean"]["pnl"]["value"] == "2000"
 
 
 def test_an_execution_with_both_legs_after_the_period_is_still_activity(database):
