@@ -7789,6 +7789,26 @@ The separate read-only `GET /api/returns/asset-result` view (#1271) combines dis
 
 For #1285, `performance` supplies independently nullable annual XIRR and period TWRR as decimal fractions, exact dates and a separately sourced P&L in kopecks where supported. Without filter dates the selection uses the first and last closed snapshot dates; only the brokerage inception reader can establish an inception rate. Broker mode reuses the inception projection and its provisional flag. Whole-account boundaries reuse coherent historical membership, persisted positions, deposits, bound cash and classified transfers. Manual gold requires endpoint reconciliation. A full-scope result cannot substitute for a class subset. Proven no-crossing class endpoints, supported original security cash legs, attested gold trades and confirmed savings-account schedules can supply a custom boundary. Purchases and contributions are negative investor flows. Redemption, sales and withdrawals have the opposite sign. Opposing flows across constituents with unresolved pair identity withhold the aggregate. TWRR additionally needs boundary values at external flows. Breakdown P&L retains its own evidence and actual periods.
 
+For #1548, selection-mode `performance.account_ids` gives the distinct financial
+accounts in the actual whole-account or class calculation, sorted by ID. It is
+nullable when the evidence cannot establish that selection. The catalogue in
+`scopes` also contains unselected accounts. The Portfolio summary matches the
+actual participants, requested period, performance dates and the complete set
+of class, scope, account and item identities with their evidenced intervals.
+An extra account without items can therefore invalidate a match. A scope or
+quantity conflict in the investment window also withholds both rates in that
+summary, even for matching IDs. This includes a disagreement with accepted
+movements or a statement quantity. Compare the selected window's own
+opening and closing quantities to matching dated CLOSED snapshots when
+both are observed. The last month's movement check alone cannot establish a
+quarter's opening. A gap in income alone does not change
+the scope. When available, `performance.security_basis` identifies the
+security marks used by the selection reader (`snapshot` or `statement`).
+Mixed or unknown bases leave this field null. These checks do not change
+the rate reader's independent calculation. TWRR remains
+the confirmed period fraction and XIRR remains annualized. The monetary subtotal,
+the coverage share and a Modified Dietz estimate never supply a missing TWRR.
+
 For #1401, nullable `performance.membership_review` carries only the calculation scope and internal account IDs from an available `membership_history` diagnostic in the same readiness read. It uses `performance.period`. A selection mismatch alone supplies no action. Navigation neither attests history nor changes participation flags.
 
 The optional savings schedule is created atomically with a confirmed complete Alfa month. It records signed dated own transfers, reconciled opening/closing RUB balances, credited interest, snapshot and mapping identity. Capitalized interest stays in the balance. Unsupported classifications, incomplete months or ambiguous deposit identity cannot supply a rate. Existing/manual snapshots have no implied schedule. Editing economic facts invalidates affected evidence. No bank account number, transaction description or source CSV is copied into the schedule.
@@ -7940,9 +7960,67 @@ separate savings account with only two monthly receipts of `55` and `45`
 in a 12-month period contributes `100` with partial coverage. A single
 confirmed monthly receipt of `0` remains zero.
 
-The all-history `mixed_result`, `/api/returns/home-summary`, selected
-`asset-result`, instrument card, XIRR, TWRR, Modified Dietz and source
-authority remain unchanged. This read grants no financial or Close authority.
+##### Share of investment value with a complete monetary result (#1548)
+
+Only the detail window adds `capital_coverage`. Its `valuation_date` is the
+calendar end of that window. `total_kopecks` adds selected RUB securities,
+physical gold and deposit balances at that date, once per account and
+position. Free cash and debt are outside this investment selection.
+Each `parts[]` entry references a `position_id` and supplies its
+`value_kopecks` and status. A proved closure has zero weight and retains
+its period result. An earlier placement contributes its interest only.
+
+`covered_kopecks` includes only the ending value of positions with complete,
+unestimated results on the requested interval, including a confirmed zero.
+Partial, estimated and unknown results have denominator weight only when
+the value is reliable. For deposits include each final placement once and
+require complete actual interest on its account in each selected calendar
+month. Multiple placements in a month cannot fill a gap. A first report
+after the first month leaves that account's history incomplete, even for a
+recent opening. No cross-month placement identity is inferred. For a selected
+active capital account of type savings or deposit, or with a placement in a
+CLOSED month through this report, require a deposit snapshot in this report.
+Linked cash of any amount establishes account presence only. A missing
+deposit balance gives `incomplete_scope`, including in a one-month window
+without any interest row on that account.
+
+Use dated CLOSED marks with the existing position valuation checks, including
+currency, native receipt and full bond value. A linked, reconciled statement
+with confirmed closing quantity and value can cover an absent mark. The
+account-presence check from Capital also catches missing active capital
+accounts without any investment row. Apply it to the selected scopes and
+relevant account types. A missing brokerage account limits securities, a
+missing savings or deposit account limits deposits. Cash-only accounts have
+no weight. A proved closure or statement can supply the missing endpoint.
+An unresolved scope, conflicting evidence, unsupported or stale mark gives
+a `reason` and null totals and percentage. `missing_accounts` identifies
+missing expected accounts by display name. An empty selection is distinct
+from a known zero base. Neither yields a percentage.
+
+For an observed mark, `parts[].basis` identifies a CLOSED `snapshot` or an
+independent `statement`. Compare unestimated supported RUB stock or fund
+marks only for the same linked account, instrument, date and delivered
+quantity. If the two amounts differ, `valuation_mismatch` withholds the
+aggregate and share. The part retains the snapshot in `value_kopecks` and
+the return's statement mark in `return_value_kopecks`. Show both and the
+basis of any supported rates. The price difference alone does not invalidate
+the independently supported result or change the holdings. Do not compare
+bond marks this way or infer accrued interest from a difference.
+
+For a reliable positive base, `share_percent` is 100 times covered over
+total, rounded to two decimal places with ROUND_HALF_UP. When rounding
+would erase a nonzero share or gap, `bound=lt` at 0.01 or `bound=gt` at 99.99
+keeps exact 0% and 100% distinct. All amounts use integer kopeck strings.
+Synthetic example in RUB. The same ISIN has a complete zero result on an
+account worth 200 and no result on another worth 800. Coverage is 200 out
+of 1000, or 20%. Removing the second valuation suppresses the share. Its
+proved closure would instead leave 200 out of 200. A confirmed monthly
+deposit with 100000 opening, 101000 closing and no external movements gives
+1% TWRR and 100% coverage when its full interest is known.
+
+The all-history `mixed_result`, `/api/returns/home-summary`, instrument card,
+return formulas and source authority remain unchanged. This read grants
+no financial or Close authority.
 
 `GET /api/returns/basket?start=...&end=...&categories=brokerage,iis,deposits,gold`
 implements the bounded first panel from [#963 D](https://github.com/LTstripes/hermes-finance/issues/963#issuecomment-6448489993).

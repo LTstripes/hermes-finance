@@ -9,6 +9,8 @@ import { Info } from "./ReturnsInfo";
 
 type Rate = { value: string | null; reason: string | null };
 export type SelectedRates = {
+  account_ids?: number[] | null;
+  security_basis?: "snapshot" | "statement" | null;
   membership_review?: { scope: "account" | "portfolio"; account_ids: number[] } | null;
   period: Period | null;
   xirr: Rate;
@@ -16,6 +18,11 @@ export type SelectedRates = {
   pnl_kopecks: string | null;
   estimate: boolean;
 };
+export function selectedRateReason(metric: Rate) {
+  return metric.value === null
+    ? (reasons[metric.reason ?? ""] ?? "Недостаточно подтверждённых оценок и движений за период.")
+    : null;
+}
 const reasons: Record<string, string> = {
   transfer_identity: "Нужно подтвердить связь переводов между выбранными активами.",
   savings_transfer: "По выписке виден перевод по вкладу. Нужно подтвердить его вторую сторону.",
@@ -82,11 +89,7 @@ export function PortfolioRates({ data }: { data: SelectedRates }) {
       "Доходность за указанный период без влияния внешних денежных потоков.",
     ],
   ] as const;
-  const messages = fields.map(([, m]) =>
-    m.value === null
-      ? (reasons[m.reason ?? ""] ?? "Недостаточно подтверждённых оценок и движений за период.")
-      : null,
-  );
+  const messages = fields.map(([, m]) => selectedRateReason(m));
   const same = messages[0] && messages[0] === messages[1];
   return (
     <section aria-label="Доходность выбранного состава">

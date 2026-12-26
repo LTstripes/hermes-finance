@@ -339,7 +339,7 @@ def _securities(session, inputs, start, end, gaps, scopes):
                 "components": {},
             }
         )
-    return rows
+    return rows, review.linked
 
 
 def _excluded(value, reasons):
@@ -462,7 +462,7 @@ def read_positions(session, inputs, start, end, classes, scopes):
 
     # Filters only select leaves of the already reconciled report. They
     # cannot remove a competing source or make a snapshot newly eligible.
-    rows = _securities(session, inputs, start, end, gaps, scopes)
+    rows, holdings = _securities(session, inputs, start, end, gaps, scopes)
     if not classes & SECURITIES:
         gaps.clear()
     covered = {
@@ -496,8 +496,9 @@ def read_positions(session, inputs, start, end, classes, scopes):
         rows.append(_deposit(item, overlap(account), incomplete=incomplete))
     for key in metals:
         rows.append(_gold(inputs, key, start, end, overlap(key[0])))
-    return [
+    selected_rows = [
         row
         for row in rows
         if row["asset_class"] in classes and (selected(row["account"]) or selected(row["scope"]))
-    ], gaps
+    ]
+    return selected_rows, gaps, holdings
