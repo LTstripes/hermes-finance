@@ -61,7 +61,9 @@ export type SavingsAtDate = {
     account_id?: number;
     purpose: string;
     access: string;
+    state?: string;
     balance_kopecks: string | number | null;
+    obligation_kopecks?: string | number | null;
     free_after_obligation_kopecks: string | number | null;
   }[];
 };

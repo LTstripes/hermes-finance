@@ -4,8 +4,10 @@ import type {
   DepositSnapshot,
   Instrument,
   MoneyValue,
+  PortfolioSourceCoverage,
   PositionSnapshot,
 } from "../api/types";
+import type { RiskAllocationMetric } from "../api/riskAllocation";
 import { toKopecks } from "../lib/money";
 import { POSITION_TYPE_LABELS } from "./assetClasses";
 import { canonicalId, validIsin } from "./returns/navigation";
@@ -44,15 +46,35 @@ export type HoldingFilter =
 
 export const UNASSIGNED_CASH_KEY = "unassigned_cash";
 
+/** A complete set of known rows can still omit an entire account. */
+export function allocationBasis(
+  metric: RiskAllocationMetric,
+  ...coverage: (PortfolioSourceCoverage | undefined)[]
+) {
+  const { denominator, items } = metric;
+  const total = denominator && toKopecks(denominator.amount);
+  const partial = coverage.some(
+    (c) =>
+      c && (c.status !== "complete" || c.source_account_financial_coverage?.status === "partial"),
+  );
+  const positive = total != null && total > 0n;
+  const covered =
+    positive &&
+    !partial &&
+    items.every(
+      (i) => i.amount.currency === denominator?.currency && toKopecks(i.amount.amount) >= 0n,
+    ) &&
+    items.reduce((sum, i) => sum + toKopecks(i.amount.amount), 0n) === total;
+  return { positive, partial, covered };
+}
+
 /** Sort existing amounts exactly; no monetary aggregate is derived. */
-export function rankedNonzeroHoldings(rows: HoldingRow[]): HoldingRow[] {
-  return rows
-    .filter((row) => toKopecks(row.amount.amount) !== 0n)
-    .sort((a, b) => {
-      const left = toKopecks(a.amount.amount),
-        right = toKopecks(b.amount.amount);
-      return left === right ? a.key.localeCompare(b.key) : left > right ? -1 : 1;
-    });
+export function rankedHoldings(rows: HoldingRow[]): HoldingRow[] {
+  return [...rows].sort((a, b) => {
+    const left = toKopecks(a.amount.amount),
+      right = toKopecks(b.amount.amount);
+    return left === right ? a.key.localeCompare(b.key) : left > right ? -1 : 1;
+  });
 }
 
 const RISK_POSITION_TYPES = new Set(["stock", "bond", "fund", "currency", "gold", "other"]);

@@ -14,7 +14,7 @@ import { SidePanel } from "../../components/ui/SidePanel";
 import { formatDate, formatMonth, formatPercent } from "../../lib/format";
 import { capitalUnavailable } from "../../lib/portfolioCoverage";
 import { unsupportedMetricReason } from "../../lib/riskSupportCopy";
-import { availableReserve } from "../availableReserve";
+import { availableReserve, savedKopecks, type SavingRecord } from "../availableReserve";
 import { TopPositions } from "../CapitalAllocationSheet";
 import { holdingReturnsNavigation, type HoldingRow } from "../capitalHoldings";
 import { MetricStrip } from "../MetricStrip";
@@ -39,6 +39,22 @@ const dative = [
   "ноябрю",
   "декабрю",
 ];
+
+function excludedReason(row: SavingRecord) {
+  if (row.state === "multiple") return "На счёте несколько вкладов, условия не сопоставлены";
+  if (row.state === "check_rollover") return "Нужно подтвердить продление вклада";
+  if (row.state === "redeemed") return "Договор погашен, условия остатка неизвестны";
+  if (row.purpose === "unknown") return "Назначение не подтверждено";
+  if (row.access === "unknown") return "Доступность денег не подтверждена";
+  if (row.purpose === "goal") return "Отложено на цель";
+  if (row.access !== "immediate") return "Доступ к деньгам ограничен";
+  if (row.purpose === "obligation") return "На дату снимка не подтверждена сумма обязательства";
+  return "Свободный остаток не подтверждён";
+}
+
+const savedMoney = (value: string | number | null | undefined) =>
+  kopecks(savedKopecks(value)?.toString(), false, true);
+
 function incomplete(coverage?: PortfolioSourceCoverage | null) {
   return (
     coverage != null &&
@@ -80,16 +96,14 @@ export function CapitalMetrics({
   });
   const savingsReady = isQueryReady(savings) && savings.data?.as_of === month.snapshot_date;
   const reserve = availableReserve(savingsReady ? savings.data : undefined);
-  const parts = reserve.items.map((item) => ({
-    ...item,
-    name:
-      rows.find(
-        (r) =>
-          r.kind === "deposit" &&
-          r.key === `deposit-${item.depositId}` &&
-          r.accountId === item.accountId,
-      )?.name ?? (item.obligation ? "После обязательств" : "Доступный резерв"),
-  }));
+  const depositName = (row: SavingRecord) =>
+    rows.find(
+      (r) =>
+        r.kind === "deposit" &&
+        r.key === `deposit-${row.deposit_id}` &&
+        r.accountId === row.account_id,
+    )?.name ?? "Сбережения без названия";
+  const parts = reserve.items;
   const top = risk?.top_positions;
   const reason = top ? unsupportedMetricReason(top.support.status, top.support.reason_codes) : null;
   const first = reason ? null : top?.items[0];
@@ -111,7 +125,7 @@ export function CapitalMetrics({
     current?.portfolio_source_coverage?.reason_codes.includes("future_dated_valuation");
   const details = (name: NonNullable<typeof panel>, enabled: boolean) =>
     enabled ? { icon: <span aria-hidden="true">›</span>, onSelect: () => setPanel(name) } : {};
-  const pendingNames = depositsLoading && parts.length > 0;
+  const pendingNames = depositsLoading && (parts.length > 0 || reserve.excluded.length > 0);
   return (
     <>
       <MetricStrip
@@ -175,7 +189,7 @@ export function CapitalMetrics({
                 {reserve.known == null
                   ? "Нет подтверждённого остатка"
                   : parts.length > 0 && parts.length <= 2
-                    ? parts.map((p) => p.name).join(" · ")
+                    ? parts.map((p) => depositName(p.row)).join(" · ")
                     : "Свободный резерв после обязательств"}
               </>
             ),
@@ -301,27 +315,60 @@ export function CapitalMetrics({
           {panel === "reserve" && savingsReady && (
             <>
               <p>
-                В резерв входят доступные сразу сбережения после подтверждённых обязательств. Вклады
-                с ограничениями, целевые средства и остатки без условий сюда не входят.
+                Учитываются сбережения со свободным доступом за вычетом подтверждённых обязательств.
               </p>
               <dl className={styles.facts}>
-                {parts.map((part) => (
-                  <div key={part.depositId ?? part.name}>
+                {parts.map(({ row, obligation, amount }) => (
+                  <div key={row.deposit_id}>
                     <dt>
-                      {part.name}
-                      {part.obligation && <small>За вычетом обязательств</small>}
+                      {depositName(row)}
+                      <small>
+                        {obligation ? (
+                          <>
+                            Остаток {savedMoney(row.balance_kopecks)} ·{" "}
+                            {row.obligation_kopecks != null
+                              ? `обязательство ${savedMoney(row.obligation_kopecks)}`
+                              : "учтено после обязательств"}
+                          </>
+                        ) : (
+                          "Свободный резерв"
+                        )}
+                      </small>
                     </dt>
-                    <dd>{kopecks(part.amount.toString(), false, true)}</dd>
+                    <dd>{kopecks(amount.toString(), false, true)}</dd>
                   </div>
                 ))}
                 <div>
-                  <dt>{reserve.partial ? "Известная часть" : "Доступно"}</dt>
+                  <dt>
+                    {reserve.known == null
+                      ? "Нет подтверждённого остатка"
+                      : reserve.partial
+                        ? "Известная часть"
+                        : "Доступно"}
+                  </dt>
                   <dd>{kopecks(reserve.known?.toString(), false, true)}</dd>
                 </div>
               </dl>
-              {reserve.partial && (
-                <p>По части вкладов не подтверждены условия или сумма обязательств.</p>
+              {reserve.excluded.length > 0 && (
+                <>
+                  <h3>Не вошло в резерв</h3>
+                  <dl className={styles.facts}>
+                    {reserve.excluded.map((row) => (
+                      <div key={row.deposit_id}>
+                        <dt>
+                          {depositName(row)}
+                          <small>{excludedReason(row)}</small>
+                        </dt>
+                        <dd>{savedMoney(row.balance_kopecks)}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                </>
               )}
+              <p>
+                Денежные остатки вне сбережений и стоимость инвестиций в резерв не входят.
+                Недвижимость и ипотека показаны отдельно.
+              </p>
               <Link to={`/v2/close?month=${month.id}&panel=assets`}>Проверить активы →</Link>
             </>
           )}

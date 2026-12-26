@@ -44,3 +44,106 @@
   gap: 4px;
   margin: 0;
 }
+
+.snapshot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(18px, 4vw, 72px);
+  padding: 12px 0;
+  font-size: var(--t-sm);
+  font-variant-numeric: tabular-nums;
+}
+.ring {
+  position: relative;
+  flex: 0 0 clamp(190px, 16vw, 224px);
+}
+.ring svg {
+  display: block;
+  width: 100%;
+  transform: rotate(-90deg);
+}
+.ring circle {
+  cursor: pointer;
+  transition:
+    opacity var(--motion-action),
+    stroke-width var(--motion-action);
+}
+.ringCaption {
+  position: absolute;
+  inset: 18%;
+  display: grid;
+  align-content: center;
+  gap: 2px;
+  text-align: center;
+  pointer-events: none;
+  color: var(--muted);
+}
+.ringCaption strong,
+.basis strong {
+  font-size: var(--t-lg);
+  color: var(--ink);
+}
+.allocation {
+  flex: 1;
+  max-width: 620px;
+  min-width: 0;
+}
+.basis {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0 10px 8px;
+  color: var(--muted);
+}
+.legend {
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: none;
+}
+.legend button {
+  display: grid;
+  grid-template-columns: 10px minmax(0, 1fr) auto 66px 10px;
+  gap: 10px;
+  width: 100%;
+  align-items: center;
+  border: 0;
+  border-radius: var(--r-sm);
+  padding: 9px 10px;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+  text-align: right;
+  font: inherit;
+}
+.legend button[data-preview="true"],
+.legend button[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.legend button i {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+.legend button span:first-of-type {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.legend button span:last-child {
+  color: var(--accent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .snapshot,
+  .composition [data-point-count] {
+    animation: show-composition var(--motion-tab);
+  }
+}
+@keyframes show-composition {
+  from {
+    opacity: 0;
+  }
+}

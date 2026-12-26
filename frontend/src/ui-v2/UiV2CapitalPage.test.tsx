@@ -24,6 +24,7 @@ import {
   uiV2Months,
 } from "../test/uiV2Fixtures";
 import UiV2CapitalPage from "./UiV2CapitalPage";
+import type { SavingsAtDate } from "../api/incomeRoutes";
 
 function LocationProbe() {
   const location = useLocation();
@@ -124,6 +125,7 @@ function setup(path = "/v2/capital") {
   const reads: string[] = [];
   const state = {
     investments: investmentResultsFixture({ reportingMonthId: 7, scopes: ["account:3"] }),
+    savings: { as_of: "2031-07-31", records: [] } as SavingsAtDate,
     months: uiV2Months,
     brokerMonths: [] as BrokerMonthReadback[],
     comparison: makeUiV2Comparison(),
@@ -163,7 +165,7 @@ function setup(path = "/v2/capital") {
           data = { ...state.investments, reporting_month_id: 91, snapshot_date: "2031-07-31" };
           break;
         case "/api/owner-reference/savings/91":
-          data = { as_of: "2031-07-31", records: [] };
+          data = state.savings;
           break;
         case "/api/analytics/capital-growth-history":
           data = { reporting_month_id: 91, points: [], windows: [] };
@@ -618,6 +620,12 @@ it("keeps a genuine zero capital and omits zero allocation rows without inventin
   if (!classes) throw new Error("Missing class section");
   expect(classes).toHaveTextContent("Итого");
   expect(classes).not.toHaveTextContent("0,0%");
+  fireEvent.click(screen.getByRole("button", { name: "Закрыть" }));
+  fireEvent.click(screen.getByRole("button", { name: "На дату" }));
+  const snapshot = screen.getByTestId("capital-snapshot");
+  expect(snapshot).toHaveTextContent("0 ₽");
+  expect(snapshot).toHaveTextContent("доли не определены");
+  expect(snapshot.querySelector("svg")).toBeNull();
 });
 
 it("switches the composition window and mode over closed reports with visible gaps", async () => {
@@ -630,6 +638,172 @@ it("switches the composition window and mode over closed reports with visible ga
   expect(screen.getByTestId("capital-composition")).toHaveAttribute("data-point-count", "2");
   fireEvent.click(screen.getByRole("button", { name: "Доли" }));
   expect(screen.getByRole("button", { name: "Доли" })).toHaveAttribute("aria-pressed", "true");
+  fireEvent.click(screen.getByRole("button", { name: "На дату" }));
+  const snapshot = await screen.findByTestId("capital-snapshot");
+  expect(snapshot.querySelectorAll("circle")).toHaveLength(4);
+  expect(snapshot).toHaveTextContent("31.07.2031");
+  expect(snapshot).toHaveTextContent("до вычета долгов");
+  expect(snapshot).toHaveTextContent("3 203 900 ₽");
+  const stock = within(snapshot).getByRole("button", { name: /Акции/ });
+  for (const node of [stock, screen.getByTestId("capital-class-stock")]) {
+    expect(node).toHaveTextContent("610 000 ₽");
+    expect(node).toHaveTextContent("19,0%");
+  }
+  fireEvent.click(stock);
+  expect(screen.getByRole("heading", { name: "Счета и позиции" })).toHaveFocus();
+  expect(screen.getByText("Фильтр: Акции")).toBeVisible();
+  expect(screen.getByTestId("capital-holding-position-501")).toBeVisible();
+  expect(screen.queryByTestId("capital-holding-position-502")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "История" }));
+  expect(screen.getByTestId("capital-composition")).toHaveAttribute("data-point-count", "2");
+  expect(screen.getByRole("button", { name: "Доли" })).toHaveAttribute("aria-pressed", "true");
+});
+
+it.each(["missing account", "unallocated", "absent base"])(
+  "does not fill a ring for %s",
+  async (scenario) => {
+    const { mount, state } = setup("/v2/capital?composition=snapshot");
+    const metric = state.risk.allocation_by_asset_class;
+    if (scenario === "missing account") {
+      state.risk.portfolio_source_coverage = {
+        status: "partial",
+        reason_codes: ["active_account_snapshot_missing"],
+        missing_account_ids: [3],
+      };
+    } else if (scenario === "unallocated") {
+      metric.items[0].key = "unknown_asset_class";
+      metric.coverage_pct = "74.91";
+      metric.unallocated_amount = metric.items[0].amount;
+      metric.covered_amount = { amount: "2400000", currency: "RUB" };
+    } else metric.denominator = null;
+    mount();
+    const snapshot = await screen.findByTestId("capital-snapshot");
+    expect(snapshot.querySelector("svg")).toBeNull();
+    expect(snapshot).toHaveTextContent("610 000 ₽");
+    expect(snapshot).not.toHaveTextContent(/100[,0]*%/);
+    if (scenario === "unallocated") {
+      expect(snapshot).toHaveTextContent("Неизвестный класс активов");
+      expect(snapshot).toHaveTextContent("19,0%");
+      expect(snapshot).toHaveTextContent("неполное");
+    } else {
+      expect(snapshot).not.toHaveTextContent("%");
+      expect(await screen.findByRole("row", { name: /Итого/ })).not.toHaveTextContent("100%");
+    }
+  },
+);
+
+it("shows exact included savings, free balance and excluded amounts with the server terms", async () => {
+  const { mount, state } = setup();
+  const base = {
+    deposit_id: 601,
+    account_id: 1,
+    purpose: "liquid_reserve",
+    access: "immediate",
+    balance_kopecks: "122075",
+    free_after_obligation_kopecks: null,
+  };
+  state.savings.records = [
+    base,
+    {
+      ...base,
+      deposit_id: 602,
+      account_id: 2,
+      purpose: "obligation",
+      balance_kopecks: 15000,
+      obligation_kopecks: 10000,
+      free_after_obligation_kopecks: 5000,
+    },
+    { ...base, deposit_id: 603, purpose: "goal", balance_kopecks: 700 },
+    {
+      ...base,
+      deposit_id: 604,
+      purpose: "restricted_reserve",
+      access: "restricted",
+      balance_kopecks: 800,
+    },
+    { ...base, deposit_id: 605, purpose: "obligation", balance_kopecks: 900 },
+    { ...base, deposit_id: 606, purpose: "unknown", state: "multiple", balance_kopecks: 1000 },
+  ];
+  mount();
+  const reserve = await screen.findByRole("button", { name: /Доступно сразу/ });
+  expect(reserve).toHaveTextContent("1 271 ₽");
+  expect(reserve).toHaveTextContent("Частично");
+  fireEvent.click(reserve);
+  const panel = screen.getByRole("dialog");
+  for (const value of [
+    "Синтетический вклад",
+    "1 220,75 ₽",
+    "Синтетический старый вклад",
+    "Остаток 150 ₽",
+    "обязательство 100 ₽",
+    "Известная часть",
+    "1 270,75 ₽",
+    "Отложено на цель",
+    "Доступ к деньгам ограничен",
+    "не подтверждена сумма обязательства",
+    "несколько вкладов",
+  ]) {
+    expect(panel).toHaveTextContent(value);
+  }
+  expect(within(panel).getByText("Отложено на цель").closest("div")).toHaveTextContent("7 ₽");
+});
+
+it("keeps two accounts, confirmed closure, unknown valuation and true zero distinct for both periods", async () => {
+  const { mount, state } = setup();
+  state.positions[0].market_value.amount = "0.00";
+  state.investments = investmentResultsFixture({ reportingMonthId: 7 });
+  for (const w of state.investments.windows) {
+    const [sold, unknown] = w.positions ?? [];
+    Object.assign(sold, { closed: true });
+    Object.assign(unknown, { closed: null });
+  }
+  mount();
+  const toggle = await screen.findByRole("button", { name: /Закрытые и пустые позиции/ });
+  expect(toggle).toHaveTextContent("· 7");
+  expect(toggle).toHaveTextContent("Есть результат за месяц и 12 месяцев");
+  expect(screen.queryByText("Север")).toBeNull();
+  const totals = screen.getByRole("row", { name: /Итого/ }).textContent;
+  fireEvent.click(toggle);
+  const zero = screen.getByTestId("capital-holding-position-501");
+  expect(zero).toHaveTextContent("Нулевая стоимость");
+  expect(zero).toHaveTextContent("0 ₽");
+  const closed = screen.getByRole("row", { name: /Север.*Счёт 1.*Закрыта/ });
+  expect(screen.getByRole("row", { name: /Север.*Счёт 2.*Нет оценки в снимке/ })).toBeVisible();
+  for (const [index, period] of [1, 12].entries()) {
+    expect(within(closed).getAllByRole("link")[index]).toHaveAttribute(
+      "href",
+      `/v2/returns?view=results&month=91&months=${period}&account=account%3A1&instrument=isin%3ARU000SYN0001`,
+    );
+  }
+  fireEvent.click(screen.getByRole("button", { name: "По счетам" }));
+  expect(screen.getByRole("row", { name: /Итого/ }).textContent).toBe(totals);
+  expect(screen.getAllByText("Север")).toHaveLength(2);
+  expect(screen.getByTestId("test-location")).toHaveTextContent("open=archive");
+  fireEvent.click(screen.getByRole("button", { name: /Закрытые и пустые позиции/ }));
+  expect(screen.queryByText("Север")).toBeNull();
+});
+
+it("distinguishes an annual zero from an unknown monthly result in the folded group", async () => {
+  const { mount, state } = setup();
+  state.investments = investmentResultsFixture({
+    reportingMonthId: 7,
+    scopes: ["account:2"],
+    assetClasses: ["stock"],
+  });
+  for (const w of state.investments.windows) {
+    const result = w.positions?.[0].totals.result;
+    if (!result) throw Error("missing position");
+    result.known_kopecks = w.months === 1 ? null : "0";
+    result.coverage = w.months === 1 ? "unavailable" : "complete";
+  }
+  mount();
+  const toggle = await screen.findByRole("button", { name: /Закрытые и пустые позиции/ });
+  expect(toggle).toHaveTextContent("Есть результат за 12 месяцев");
+  fireEvent.click(toggle);
+  const row = screen.getByRole("row", { name: /Юг/ });
+  const zero = within(row).getByRole("link");
+  expect(zero).toHaveTextContent("0 ₽");
+  expect(zero).toHaveAttribute("href", expect.stringContaining("months=12"));
 });
 
 it("presents account buckets, rows and exclusion labels without summing rows", async () => {

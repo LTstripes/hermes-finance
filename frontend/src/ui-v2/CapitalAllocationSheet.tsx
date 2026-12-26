@@ -21,7 +21,7 @@ import { UiV2WidgetState } from "./UiV2StateBlocks";
 import { wholeMoneyText } from "./wholeMoney";
 
 /** Risk-allocation classes keep the --c-* colours of the capital classes (#1079). */
-const RISK_CLASS_COLORS: Record<string, string> = {
+export const RISK_CLASS_COLORS: Record<string, string> = {
   cash: "var(--c-cash)",
   deposits: "var(--c-dep)",
   stock: "var(--c-stock)",
