@@ -192,7 +192,7 @@ export function DiaryLife({
     initial: FullAnalysis;
   } | null>(null);
   const [status, setStatus] = useState("");
-  const trigger = useRef<HTMLElement | null>(null);
+  const trigger = useRef<{ origin: HTMLElement | null; revision?: string } | null>(null);
   const linkedFilter = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     linkedFilter.current?.focus();
@@ -312,9 +312,27 @@ export function DiaryLife({
     });
     return () => cancelAnimationFrame(frame);
   }, [purchase, purchaseIndex]);
+  useLayoutEffect(() => {
+    if (editorState || !trigger.current) return;
+    const { origin, revision } = trigger.current;
+    // The modal can close before the query observer renders the reordered rows.
+    if (revision && revision !== editor.revision) {
+      const cancel = () => {
+        trigger.current = null;
+      };
+      document.addEventListener("focusin", cancel, { once: true });
+      return () => document.removeEventListener("focusin", cancel);
+    }
+    trigger.current = null;
+    if (document.activeElement !== document.body && document.activeElement !== origin) return;
+    if (origin?.isConnected) origin.focus();
+    else document.querySelector<HTMLElement>("#analysis-lines select, p#analysis-lines")?.focus();
+  }, [editorState, editor.revision]);
   function edit(target: EditTarget | DiaryLine[]) {
     setStatus("");
-    trigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    trigger.current = {
+      origin: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+    };
     open({ target, initial: data });
   }
   function reset() {
@@ -333,16 +351,9 @@ export function DiaryLife({
     setSelection(undefined);
     setLimit(key === "queue" ? 8 : 25);
   }
-  function closeEdit(saved: boolean, next?: CadenceReceipt) {
+  function closeEdit(saved: boolean, next?: CadenceReceipt, revision = next?.revision) {
+    if (trigger.current) trigger.current.revision = revision;
     open(null);
-    const origin = trigger.current;
-    requestAnimationFrame(() => {
-      if (origin?.isConnected) origin.focus();
-      else
-        document
-          .querySelector<HTMLElement>("#analysis-lines tbody button, #analysis-lines select")
-          ?.focus();
-    });
     if (saved) {
       setStatus("Изменения сохранены");
       setReceipt(next);
@@ -567,7 +578,9 @@ export function DiaryLife({
           )}
         </section>
       ) : (
-        <p className={sheet.muted}>За месяц нет учтённых расходов.</p>
+        <p id="analysis-lines" tabIndex={-1} className={sheet.muted}>
+          За месяц нет учтённых расходов.
+        </p>
       )}
       <div className={`${sheet.section} ${styles.review}`}>
         <details className={styles.disclosure}>
@@ -813,7 +826,7 @@ export function DiaryLife({
             initial={editorState.initial}
             target={editorState.target}
             previous={previous}
-            onClose={closeEdit}
+            onClose={(saved, revision) => closeEdit(saved, undefined, revision)}
           />
         ))}
     </>
