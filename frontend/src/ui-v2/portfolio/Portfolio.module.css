@@ -25,6 +25,17 @@
 .footer small {
   font: inherit;
 }
+.summaryActions {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px 20px;
+  flex-wrap: wrap;
+  padding: 12px 22px;
+  font-size: var(--t-sm);
+}
+.summaryActions:not(:last-child) {
+  border-bottom: 1px solid var(--line);
+}
 .coverage {
   padding: 12px 22px 0;
   color: var(--muted);

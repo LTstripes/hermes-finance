@@ -117,6 +117,7 @@ def _full_account_rates(session, expected, explicit_account, start, end, *, exac
         return next((d.key for d in ready.diagnostics if metric in d.affected_metrics), "coverage")
 
     result = dict(
+        account_ids=sorted(selected_ids),
         xirr=_metric(
             ready.xirr.annualized_rate, None if ready.xirr.is_available else diagnostic("xirr")
         ),
@@ -164,7 +165,9 @@ def _class_rates(session, classes, selected_accounts, start, end, required_accou
                     and (proof["actual_opening_date"], proof["actual_closing_date"]) == (start, end)
                 ):
                     stream = AssetValues(
-                        proof["opening_value_kopecks"], proof["closing_value_kopecks"]
+                        proof["opening_value_kopecks"],
+                        proof["closing_value_kopecks"],
+                        account_ids=tuple(accounts),
                     )
             if stream is None and cls in {"stock", "bond", "other"}:
                 native = security_values(session, cls, chosen, selected_accounts, start, end)
@@ -192,13 +195,15 @@ def _class_rates(session, classes, selected_accounts, start, end, required_accou
         if i != j
     ):
         return _missing("transfer_identity")
-    return _from_values(
+    result = _from_values(
         sum(s.opening for s in streams),
         sum(s.closing for s in streams),
         [m for s in streams for m in s.movements],
         start,
         end,
     )
+    result["account_ids"] = sorted({i for s in streams for i in s.account_ids})
+    return result
 
 
 def selected_rates(

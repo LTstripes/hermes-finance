@@ -57,6 +57,7 @@ class MembershipReview(DTO):
 
 
 class SelectedRates(DTO):
+    account_ids: list[int] | None = None
     membership_review: MembershipReview | None = None
     estimate: bool = False
     period: Period | None

@@ -38,6 +38,7 @@ from hermes_finance.persistence import (
 )
 from hermes_finance.services.clean_instrument_return import project_clean_analysis
 from hermes_finance.services.in_kind_boundary_coverage import create_in_kind_movement
+from hermes_finance.services.investment_capital import _percentage
 from hermes_finance.services.investment_reconciliation import Holding
 from hermes_finance.services.investment_result_positions import _security, amount
 from hermes_finance.services.investment_results import _instrument_rows, _leaders
@@ -98,14 +99,14 @@ def _check_sums(window):
     assert (str(sum(map(int, contributions))) if contributions else None) == _known(window)
 
 
-def _placement(session, account, month, interest):
+def _placement(session, account, month, interest, balance=999999):
     session.add(
         DepositSnapshot(
             reporting_month_id=month.id,
             account_id=account.id,
             name="Synthetic placement",
             deposit_type="savings",
-            balance_kopecks=999999,
+            balance_kopecks=balance,
             annual_rate_basis_points=1800,
             expected_monthly_interest_kopecks=100,
             actual_interest_received_kopecks=interest,
@@ -140,6 +141,8 @@ def test_only_closed_reports_strict_selection_and_empty_history(db):
         assert year["period"] == {"start": "2029-04-30", "end": "2030-04-30"}
         assert len(year["missing_closed_months"]) == 11
         for window in (month, year):
+            assert window["capital_coverage"]["reason"] == "no_positions"
+            assert window["capital_coverage"]["share_percent"] is None
             assert not window["positions"] and not window["leaders"]
             assert all(
                 m["coverage"] == "unavailable" and m["known_kopecks"] is None and m["reason_codes"]
@@ -241,6 +244,13 @@ def test_placement_identity_actual_receipts_and_month_quarter_year(db):
         # A placement is one dated receipt. Two on the same account remain two.
         bars = [_read(client, i, months=1, view="summary")[0] for i in range(1, 13)]
         for window in (m, q, y):
+            # January's two receipts are still in the year result, never in December capital.
+            share = window["capital_coverage"]
+            # A missing active account has no proved closure.
+            assert share["reason"] == "incomplete_scope" and share["share_percent"] is None
+            assert share["missing_accounts"] == ["Former"]
+            assert len(share["parts"]) == 1
+            assert share["parts"][0]["value_kopecks"] == "999999"
             items = bars[-window["months"] :]
             assert sum(int(_known(b, "payouts")) for b in items) == int(_known(window))
             assert (
@@ -249,6 +259,74 @@ def test_placement_identity_actual_receipts_and_month_quarter_year(db):
             )
             _check_sums(window)
     assert snapshot(db) == before
+
+
+def test_missing_expected_broker_limits_only_affected_coverage(db):
+    with db.session_factory() as session:
+        bank = Account(name="Bank", account_type="savings")
+        broker = Account(name="No report", account_type="brokerage")
+        cash = Account(name="Cash only", account_type="cash")
+        session.add_all([bank, broker, cash])
+        session.flush()
+        month = _month(session)
+        _placement(session, bank, month, 10)
+        _placement(session, bank, month, 15)
+        month.status = "closed"
+        session.commit()
+    with TestClient(create_app(db)) as client:
+        (all_accounts,) = _read(client, months=1)
+        assert _known(all_accounts) == "25"
+        share = all_accounts["capital_coverage"]
+        assert share["reason"] == "incomplete_scope"
+        assert share["missing_accounts"] == ["No report"]
+        assert share["share_percent"] is share["total_kopecks"] is None
+        for selection in ({"scope": f"account:{bank.id}"}, {"asset_class": "deposit"}):
+            (single,) = _read(client, months=1, **selection)
+            assert single["capital_coverage"]["share_percent"] == "100.00"
+            assert single["capital_coverage"]["missing_accounts"] == []
+
+
+def test_deposit_coverage_uses_current_balances_and_all_months_per_account(db):
+    with db.session_factory() as session:
+        full = Account(name="Savings", account_type="savings")
+        recent = Account(name="Recent", account_type="deposit")
+        empty = Account(name="Zero", account_type="deposit")
+        session.add_all([full, recent, empty])
+        session.flush()
+        for n in (1, 2, 3):
+            month = _month(session, n)
+            _placement(session, full, month, 0, 15000)
+            if n == 3:
+                _placement(session, full, month, 0, 5000)
+                _placement(session, empty, month, 0, 0)
+                # Three observations, only one distinct month.
+                for balance in (30000, 20000, 10000):
+                    _placement(session, recent, month, 1, balance)
+            month.status = "closed"
+        session.commit()
+    with TestClient(create_app(db)) as client:
+        m, q = _read(client, 3, months=[1, 3])
+        assert _known(m) == _known(q) == "3"
+        assert m["capital_coverage"]["share_percent"] == "100.00"
+        share = q["capital_coverage"]
+        assert share["valuation_date"] == "2030-03-31"
+        assert share["total_kopecks"] == "80000"
+        assert share["covered_kopecks"] == "20000"
+        assert share["share_percent"] == "25.00"
+        assert len(share["parts"]) == 6
+        (partial,) = _read(client, 3, months=3, scope=f"account:{recent.id}")
+        assert partial["capital_coverage"]["share_percent"] == "0.00"
+        assert partial["capital_coverage"]["covered_kopecks"] == "0"
+        (zero,) = _read(client, 3, months=1, scope=f"account:{empty.id}")
+        assert zero["capital_coverage"]["total_kopecks"] == "0"
+        assert zero["capital_coverage"]["share_percent"] is None
+        assert zero["capital_coverage"]["reason"] == "zero_base"
+
+
+def test_coverage_rounding_preserves_distinct_endpoints_and_exact_kopecks():
+    assert _percentage(1, 32) == ("3.13", None)
+    assert _percentage(1, 10**19) == ("0.01", "lt")
+    assert _percentage(10**19 - 1, 10**19) == ("99.99", "gt")
 
 
 def test_last_supported_december_never_builds_a_date_in_year_10000(db):
@@ -278,6 +356,8 @@ def test_independent_statement_windows_across_calendar_gap_and_zero_month(databa
             assert _known(window) == _known(window, "price_change") == known
             assert window["classes"][0]["totals"]["price_change"]["coverage"] == "complete"
             assert window["positions"][0]["period"] == window["period"]
+            assert window["capital_coverage"]["total_kopecks"] == "13000"
+            assert window["capital_coverage"]["share_percent"] == "100.00"
             _check_sums(window)
         assert len(year["missing_closed_months"]) == 11
         assert _known(year, "payouts") is None
@@ -340,6 +420,8 @@ def test_missing_security_data_is_not_an_inapplicable_price_component(db):
     with TestClient(create_app(db)) as client:
         (period,) = _read(client, months=1)
         assert _known(period) == "112" and period["totals"]["result"]["coverage"] == "partial"
+        assert period["capital_coverage"]["reason"] == "incomplete_scope"
+        assert period["capital_coverage"]["share_percent"] is None
         price = period["totals"]["price_change"]
         assert price["coverage"] == "unavailable" and price["known_kopecks"] is None
         assert "month_instrument_results_unavailable" in price["reason_codes"]
@@ -347,6 +429,7 @@ def test_missing_security_data_is_not_an_inapplicable_price_component(db):
             (filtered,) = _read(client, months=1, **selection)
             assert filtered["totals"]["price_change"]["coverage"] == "not_applicable"
             assert filtered["totals"]["result"]["coverage"] == "complete"
+            assert filtered["capital_coverage"]["share_percent"] == "100.00"
 
 
 def test_unlinked_source_keeps_the_excluded_placement_visible(db):
@@ -488,6 +571,29 @@ def test_unsupported_cross_account_type_choice_stays_blocked_after_selection(dat
             _check_sums(period)
 
 
+def test_coverage_weights_each_account_of_one_isin_independently(database):
+    with database.session_factory() as session:
+        other = _second_account(session)
+        _accept(session, _xml([(9, "2", "200")], closing=("2", "200")))
+        month = _month(session)
+        _position(session, month, quantity="2", price="100")
+        _position(session, month, account_id=other, quantity="8", price="100")
+        month.status = "closed"
+        session.commit()
+    with TestClient(create_app(database)) as client:
+        (window,) = _read(client, months=1)
+        (paper,) = window["instruments"]
+        assert _known(paper) == "0" and paper["totals"]["result"]["coverage"] == "partial"
+        share = window["capital_coverage"]
+        assert share["covered_kopecks"] == "20000"
+        assert share["total_kopecks"] == "100000"
+        assert share["share_percent"] == "20.00"
+        assert {part["status"] for part in share["parts"]} == {"included", "missing_result"}
+        (second,) = _read(client, months=1, scope=f"account:{other}")
+        assert second["capital_coverage"]["total_kopecks"] == "80000"
+        assert second["capital_coverage"]["share_percent"] == "0.00"
+
+
 def test_sale_and_remaining_position_across_two_accounts_reconcile_with_card(database):
     with database.session_factory() as session:
         other = _second_account(session)
@@ -504,6 +610,10 @@ def test_sale_and_remaining_position_across_two_accounts_reconcile_with_card(dat
         (period,) = _read(client, months=1)
         (compact,) = _read(client, months=1, view="summary")
         assert compact == {k: period[k] for k in compact}
+        assert "capital_coverage" not in compact
+        coverage = period["capital_coverage"]
+        assert coverage["covered_kopecks"] == coverage["total_kopecks"] == "33000"
+        assert {p["status"] for p in coverage["parts"]} == {"closed", "included"}
         assert not {"positions", "accounts", "classes", "instruments"} & compact.keys()
         assert not any(k in str(period) for k in ("purchases", "execution_ref", "xirr", "rate"))
         assert _known(period) == _known(period, "price_change") == "5000"
@@ -521,6 +631,8 @@ def test_sale_and_remaining_position_across_two_accounts_reconcile_with_card(dat
         assert _known(single) == "3000" and len(single["accounts"]) == 1
         (sold,) = _read(client, months=1, scope="account:1", asset_class="stock")
         assert _known(sold) == "2000" and sold["instruments"][0]["closed"] is True
+        assert sold["capital_coverage"]["reason"] == "zero_base"
+        assert sold["capital_coverage"]["share_percent"] is None
         assert sold["sign_counts"] == compact["sign_counts"]
         _check_sums(period)
         _check_sums(single)
@@ -547,10 +659,14 @@ def test_late_report_keeps_independent_month_end_evidence(database, late_price):
         assert sold["snapshot_id"] is None and sold["valuation_date"] == "2030-04-30"
         assert _known(sold) == _known(sold, "price_change") == "2000"
         if late_price:
+            assert window["capital_coverage"]["reason"] == "date_mismatch"
+            assert window["capital_coverage"]["share_percent"] is None
             assert _known(late) is None and late["price_date"] == "2030-05-01"
             assert _known(window) == "2000" and window["totals"]["result"]["coverage"] == "partial"
             assert not window["leaders"]
         else:
+            assert window["capital_coverage"]["total_kopecks"] == "33000"
+            assert window["capital_coverage"]["share_percent"] == "100.00"
             assert _known(late) == "3000" and late["price_date"] == "2030-04-30"
             assert _known(window) == "5000"
             assert [r["amount_kopecks"] for r in window["leaders"]] == ["5000"]
@@ -576,6 +692,9 @@ def test_stale_price_on_one_account_preserves_only_comparable_sibling(database):
         assert paper["totals"]["result"]["coverage"] == "partial"
         assert paper["sign"] == "positive" and not paper["rank_eligible"]
         assert "position_result_date_mismatch" in paper["totals"]["result"]["reason_codes"]
+        assert period["capital_coverage"]["reason"] == "date_mismatch"
+        assert period["capital_coverage"]["total_kopecks"] is None
+        assert period["capital_coverage"]["share_percent"] is None
         assert not period["leaders"] and period["others"]["amount_kopecks"] == "3000"
         _check_sums(period)
 
@@ -587,6 +706,15 @@ def test_missing_opening_keeps_actual_receipts_without_shortening_the_price_peri
         assert _known(window, "price_change") is None
         assert _known(window) == _known(window, "payouts") == "17402"
         assert window["totals"]["result"]["coverage"] == "partial"
+        # The account catalogue also contains an unresolved source.
+        assert window["capital_coverage"]["reason"] == "incomplete_scope"
+        assert window["capital_coverage"]["share_percent"] is None
+        (single,) = _read(
+            client, months=12, asset_class="stock", scope=window["positions"][0]["scope"]
+        )
+        assert single["capital_coverage"]["share_percent"] == "0.00"
+        assert single["capital_coverage"]["covered_kopecks"] == "0"
+        assert single["capital_coverage"]["total_kopecks"] == "110000"
         assert "clean_opening_value_missing" in window["totals"]["result"]["reason_codes"]
         assert "clean_closing_value_missing" not in window["totals"]["result"]["reason_codes"]
         assert window["sign_counts"]["positive"] == 1
@@ -647,6 +775,8 @@ def test_internal_transfer_is_not_price_or_income(database):
         (period,) = _read(client, months=1)
         assert _known(period) is _known(period, "price_change") is None
         assert "in_kind_value_unverified" in period["totals"]["result"]["reason_codes"]
+        assert period["capital_coverage"]["total_kopecks"] == "33000"
+        assert period["capital_coverage"]["share_percent"] == "0.00"
         assert not period["leaders"]
         _check_sums(period)
 
@@ -869,6 +999,8 @@ def test_gold_history_keeps_its_actual_date_and_counts_only_comparable_evidence(
         _check_sums(year)
         assert not any(row["id"] == metal["id"] for row in month["leaders"])
         if shared:
+            assert month["capital_coverage"]["reason"] == "conflict"
+            assert month["capital_coverage"]["share_percent"] is None
             assert (
                 _known(month) is _known(month, "payouts") is _known(month, "price_change") is None
             )
@@ -895,6 +1027,12 @@ def test_gold_history_keeps_its_actual_date_and_counts_only_comparable_evidence(
         assert _known(month) == ("3400" if day == 30 else "400")
         assert _known(year) == "400"
         if day == 30:
+            # 9,999.99 RUB in savings vs 125.00 RUB with estimated gold result.
+            share = month["capital_coverage"]
+            assert share["covered_kopecks"] == "999999"
+            assert share["total_kopecks"] == "1012499"
+            assert share["share_percent"] == "98.77"
+            assert {p["status"] for p in share["parts"]} == {"estimate", "included"}
             assert _known(metal) == _known(month, "price_change") == "3000"
             assert month["sign_counts"]["positive"] == 2
             assert month["class_results"]["gold"]["estimate"]

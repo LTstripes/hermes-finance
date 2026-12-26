@@ -73,6 +73,30 @@ def test_membership_review_uses_only_actionable_diagnostic_refs(tmp_path, monkey
         db.engine.dispose()
 
 
+def test_rates_expose_actual_historical_members_without_the_unselected_catalogue(tmp_path):
+    session, db, _, _, ids = _multi_account_history(
+        tmp_path,
+        database_name="members.db",
+        opening_values=("20", "50"),
+        closing_values=("20", "55"),
+    )
+    try:
+        with TestClient(create_app(db)) as client:
+            for selection, expected in (
+                ({}, list(ids)),
+                ({"scope": f"account:{ids[1]}"}, [ids[1]]),
+            ):
+                report = client.get(
+                    "/api/returns/asset-result", params={"start": START, "end": END, **selection}
+                ).json()
+                assert report["performance"]["account_ids"] == expected
+                assert report["performance"]["twrr"]["value"] is not None
+                assert len(report["scopes"]) == 2
+    finally:
+        session.close()
+        db.engine.dispose()
+
+
 def test_full_account_with_bank_transfer_outside_attested_flow_history(tmp_path):
     import json
     from datetime import date
@@ -145,6 +169,7 @@ def test_full_sheet_uses_actual_boundary_values(tmp_path, closing, rate, pnl):
                 assert response.status_code == 200, response.text
                 result = response.json()["performance"]
                 assert result["period"] == {"start": str(START), "end": str(MID)}
+                assert result["account_ids"] == [account]
                 assert result["pnl_kopecks"] == pnl
                 assert result["membership_review"] is None
                 assert abs(Decimal(result["xirr"]["value"]) - Decimal(rate)) < Decimal("1e-24")
