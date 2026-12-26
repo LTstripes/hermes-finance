@@ -29,13 +29,11 @@ import {
   DataValue,
   EmptyState,
   ErrorState,
-  Field,
   HelpTip,
   LoadingState,
   OverflowMenu,
   OverflowMenuItem,
   Panel,
-  Select,
 } from "../components/ui";
 import { formatDate, formatMoney, formatMonth, formatPercent } from "../lib/format";
 import {
@@ -46,6 +44,7 @@ import {
 } from "../lib/goals";
 import { rub } from "../lib/money";
 import { GoalPlanBlock } from "./GoalPlanBlock";
+import { ReportHeader, ReportMonthSelect } from "./ReportMonthSelect";
 import { IncomeTabs } from "./IncomeTabs";
 import v2Styles from "./UiV2Goals.module.css";
 import { UiV2Panel } from "./UiV2Panel";
@@ -285,39 +284,36 @@ export function GoalsWorkspace({
 
   const monthSelect =
     months.length > 0 ? (
-      <div className={isV2 ? v2Styles.monthField : "field--inline"}>
-        <Field htmlFor="goals-month" label="Оценка на месяц">
-          <Select
-            id="goals-month"
-            onChange={(event) => {
-              const value = event.target.value;
-              selectMonth(value ? Number(value) : null);
-            }}
-            value={selectedMonthIdForView ?? ""}
-          >
-            {isV2 && selectedMonthIdForView === null ? (
-              <option value="">Выбери отчётный месяц</option>
-            ) : null}
-            {isV2 &&
-            selectedMonthIdForView !== null &&
-            !months.some((month) => month.id === selectedMonthIdForView) ? (
-              <option value={selectedMonthIdForView}>Выбранный месяц недоступен</option>
-            ) : null}
-            {[...months]
-              .sort((a, b) => (a.year === b.year ? b.month - a.month : b.year - a.year))
-              .map((month) => (
-                <option key={month.id} value={month.id}>
-                  {formatMonth(month.year, month.month)}
-                </option>
-              ))}
-          </Select>
-        </Field>
-      </div>
+      <ReportMonthSelect
+        label="Оценка на месяц"
+        id="goals-month"
+        onChange={(event) => {
+          const value = event.target.value;
+          selectMonth(value ? Number(value) : null);
+        }}
+        value={selectedMonthIdForView ?? ""}
+      >
+        {isV2 && selectedMonthIdForView === null ? (
+          <option value="">Выбери отчётный месяц</option>
+        ) : null}
+        {isV2 &&
+        selectedMonthIdForView !== null &&
+        !months.some((month) => month.id === selectedMonthIdForView) ? (
+          <option value={selectedMonthIdForView}>Выбранный месяц недоступен</option>
+        ) : null}
+        {[...months]
+          .sort((a, b) => (a.year === b.year ? b.month - a.month : b.year - a.year))
+          .map((month) => (
+            <option key={month.id} value={month.id}>
+              {formatMonth(month.year, month.month)}
+            </option>
+          ))}
+      </ReportMonthSelect>
     ) : null;
 
   const toolbar = (
     <div className={isV2 ? v2Styles.toolbar : "toolbar goals-v03__toolbar"}>
-      {monthSelect}
+      {!isV2 && monthSelect}
       <Button onClick={openCreate} variant="primary">
         Создать цель
       </Button>
@@ -546,7 +542,7 @@ export function GoalsWorkspace({
         active="income"
         busy={goalsLoading || summaryLoading}
         onRefresh={refreshData}
-        header={<h1>Доходы</h1>}
+        header={<ReportHeader title="Доходы">{monthSelect}</ReportHeader>}
       >
         <IncomeTabs active="goals" monthId={selectedMonthIdForView} />
         <div className={v2Styles.content}>

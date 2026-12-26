@@ -24,6 +24,7 @@ import { moneyText } from "../valueFormat";
 import { wholeMoneyText } from "../wholeMoney";
 import { classNames, colors, kopecks } from "./investmentPresentation";
 import styles from "./Portfolio.module.css";
+import { InvestmentStatus } from "./InvestmentStatus";
 import { priceExplanation, ResultValue, shortPeriodWarning } from "./ResultFigures";
 
 type Snapshot = {
@@ -379,6 +380,14 @@ export function ResultInstruments({
             </button>
           </div>
         </div>
+        {rows.length > 0 && (
+          <InvestmentStatus
+            amounts={[window.totals, ...rows.map((r) => r.group.totals)].flatMap((t) => [
+              ...(showResults ? [t.result] : []),
+              ...(showPayouts ? [t.payouts] : []),
+            ])}
+          />
+        )}
         {rows.length === 0 ? (
           <p>Нет позиций за этот период.</p>
         ) : (
@@ -418,7 +427,7 @@ export function ResultInstruments({
             </table>
           </div>
         )}
-        {rows.length > 0 && (
+        {(showCost || showRates) && (
           <small className={sheet.muted}>
             {showCost && (
               <>
@@ -429,10 +438,6 @@ export function ResultInstruments({
             {showRates &&
               "XIRR бумаги относится к истории владения, ставка вклада — к условиям договора. "}
             {rows.some((r) => r.first?.shortRate) && `${shortPeriodWarning} `}
-            {rows.some((r) => r.group.totals.result.estimate) && "≈ обозначает оценку. "}
-            {[window.totals, ...rows.map((r) => r.group.totals)].some(
-              (t) => t.result.coverage === "partial" || t.payouts.coverage === "partial",
-            ) && "* — известная часть. По остальным данным нет подтверждения."}
           </small>
         )}
         {[securities, deposits, overall].some((q) => q.isError) && (

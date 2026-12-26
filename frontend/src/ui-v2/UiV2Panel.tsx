@@ -33,7 +33,7 @@ export function UiV2Panel({
     >
       <div className={styles.panelHeader}>
         <div>
-          <p className={styles.eyebrow}>{eyebrow}</p>
+          {eyebrow && <p className={styles.eyebrow}>{eyebrow}</p>}
           <h2 id={id}>{title}</h2>
         </div>
         {action ?? (hint ? <p className={styles.panelHint}>{hint}</p> : null)}

@@ -93,7 +93,13 @@ describe("ScenarioLabResult", () => {
     expect(screen.getByText(/Кандидаты \(валюта совпадает\):/)).toBeInTheDocument();
     expect(screen.getAllByText(/^Недоступно$/).length).toBeGreaterThan(0);
     // Numeric base is shown without an implied stressed revaluation.
-    expect(screen.getByText("точный стресс-пересчёт недоступен")).toBeInTheDocument();
+    expect(screen.queryByText("точный стресс-пересчёт недоступен")).toBeNull();
+    const diagnostic = screen.getByText("fx_translation_basis_unavailable");
+    expect(diagnostic).not.toBeVisible();
+    await userEvent.setup().click(screen.getByText("Недоступен точный пересчёт"));
+    expect(screen.getByText(/Валюта инструмента сама по себе/)).toBeVisible();
+    await userEvent.setup().click(screen.getByText("Коды ограничений"));
+    expect(diagnostic).toBeVisible();
     expect(screen.getAllByText(/150\s*000\s*₽/).length).toBeGreaterThan(0);
     // No fabricated “impact” numbers for an unavailable aggregate.
     expect(screen.queryByText(/Изменение по известным позициям/)).not.toBeInTheDocument();
@@ -124,12 +130,29 @@ describe("ScenarioLabResult", () => {
     expect(screen.queryByText("fx_translation_basis_unavailable")).not.toBeInTheDocument();
     // Explicit no-matching-candidates no-op message naming the target currency.
     expect(screen.getByText("Нет позиций в валюте шока")).toBeInTheDocument();
-    expect(screen.getByText(/выбранной валютой USD/)).toBeInTheDocument();
+    expect(screen.getByText(/выбранной валюте USD/)).toHaveTextContent(/0\s*₽/);
     // Supported zero result stays visible: calculated badges, base money, known-scope impact.
     expect(screen.getAllByText(/^Рассчитано$/).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/150\s*000\s*₽/).length).toBeGreaterThan(0);
     expect(screen.getByText(/Изменение по известным позициям/)).toBeInTheDocument();
     expect(screen.queryByText("точный стресс-пересчёт недоступен")).not.toBeInTheDocument();
+  });
+
+  it("does not present partial FX coverage as an empty scope with exact zero impact", () => {
+    const envelope = fxUnknownEnvelope();
+    envelope.metric_support.liquid_assets.status = "partial";
+    envelope.metric_support.liquid_capital_net.status = "partial";
+    render(
+      <ScenarioLabResult
+        evaluation={envelope as unknown as ScenarioLabEvaluation}
+        selectedMonth={MONTH_MAY}
+        onRetry={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Данные неполные")).toBeVisible();
+    expect(screen.queryByText("Нет позиций в валюте шока")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Изменение капитала — 0/)).not.toBeInTheDocument();
   });
 
   it("FX unknown currency metadata renders an unknown limitation, not zero certainty", async () => {

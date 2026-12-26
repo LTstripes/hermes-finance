@@ -89,21 +89,6 @@
   color: var(--ink);
 }
 
-.scenario-lab__limitation {
-  display: grid;
-  gap: 6px;
-  margin-bottom: 14px;
-  padding: 14px 16px;
-  border: 1px solid rgb(154 106 29 / 28%);
-  border-radius: var(--r);
-  background: var(--amber-soft);
-  color: var(--fc-ink);
-}
-
-.scenario-lab__limitation strong {
-  color: var(--fc-ink);
-}
-
 .scenario-lab__empty-scope {
   display: grid;
   gap: 6px;
@@ -120,11 +105,6 @@
 }
 
 .scenario-lab__empty-scope p {
-  margin: 0;
-  line-height: 1.5;
-}
-
-.scenario-lab__limitation p {
   margin: 0;
   line-height: 1.5;
 }

@@ -17,7 +17,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 30px;
+  min-height: calc(var(--report-control-height) - 6px);
   padding: 4px 11px;
   border: 0;
   border-radius: var(--r-sm);

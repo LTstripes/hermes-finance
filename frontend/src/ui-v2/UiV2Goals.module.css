@@ -19,13 +19,8 @@
   min-width: 0;
   flex-wrap: wrap;
   align-items: flex-end;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 12px;
-}
-
-.monthField {
-  width: min(100%, 340px);
-  min-width: min(100%, 250px);
 }
 
 .asOf {
@@ -81,6 +76,7 @@
 }
 
 .content :global(.goal-card-grid) {
+  align-items: start;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 315px), 1fr));
   gap: 14px;
 }
@@ -109,11 +105,6 @@
 @media (max-width: 680px) {
   .toolbar {
     align-items: stretch;
-  }
-
-  .monthField {
-    width: 100%;
-    min-width: 0;
   }
 
   .toolbar > button {

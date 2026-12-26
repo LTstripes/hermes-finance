@@ -1247,6 +1247,61 @@ test("canonical security name and gold FIFO parts remain visible with exact tool
     ),
   ).toBeVisible();
 });
+test.describe("ui-v2 Portfolio data status @viewport-owned", () => {
+  test.use({ hasTouch: true });
+  test("opens one legend for partial estimates, unknowns and zero", async ({ page }, info) => {
+    await page.route(
+      (url) => url.pathname.startsWith("/api/"),
+      async (route) => {
+        const url = new URL(route.request().url());
+        expect(route.request().method()).toBe("GET");
+        if (url.pathname === "/api/returns/asset-result")
+          return route.fulfill({ json: { performance: null } });
+        const body = syntheticApiResponse(url, "GET");
+        if (body && url.pathname === "/api/returns/investment-results") {
+          const data = body.json as import("../src/api/investmentResults").InvestmentResults;
+          for (const window of data.windows) {
+            const partial = window.instruments?.[0];
+            const missing = window.instruments?.find((row) => row.label === "Юг");
+            if (!partial || !missing) continue;
+            for (const totals of [partial.totals, window.totals]) {
+              totals.result = {
+                ...totals.result,
+                coverage: "partial",
+                estimate: true,
+                reason_codes: ["missing_endpoint"],
+              };
+            }
+            missing.totals.payouts = {
+              known_kopecks: null,
+              coverage: "unavailable",
+              estimate: false,
+              reason_codes: ["booked_income_incomplete"],
+            };
+          }
+        }
+        if (body) return route.fulfill(body);
+        if (await fulfillReturnsNeighbour(route)) return;
+        throw new Error(`Missing synthetic route ${url.pathname}`);
+      },
+    );
+    await page.goto("/v2/returns?view=results&month=11&months=1");
+    const legend = page.getByText(/\* — известная часть/);
+    const reason = page.getByText("Не хватает стоимости на границе периода.");
+    await expect(legend).toHaveText(/≈ — оценка.*Прочерк — нет данных/);
+    const table = page.getByRole("table", { name: "Результат по инструментам" });
+    await expect(table.getByRole("row", { name: /Юг/ })).toContainText("—");
+    await expect(table.getByRole("row", { name: /Центр/ })).toContainText(/0\s₽/);
+    await legend.press("Enter");
+    await expect(reason).toBeVisible();
+    await page.screenshot({ path: info.outputPath("legend.png") });
+    await legend.tap();
+    await expect(reason).toBeHidden();
+    await legend.tap();
+    await expect(reason).toBeVisible();
+  });
+});
+
 test("ui-v2 Portfolio results keep filters, keyboard focus and the two-account card @viewport-owned", async ({
   page,
 }, info) => {

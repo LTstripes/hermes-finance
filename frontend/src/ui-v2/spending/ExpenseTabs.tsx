@@ -1,5 +1,6 @@
 import { Link, useLocation, useSearchParams } from "react-router";
 import { Button } from "../../components/ui";
+import { ReportHeader } from "../ReportMonthSelect";
 import { UiV2Tabs } from "../UiV2Tabs";
 import {
   currentMonth,
@@ -62,8 +63,7 @@ export function ExpenseHeader({
 }) {
   const state = useDiaryContext(month ?? "");
   return (
-    <div className={`${styles.actions} ${styles.screenHeader}`}>
-      <h1>Расходы</h1>
+    <ReportHeader title="Расходы">
       {month && (
         <>
           <Link
@@ -106,7 +106,7 @@ export function ExpenseHeader({
           </fieldset>
         </>
       )}
-    </div>
+    </ReportHeader>
   );
 }
 

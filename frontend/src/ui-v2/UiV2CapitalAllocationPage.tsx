@@ -26,6 +26,7 @@ import { moneyWholeText } from "./valueFormat";
 import { queryKeys } from "../queryClient";
 import { sortReportingMonths } from "./monthSelection";
 import styles from "./UiV2CapitalAllocation.module.css";
+import { ReportHeader, ReportMonthOptions, ReportMonthSelect } from "./ReportMonthSelect";
 import { UiV2Shell } from "./UiV2Shell";
 import { isQueryReady, UiV2Loading, UiV2Notice, UiV2WidgetState } from "./UiV2StateBlocks";
 
@@ -381,17 +382,6 @@ export default function UiV2CapitalAllocationPage() {
       data.top_positions.items.length === 0;
     content = (
       <>
-        <label className={styles.monthPicker}>
-          Отчётный месяц
-          <select onChange={(event) => changeMonth(event.target.value)} value={month.id}>
-            {sortReportingMonths(monthsQuery.data ?? []).map((candidate) => (
-              <option key={candidate.id} value={candidate.id}>
-                {formatMonth(candidate.year, candidate.month)} ·{" "}
-                {MONTH_STATUS_LABELS[candidate.status]}
-              </option>
-            ))}
-          </select>
-        </label>
         <section aria-label="Контекст снимка" className={styles.snapshot}>
           <div>
             <span>Месяц</span>
@@ -448,7 +438,18 @@ export default function UiV2CapitalAllocationPage() {
     <UiV2Shell
       active="capital"
       busy={!monthsReady || (month !== null && !riskReady)}
-      header={<h1>Портфель</h1>}
+      header={
+        <ReportHeader title="Портфель">
+          {monthsReady && month && (
+            <ReportMonthSelect
+              onChange={(event) => changeMonth(event.target.value)}
+              value={month.id}
+            >
+              <ReportMonthOptions months={sortReportingMonths(monthsQuery.data ?? [])} />
+            </ReportMonthSelect>
+          )}
+        </ReportHeader>
+      }
     >
       {content}
     </UiV2Shell>

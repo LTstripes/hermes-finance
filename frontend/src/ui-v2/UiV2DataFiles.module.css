@@ -170,7 +170,6 @@
 }
 .primaryButton:focus-visible,
 .secondaryButton:focus-visible,
-.monthSelect:focus-visible,
 .technicalDisclosure summary:focus-visible,
 .backupHistory summary:focus-visible {
   outline: 3px solid var(--focus);
@@ -178,26 +177,6 @@
 }
 .monthToolbar {
   margin-top: 14px;
-  max-width: 360px;
-}
-.field {
-  display: grid;
-  min-width: 0;
-  gap: 6px;
-}
-.field label {
-  color: var(--muted);
-  font-size: var(--t-xs);
-  font-weight: var(--w-semibold);
-}
-.monthSelect {
-  width: 100%;
-  min-height: 40px;
-  padding: 8px 11px;
-  border: 1px solid var(--field-line);
-  border-radius: var(--r-sm);
-  background: var(--surface);
-  color: var(--ink);
 }
 .technicalDisclosure {
   margin-top: 16px;

@@ -1,3 +1,4 @@
+import { ReportHeader } from "./ReportMonthSelect";
 import { IncomeTabs } from "./IncomeTabs";
 import type { ReactNode } from "react";
 import { useLocation } from "react-router";
@@ -68,6 +69,7 @@ export function UiV2DataFrame({
   busy = false,
   children,
   monthId,
+  monthSelect,
   onRefresh,
   subtitle,
   title,
@@ -76,6 +78,7 @@ export function UiV2DataFrame({
   busy?: boolean;
   children: ReactNode;
   monthId?: number;
+  monthSelect?: ReactNode;
   onRefresh?: () => void | Promise<unknown>;
   subtitle?: string;
   title: string;
@@ -91,7 +94,7 @@ export function UiV2DataFrame({
           {active !== "overview" && (
             <p className={styles.eyebrow}>{active === "payouts" ? "Доходы" : "Настройки"}</p>
           )}
-          <h1>{title}</h1>
+          <ReportHeader title={title}>{monthSelect}</ReportHeader>
           {subtitle ? <p className={styles.subtitle}>{subtitle}</p> : null}
         </>
       }

@@ -1,5 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { type ReactNode, useId, useState } from "react";
+import { type ReactNode, useState } from "react";
 import { Link } from "react-router";
 import {
   type Coverage,
@@ -10,6 +10,7 @@ import {
   spendingApi,
 } from "../../api/spending";
 import type { MoneyValue } from "../../api/types";
+import { ReportMonthSelect } from "../ReportMonthSelect";
 import { Button, Select } from "../../components/ui";
 import { triggerDownload } from "../../lib/download";
 import { formatMonthKey, formatPercent, pluralRu } from "../../lib/format";
@@ -180,27 +181,22 @@ export function MonthSelect({
   onChange: (month: string) => void;
   disabled?: boolean;
 }) {
-  const id = useId();
   const now = currentMonth();
   const months = Array.from({ length: 25 }, (_, offset) => shiftMonth(now, -offset));
   if (!months.includes(month)) months.push(month);
   return (
-    <label className={sheet.select} htmlFor={id}>
-      Месяц{" "}
-      <Select
-        id={id}
-        aria-label="Месяц"
-        value={month}
-        onChange={(event) => onChange(event.target.value)}
-        disabled={disabled}
-      >
-        {months.map((value) => (
-          <option key={value} value={value}>
-            {formatMonthKey(value)}
-          </option>
-        ))}
-      </Select>
-    </label>
+    <ReportMonthSelect
+      label="Месяц"
+      value={month}
+      onChange={(event) => onChange(event.target.value)}
+      disabled={disabled}
+    >
+      {months.map((value) => (
+        <option key={value} value={value}>
+          {formatMonthKey(value)}
+        </option>
+      ))}
+    </ReportMonthSelect>
   );
 }
 export function Section({

@@ -1,0 +1,24 @@
+.status {
+  min-width: 0;
+  font-size: var(--t-sm);
+  color: var(--muted);
+}
+.status > summary {
+  width: fit-content;
+  max-width: 100%;
+  min-height: var(--action-target-min);
+  color: var(--accent);
+  font-weight: var(--w-medium);
+  cursor: pointer;
+}
+.status > summary:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.status > div {
+  display: grid;
+  gap: 6px;
+  margin-block-start: 6px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}

@@ -249,7 +249,14 @@ test("Settings sidebar remains visible and scrolls independently on a short desk
   expect(box).not.toBeNull();
   // Fractional document heights may round sticky containment by half a CSS pixel.
   expect(Math.abs(box?.y ?? Number.POSITIVE_INFINITY)).toBeLessThanOrEqual(1);
-  expect(box?.height).toBe(320);
+  const dock = sidebar.locator("..");
+  await expect(dock).toHaveCSS("height", "320px");
+  const up = page.getByRole("button", { name: "Наверх" });
+  await expect(up).toBeInViewport();
+  const buttonBox = await up.boundingBox();
+  if (!box || !buttonBox) throw new Error("Missing navigation bounds");
+  expect(box.y + box.height).toBeLessThanOrEqual(buttonBox.y + 1);
+  expect(buttonBox.y + buttonBox.height).toBeLessThanOrEqual(321);
   expect(await sidebar.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(
     true,
   );

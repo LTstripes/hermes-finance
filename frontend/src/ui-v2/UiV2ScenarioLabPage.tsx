@@ -15,8 +15,7 @@ import {
   type ScenarioShockType,
 } from "../api/scenarioLab";
 import type { ReportingMonth } from "../api/types";
-import { formatMonth } from "../lib/format";
-import { labelOf, MONTH_STATUS_LABELS } from "../lib/labels";
+import { ReportHeader, ReportMonthOptions, ReportMonthSelect } from "./ReportMonthSelect";
 import { isAtLeast, isWithinRange, normalizeDecimalInput, SCENARIO_OPTIONS } from "./scenarioLab";
 import { ScenarioLabResult } from "./ScenarioLabResult";
 import { resolveMonthSelection, sortReportingMonths } from "./monthSelection";
@@ -216,7 +215,19 @@ export default function UiV2ScenarioLabPage() {
       showRefresh={false}
       active="income"
       busy={monthsLoading || running || downloading}
-      header={<h1>Доходы</h1>}
+      header={
+        <ReportHeader title="Доходы">
+          {!monthsLoading && !monthsError && months.length > 0 && (
+            <ReportMonthSelect
+              onChange={(event) => changeMonth(event.target.value)}
+              value={selectedMonth?.id ?? ""}
+            >
+              {!selectedMonth && <option value="">Выбери месяц</option>}
+              <ReportMonthOptions months={months} />
+            </ReportMonthSelect>
+          )}
+        </ReportHeader>
+      }
     >
       <IncomeTabs active="scenarios" monthId={selectedMonth?.id} />
       <div className={styles.layout}>
@@ -239,23 +250,6 @@ export default function UiV2ScenarioLabPage() {
                     Указанный месяц недействителен или отсутствует. Выбери отчётный месяц.
                   </p>
                 ) : null}
-                <div className={styles.fields}>
-                  <label>
-                    Отчётный месяц
-                    <select
-                      onChange={(event) => changeMonth(event.target.value)}
-                      value={selectedMonth?.id ?? ""}
-                    >
-                      {!selectedMonth ? <option value="">Выбери месяц</option> : null}
-                      {months.map((month) => (
-                        <option key={month.id} value={month.id}>
-                          {formatMonth(month.year, month.month)} ·{" "}
-                          {labelOf(MONTH_STATUS_LABELS, month.status)}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
                 <fieldset className={styles.scenarios}>
                   <legend>Сценарий</legend>
                   {SCENARIO_OPTIONS.map((option) => (

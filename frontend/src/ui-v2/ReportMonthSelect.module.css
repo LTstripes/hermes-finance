@@ -1,0 +1,76 @@
+.header,
+.month {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  min-width: 0;
+  font-size: var(--t-sm);
+}
+
+.header {
+  min-height: var(--report-control-height);
+}
+
+.header h1 {
+  margin-inline-end: auto;
+}
+
+.month {
+  flex-wrap: nowrap;
+  gap: 8px;
+  color: var(--muted);
+  font-weight: var(--w-medium);
+}
+
+.month select {
+  width: 252px;
+  min-width: 0;
+  max-width: 100%;
+  height: var(--report-control-height);
+  padding-inline: 10px;
+  border: 1px solid var(--field-line);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+
+.month select:disabled {
+  cursor: default;
+  opacity: 0.65;
+}
+
+/* Keep native focus, typeahead and fallback pickers in older browsers. */
+@supports (appearance: base-select) {
+  .month select,
+  .month select::picker(select) {
+    appearance: base-select;
+  }
+
+  .month select {
+    align-items: center;
+  }
+
+  .month select::picker(select) {
+    max-height: min(360px, 45dvh);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--field-line);
+    border-radius: var(--r-sm);
+    box-shadow: var(--shadow-soft);
+  }
+
+  .month option {
+    padding: 7px 10px;
+  }
+
+  .month option:is(:checked, :hover, :focus-visible) {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+}

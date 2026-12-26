@@ -196,15 +196,22 @@ describe("UiV2TaxIisPage", () => {
   });
 
   it("keeps unavailable tax values unavailable and explains known and unknown warning codes", async () => {
-    vi.mocked(getTaxIisPlanner).mockResolvedValue(unavailablePlanner());
+    const planner = unavailablePlanner();
+    planner.warnings.push("future_warning_code");
+    vi.mocked(getTaxIisPlanner).mockResolvedValue(planner);
     renderTaxIisPage("/v2/income/tax-iis?month=2");
 
-    expect(await screen.findAllByText(/История зарплатного НДФЛ неполна/)).toHaveLength(1);
+    const status = await screen.findByText("Ограничения налогового расчёта");
+    expect(screen.getByText(/История зарплатного НДФЛ неполна/)).not.toBeVisible();
+    await userEvent.setup().click(status);
+    expect(screen.getByText(/История зарплатного НДФЛ неполна/)).toBeVisible();
     expect(screen.getByTestId("tax-iis-taxable-gross-ytd")).toHaveTextContent("Недоступно");
     expect(screen.getByTestId("tax-iis-marginal-rate")).toHaveTextContent("Недоступно");
     expect(screen.getByTestId("tax-iis-marginal-bracket")).toHaveTextContent("Недоступно");
     expect(screen.getByTestId("tax-iis-next-threshold")).toHaveTextContent("Недоступно");
-    expect(screen.getByTestId("tax-iis-threshold-distance")).toHaveTextContent("Недоступно");
+    expect(screen.getByTestId("tax-iis-threshold-distance")).toHaveTextContent(
+      "Следующий порог не определён",
+    );
     fireEvent.click(screen.getByText("Подробнее о налоговой шкале и истории"));
     expect(screen.getByText("Источник шкалы: Источник шкалы не указан")).toBeVisible();
     expect(screen.getByText(/История НДФЛ: Недоступна/)).toBeVisible();

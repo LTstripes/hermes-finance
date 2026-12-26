@@ -22,6 +22,7 @@
   border: 0;
   background: transparent;
   cursor: pointer;
+  transition: background-color var(--motion-action);
 }
 .targets button[data-preview="true"] {
   background: color-mix(in srgb, var(--accent) 5%, transparent);
@@ -55,6 +56,16 @@
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
   transition: left var(--motion-chart);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .tip {
+    animation: show-tip var(--motion-action);
+  }
+}
+@keyframes show-tip {
+  from {
+    opacity: 0;
+  }
 }
 .tip[data-wide="true"] {
   --tip-width: min(270px, var(--tip-visible, 100%));
