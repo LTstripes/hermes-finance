@@ -273,8 +273,11 @@ export default function UiV2ReturnsPage() {
       return position === "all" || (position === "sold" ? sold : !sold);
     });
   tableRows.sort((a, b) => {
-    if (sort === "name" || sort === "name-asc" || sort === "name-desc")
+    if (sort === "name" || sort === "name-asc" || sort === "name-desc") {
+      if (a.short_name === null || b.short_name === null)
+        return a.short_name === b.short_name ? 0 : a.short_name === null ? 1 : -1;
       return a.name.localeCompare(b.name, "ru") * (sort === "name-desc" ? -1 : 1);
+    }
     const field = sort.startsWith("rate-") ? "simple" : sort.startsWith("xirr-") ? "annual" : "pnl";
     const x = a[field].value;
     const y = b[field].value;

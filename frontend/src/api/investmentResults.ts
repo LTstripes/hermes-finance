@@ -57,6 +57,7 @@ export type InvestmentInstrument = InvestmentBreakdown & {
   sign: InvestmentSign;
   rank_eligible: boolean;
   closed: boolean | null;
+  archived?: boolean;
 };
 export type InvestmentContribution = { id: string; label: string; amount_kopecks: string };
 type MissingValue =
@@ -89,6 +90,7 @@ export type InvestmentWindow = {
   totals: InvestmentTotals;
   class_results: Partial<Record<InvestmentAssetClass, InvestmentAmount>>;
   sign_counts: Record<InvestmentSign, number>;
+  archived_counts?: Record<InvestmentSign, number>;
   leaders: InvestmentContribution[];
   others: { amount_kopecks: string | null; count: number; unranked_count: number };
   capital_coverage?: CapitalCoverage | null;

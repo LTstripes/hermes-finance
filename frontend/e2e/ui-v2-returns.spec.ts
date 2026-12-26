@@ -1395,8 +1395,21 @@ test("ui-v2 Portfolio results keep filters, keyboard focus and the two-account c
   await expect(table).toBeVisible();
   await page.getByRole("button", { name: "3 мес.", exact: true }).click();
   await page.getByRole("combobox", { name: "Класс активов" }).selectOption("bond");
-  await page.getByRole("combobox", { name: "Сортировать по" }).selectOption("name");
   await expect(table).not.toContainText("Юг");
+  const order = page.getByRole("combobox", { name: "Сортировать по" });
+  const payout = table.getByRole("columnheader", { name: "Выплаты" });
+  await payout.getByRole("button").press("Enter");
+  await expect(order).toHaveValue("payouts");
+  await expect(payout).toHaveAttribute("aria-sort", "descending");
+  await expect(payout.getByRole("button")).toBeFocused();
+  await page.keyboard.press("Space");
+  await expect(payout).toHaveAttribute("aria-sort", "ascending");
+  await expect(table.locator("tbody tr").first()).toContainText("Центр");
+  await page.getByRole("button", { name: "Изменить направление сортировки" }).click();
+  await expect(payout).toHaveAttribute("aria-sort", "descending");
+  await expect(table.locator("tbody tr").first()).toContainText("Север");
+  await table.getByRole("button", { name: "Актив", exact: true }).press("Enter");
+  await expect(order).toHaveValue("name");
   const north = table.getByRole("button", { name: /Север/ });
   await north.focus();
   await north.press("Enter");
@@ -1424,6 +1437,10 @@ test("ui-v2 Portfolio results keep filters, keyboard focus and the two-account c
   await expect(north).toBeFocused();
   await expect(report).toHaveValue("10");
   await expect(page.getByRole("combobox", { name: "Сортировать по" })).toHaveValue("name");
+  await expect(table.getByRole("columnheader", { name: "Актив" })).toHaveAttribute(
+    "aria-sort",
+    "ascending",
+  );
   await expect(page.getByRole("combobox", { name: "Класс активов" })).toHaveValue("bond");
   await page.getByRole("combobox", { name: "Счёт" }).selectOption("account:2");
   await expect(table).toContainText("6 000");

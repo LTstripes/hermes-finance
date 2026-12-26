@@ -25,7 +25,7 @@ import styles from "./Portfolio.module.css";
 import { InvestmentStatus } from "./InvestmentStatus";
 import { ResultControls } from "./ResultControls";
 import { priceExplanation, ResultValue, shortPeriodWarning } from "./ResultFigures";
-import { selectResults } from "./resultTable";
+import { orderParams, type ResultOrder, selectResults } from "./resultTable";
 
 type Snapshot = {
   month: ReportingMonth;
@@ -78,6 +78,8 @@ function observedHolding(item: InvestmentPosition, snapshot: Snapshot) {
     value: value ? wholeMoneyText(value) : current ? displayWhole(current) : null,
     exact: value ? moneyText(value) : current ? displayMetric(current) : null,
     date,
+    // Deposits use percentage points. XIRR is already a fraction.
+    rateFraction: deposit ? `${deposit.annual_rate}e-2` : xirr?.value,
     rate: deposit
       ? formatPercent(deposit.annual_rate)
       : xirr
@@ -297,15 +299,36 @@ export function ResultInstruments({
     const amount = shared ? aggregate?.value : first?.amount;
     const account = shared
       ? `${holdings.length} ${pluralRu(holdings.length, ["счёт", "счёта", "счетов"])}`
-      : (window.accounts?.find((a) => a.id === first?.item.account)?.label ?? "Счёт не определён");
-    return { group, holdings, first, shared, account, value, amount };
+      : window.accounts?.find((a) => a.id === first?.item.account)?.label;
+    const rateFraction = shared ? null : first?.rateFraction;
+    return { group, holdings, first, shared, account, value, amount, rateFraction };
   });
   const table = selectResults(
     rows,
     params,
     catalogue.isEnabled && catalogue.isSuccess ? catalogue.data : [],
   );
-  const { current, selected } = table;
+  const { current, selected, order, ascending } = table;
+  function heading(field: ResultOrder, title: string) {
+    const active = field === order;
+    const impact = field === "result" && order === "impact";
+    return (
+      <th
+        scope="col"
+        aria-sort={impact ? "other" : !active ? "none" : ascending ? "ascending" : "descending"}
+      >
+        <button
+          type="button"
+          className={styles.sort}
+          title={impact ? "По влиянию · по модулю результата" : undefined}
+          onClick={() => change(orderParams(field, active ? !ascending : undefined))}
+        >
+          {title}
+          <span aria-hidden="true">{active ? (ascending ? "↑" : "↓") : "↕"}</span>
+        </button>
+      </th>
+    );
+  }
   const showRates = selected.some((r) => r.holdings.some((h) => h.rate));
   const showCost = selected.some((r) => r.value != null || r.holdings.some((h) => h.value != null));
   const showPayouts =
@@ -335,7 +358,10 @@ export function ResultInstruments({
         ? [...rateSources, securities]
         : rateSources;
     return (
-      <tr key={group.id} data-unrated={group.sign === "unknown" ? true : undefined}>
+      <tr
+        key={group.id}
+        data-unrated={group.sign === "unknown" && !group.archived ? true : undefined}
+      >
         <th scope="row">
           <button
             className={styles.open}
@@ -346,7 +372,11 @@ export function ResultInstruments({
             <i style={{ backgroundColor: colors[item.asset_class] }} />
             {group.label} ›
           </button>
-          {group.closed && <small>Позиция закрыта</small>}
+          {group.archived ? (
+            <small>Архивная позиция</small>
+          ) : (
+            group.closed && <small>Позиция закрыта</small>
+          )}
           {!shared && date && (item.asset_class === "deposit" || date !== month.snapshot_date) && (
             <small>
               {item.asset_class === "deposit" ? "Отчёт " : "Цена "}
@@ -354,7 +384,7 @@ export function ResultInstruments({
             </small>
           )}
         </th>
-        <td>{account}</td>
+        <td>{account ?? "Счёт не определён"}</td>
         {showCost && (
           <td title={shared ? undefined : (first.exact ?? undefined)}>
             {value ??
@@ -368,7 +398,11 @@ export function ResultInstruments({
         )}
         <td>
           {group.sign === "unknown" ? (
-            "Без оценки"
+            group.archived ? (
+              "Вне периода"
+            ) : (
+              "Без оценки"
+            )
           ) : (
             <ResultValue amount={group.totals.result} compact />
           )}
@@ -460,12 +494,12 @@ export function ResultInstruments({
             <table className={styles.table} aria-label="Результат по инструментам">
               <thead>
                 <tr>
-                  <th scope="col">Актив</th>
-                  <th scope="col">Счёт</th>
-                  {showCost && <th scope="col">Стоимость</th>}
-                  {showPayouts && <th scope="col">Выплаты</th>}
-                  <th scope="col">Результат</th>
-                  {showRates && <th scope="col">Годовых</th>}
+                  {heading("name", "Актив")}
+                  {heading("account", "Счёт")}
+                  {showCost && heading("value", "Стоимость")}
+                  {showPayouts && heading("payouts", "Выплаты")}
+                  {heading("result", "Результат")}
+                  {showRates && heading("rate", "Годовых")}
                 </tr>
               </thead>
               <tbody>{showRows}</tbody>
@@ -530,6 +564,12 @@ export function ResultInstruments({
         {current ? (
           <div className={styles.lines}>
             <strong>Выбранный период · {periodLabel(window.period)}</strong>
+            {current.group.archived && (
+              <p>
+                Архивная позиция. На начало и конец периода её не было, за период не было операций и
+                выплат.
+              </p>
+            )}
             {current.shared && (
               <>
                 <h3>Вместе по счетам</h3>

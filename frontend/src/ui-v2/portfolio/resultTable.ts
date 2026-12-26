@@ -3,7 +3,6 @@ import type {
   InvestmentInstrument,
   InvestmentMonths,
   InvestmentPosition,
-  InvestmentSign,
 } from "../../api/investmentResults";
 import type { Instrument } from "../../api/types";
 import { compareDecimal } from "../returns/model";
@@ -17,6 +16,7 @@ export const filters = {
   unknown: "Без оценки",
   known: "Известные",
   closed: "Закрытые",
+  archived: "Архивные",
 };
 export const orders = {
   result: "По результату",
@@ -24,11 +24,24 @@ export const orders = {
   value: "По стоимости",
   payouts: "По выплатам",
   name: "По названию",
+  account: "По счёту",
+  rate: "По годовой ставке",
 };
-type Filter = InvestmentSign | "all" | "known" | "closed";
+type Filter = keyof typeof filters;
+export type ResultOrder = keyof typeof orders;
+
+export function orderParams(
+  order: ResultOrder,
+  ascending = order === "name" || order === "account",
+) {
+  return { order, asc: ascending ? "1" : null, page: null };
+}
+
 type Row = {
   group: InvestmentInstrument;
   amount?: string | null;
+  account?: string;
+  rateFraction?: string | null;
   holdings: { item: InvestmentPosition }[];
 };
 
@@ -63,11 +76,15 @@ function rowSearch(query: string, catalogue: Instrument[]) {
 function matchesFilter({ group }: Row, filter: Filter) {
   if (filter === "all") return true;
   if (filter === "closed") return group.closed === true;
+  if (filter === "archived") return group.archived === true;
+  if (filter === "unknown") return group.sign === "unknown" && !group.archived;
   return filter === "known" ? group.sign !== "unknown" : group.sign === filter;
 }
 
-function rowOrder(order: keyof typeof orders, ascending: boolean) {
-  const key = ({ group, amount }: Row) => {
+function rowOrder(order: ResultOrder, ascending: boolean) {
+  const key = ({ group, amount, account, rateFraction }: Row) => {
+    if (order === "account") return account;
+    if (order === "rate") return rateFraction;
     if (order === "value") return amount;
     if (order === "payouts") return group.totals.payouts.known_kopecks;
     const result = group.totals.result.known_kopecks;
@@ -81,7 +98,9 @@ function rowOrder(order: keyof typeof orders, ascending: boolean) {
     const x = key(a);
     const y = key(b);
     if (x == null || y == null) return x == null && y == null ? byName : x == null ? 1 : -1;
-    return compareDecimal(x, y) * direction || byName;
+    return (
+      (order === "account" ? x.localeCompare(y, "ru") : compareDecimal(x, y)) * direction || byName
+    );
   };
 }
 
@@ -124,8 +143,7 @@ export function selectResults<T extends Row>(
   const filter =
     (Object.keys(filters) as Filter[]).find((key) => key === params.get("filter")) ?? "all";
   const order =
-    (Object.keys(orders) as (keyof typeof orders)[]).find((key) => key === params.get("order")) ??
-    "result";
+    (Object.keys(orders) as ResultOrder[]).find((key) => key === params.get("order")) ?? "result";
   const ascending = params.get("asc") === "1";
   const found = rows.filter(rowSearch(query, catalogue));
   const counts = (Object.keys(filters) as Filter[]).map((key) => ({

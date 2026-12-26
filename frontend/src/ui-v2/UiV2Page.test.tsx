@@ -1,4 +1,8 @@
-import { investmentResultsFixture, mixedResults } from "../test/investmentResultsFixture";
+import {
+  investmentResultsFixture,
+  mixedResults,
+  mixedWithArchive,
+} from "../test/investmentResultsFixture";
 import { homeSpendingFixture } from "../test/homeSpendingFixture";
 import { totalIncomeFixture } from "../test/totalIncomeFixture";
 import { onlineManager, QueryClientProvider } from "@tanstack/react-query";
@@ -263,7 +267,7 @@ it("does not substitute a portfolio total for an instrument missing after a refr
   expect(dialog.queryByText("+12 600 ₽")).toBeNull();
 });
 
-it.each(["leaders", "classes", "counts"])(
+it.each(["leaders", "classes", "counts", "archive"])(
   "rejects changed %s even when the later detail still has the same total",
   async (field) => {
     const { mount, state } = setup();
@@ -273,6 +277,8 @@ it.each(["leaders", "classes", "counts"])(
     const month = state.investments.windows[0];
     if (field === "leaders") month.leaders.reverse();
     if (field === "classes") delete month.class_results.stock;
+    if (field === "archive")
+      month.archived_counts = { positive: 0, negative: 0, zero: 0, unknown: 1 };
     if (field === "counts") {
       month.sign_counts.positive--;
       month.sign_counts.zero++;
@@ -283,10 +289,52 @@ it.each(["leaders", "classes", "counts"])(
   },
 );
 
+it("orders payouts across accounts and asset classes before zeros and gaps, including a negative correction", async () => {
+  const { mount, state } = setup("/v2?homeResult=12&homeDetail=payouts");
+  const year = state.investments.windows[1];
+  mixedResults(year);
+  if (!year.instruments || !year.positions) throw Error("Missing instruments");
+  year.instruments[2].totals.payouts.known_kopecks = "-1";
+  year.positions[3].totals.payouts.known_kopecks = "-1";
+  year.totals.payouts.known_kopecks = "14550000";
+  year.positions.reverse();
+  year.instruments.reverse();
+  mount();
+  const panel = await screen.findByRole("dialog", { name: "Выплаты" });
+  await within(panel).findByText(/Север/, { selector: "summary" });
+  const items = Array.from(panel.querySelectorAll("summary"));
+  expect(items).toHaveLength(5);
+  expect(items[0]).toHaveTextContent(/Север.*145 000/);
+  expect(items[1]).toHaveTextContent(/Вклад.*500,01/);
+  expect(items[2]).toHaveTextContent(/Запад.*−0,01/);
+  expect(items[3]).toHaveTextContent(/Вклад.*0 ₽/);
+  expect(items[4]).toHaveTextContent(/Восток.*Нет данных/);
+  fireEvent.click(items[0]);
+  expect(items[0].closest("details")).toHaveTextContent(/Счёт 1.*Счёт 2/);
+  expect(panel).toHaveTextContent(/145 500/);
+});
+
+it("keeps negative price changes and known zeros above missing values", async () => {
+  const { mount, state } = setup("/v2?homeResult=12&homeDetail=price_change");
+  const year = state.investments.windows[1];
+  mixedResults(year);
+  if (!year.instruments) throw Error("Missing instruments");
+  year.instruments[0].totals.price_change.known_kopecks = "0";
+  mount();
+  const panel = await screen.findByRole("dialog", { name: "Изменение цены" });
+  await within(panel).findByText(/Север/, { selector: "summary" });
+  const items = Array.from(panel.querySelectorAll("summary"));
+  expect(items).toHaveLength(4);
+  expect(items[0]).toHaveTextContent(/Север.*0 ₽/);
+  expect(items[1]).toHaveTextContent(/Запад.*−60 000/);
+  expect(items[2]).toHaveTextContent(/Золото.*−400 000,98/);
+  expect(items[3]).toHaveTextContent(/Восток.*Нет данных/);
+});
+
 it("uses summary class amounts and row counts including unranked, closed and unknown rows", async () => {
   const { mount, reads, state } = setup("/v2?homeResult=12");
   const year = state.investments.windows[1];
-  mixedResults(year);
+  mixedWithArchive(year);
   delete year.instruments;
   delete year.positions;
   delete year.accounts;
@@ -313,13 +361,14 @@ it("uses summary class amounts and row counts including unranked, closed and unk
   fireEvent.click(status);
   expect(panel.getByText(/Нет закрытых отчётов за 1 мес/)).toBeVisible();
   expect(panel.getByText(/В рейтинг входят только/)).toBeVisible();
-  expect(panel.getByText("6 строк")).toBeVisible();
+  expect(panel.getByText("7 строк")).toBeVisible();
   expect(panel.getByText(/Каждая запись вклада/)).toBeVisible();
   for (const [name, filter] of [
     ["В плюсе 2", "positive"],
     ["В минусе 2", "negative"],
     ["Ноль 1", "zero"],
     ["Без оценки 1", "unknown"],
+    ["Архивные 1", "archived"],
   ]) {
     expect(panel.getByRole("link", { name })).toHaveAttribute(
       "href",

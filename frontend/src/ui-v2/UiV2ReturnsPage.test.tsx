@@ -170,6 +170,12 @@ test("uses the server short name and keeps a missing name separate from ISIN", a
   expect(within(table).getByRole("link", { name: "Короткое имя" })).toBeVisible();
   expect(within(table).getByRole("link", { name: "Без названия" })).toBeVisible();
   expect(within(table).queryByText("Long source label (SYN)")).toBeNull();
+  for (const direction of ["descending", "ascending"]) {
+    const header = within(table).getByRole("columnheader", { name: "Бумага" });
+    fireEvent.click(within(header).getByRole("button"));
+    expect(header).toHaveAttribute("aria-sort", direction);
+    expect(within(table).getAllByRole("link").at(-1)).toHaveTextContent("Без названия");
+  }
   fireEvent.change(screen.getByRole("searchbox", { name: "Поиск" }), {
     target: { value: "Короткое" },
   });

@@ -321,3 +321,36 @@ export function mixedResults(w: InvestmentWindow, noLeaders = false) {
     price_change: amount("-31500098", "partial", true),
   };
 }
+
+/** Leave the existing missing valuation alongside a confirmed out-of-period security. */
+export function mixedWithArchive(w: InvestmentWindow, noLeaders = false) {
+  mixedResults(w, noLeaders);
+  if (w.months !== 12 || !w.instruments || !w.positions) return;
+  const missing = w.instruments[1];
+  const source = w.positions[2];
+  const isin = "RU000SYN0008";
+  const label = "Маяк";
+  const id = `${source.scope}:${isin}`;
+  w.positions.push({
+    ...source,
+    label,
+    id,
+    isin,
+    instrument_id: 108,
+    closed: true,
+    components: {},
+  });
+  w.instruments.push({
+    ...missing,
+    id: `isin:${isin}`,
+    label,
+    position_ids: [id],
+    closed: true,
+    archived: true,
+  });
+  for (const group of [...(w.accounts ?? []), ...(w.classes ?? [])]) {
+    if (group.position_ids.includes(source.id)) group.position_ids.push(id);
+  }
+  w.sign_counts.unknown++;
+  w.archived_counts = { positive: 0, negative: 0, zero: 0, unknown: 1 };
+}

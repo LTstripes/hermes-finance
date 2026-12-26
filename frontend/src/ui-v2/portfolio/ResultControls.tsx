@@ -3,7 +3,7 @@ import { useNavigationType } from "react-router";
 import { Segmented } from "../SelectionIndicator";
 import sheet from "../ReportSheet.module.css";
 import styles from "./Portfolio.module.css";
-import { orders, type selectResults } from "./resultTable";
+import { orderParams, orders, type ResultOrder, type selectResults } from "./resultTable";
 
 export function ResultControls({
   table,
@@ -40,9 +40,7 @@ export function ResultControls({
           <select
             value={table.order}
             aria-label="Сортировать по"
-            onChange={({ target }) =>
-              update({ order: target.value, asc: target.value === "name" ? "1" : null })
-            }
+            onChange={({ target }) => change(orderParams(target.value as ResultOrder))}
           >
             {Object.entries(orders).map(([key, label]) => (
               <option key={key} value={key}>
@@ -69,7 +67,11 @@ export function ResultControls({
               type="button"
               aria-pressed={table.filter === key}
               title={
-                key === "closed" ? "Закрытые позиции уже учтены в числе строк по знаку" : undefined
+                key === "closed"
+                  ? "Позиция закрыта на всех счетах"
+                  : key === "archived"
+                    ? "На обеих границах периода позиции не было, за период не было операций и выплат"
+                    : undefined
               }
               onClick={() => update({ filter: key === "all" ? null : key })}
             >

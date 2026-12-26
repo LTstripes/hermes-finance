@@ -15,6 +15,10 @@ import styles from "./Returns.module.css";
 import { ReturnsDetail } from "./ReturnsDetail";
 import { CompactValue, Explanation } from "./ReturnsInfo";
 
+function instrumentName(row: Instrument) {
+  return row.short_name === undefined ? row.name : row.short_name;
+}
+
 export function ReturnsMonthInstruments({
   rows,
   period,
@@ -38,14 +42,14 @@ export function ReturnsMonthInstruments({
   const filtered = rows.filter(
     (row) =>
       (kind === "all" || row.kind === kind) &&
-      `${row.short_name === undefined ? row.name : (row.short_name ?? "Без названия")} ${row.isin}`
+      `${instrumentName(row) ?? "Без названия"} ${row.isin}`
         .toLocaleLowerCase("ru")
         .includes(search.toLocaleLowerCase("ru")),
   );
   const [field, direction] = sort.split("-");
   filtered.sort((a, b) => {
-    const x = field === "name" ? a.name : a[field as "pnl" | "rate"].value;
-    const y = field === "name" ? b.name : b[field as "pnl" | "rate"].value;
+    const x = field === "name" ? instrumentName(a) : a[field as "pnl" | "rate"].value;
+    const y = field === "name" ? instrumentName(b) : b[field as "pnl" | "rate"].value;
     if (x === null || y === null) return x === y ? 0 : x === null ? 1 : -1;
     return (
       (field === "name" ? x.localeCompare(y, "ru") : compareDecimal(x, y)) *
@@ -147,16 +151,13 @@ export function ReturnsMonthInstruments({
             <tbody>
               {(showAll ? filtered : filtered.slice(0, 10)).map((row) => (
                 <tr key={row.isin}>
-                  <th
-                    scope="row"
-                    title={`${row.short_name === undefined ? row.name : (row.short_name ?? "Без названия")} · ${row.isin}`}
-                  >
+                  <th scope="row" title={`${instrumentName(row) ?? "Без названия"} · ${row.isin}`}>
                     <button
                       type="button"
                       className={layout.linkButton}
                       onClick={() => setExpanded(row.isin)}
                     >
-                      {row.short_name === undefined ? row.name : (row.short_name ?? "Без названия")}
+                      {instrumentName(row) ?? "Без названия"}
                     </button>
                     <small>
                       {row.isin}
@@ -204,9 +205,7 @@ export function ReturnsMonthInstruments({
             )
             .map((row) => (
               <div key={row.isin}>
-                <strong>
-                  {row.short_name === undefined ? row.name : (row.short_name ?? "Без названия")}
-                </strong>
+                <strong>{instrumentName(row) ?? "Без названия"}</strong>
                 {(row.short_name === undefined
                   ? row.name === row.isin
                   : row.short_name === null) && <p>Название бумаги не найдено; показан ISIN.</p>}
@@ -235,7 +234,7 @@ export function ReturnsMonthInstruments({
                     className={layout.linkButton}
                     onClick={() => setExpanded(row.isin)}
                   >
-                    {row.short_name === undefined ? row.name : (row.short_name ?? "Без названия")}
+                    {instrumentName(row) ?? "Без названия"}
                   </button>
                   <span className={layout.barTrack} data-tone={tone(row.pnl)} aria-hidden="true">
                     <span
