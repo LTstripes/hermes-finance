@@ -1,14 +1,21 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import * as growthApi from "../api/capitalGrowth";
 import type { MonthCloseWorkflow } from "../api/monthCloseWorkflow";
 import {
   INCOMPLETE_MONTH_COPY,
   SAVED_FILES_NOT_ACCEPTED_COPY,
 } from "../components/month-close/ownerCopy";
-import { makeUiV2Checklist, makeUiV2Workflow } from "../test/uiV2Fixtures";
+import { createQueryClient, queryKeys } from "../queryClient";
+import {
+  makeUiV2Checklist,
+  makeUiV2Debts,
+  makeUiV2Properties,
+  makeUiV2Workflow,
+} from "../test/uiV2Fixtures";
 import {
   isIncompleteMonthDraft,
   MonthKpis,
@@ -21,17 +28,116 @@ const pathFor = (panel: string) => `/v2/close?month=12&panel=${panel}`;
 // Salary API reads and real overview placement are covered in MonthSalaryTax.test.tsx.
 vi.mock("./MonthSalaryTax", () => ({ MonthSalaryTax: () => null }));
 
-function renderOverview(workflow: MonthCloseWorkflow) {
+function overviewClient(id: number) {
+  const client = createQueryClient();
+  client.setQueryData(queryKeys.debts(id), makeUiV2Debts({ linkedOnly: true }));
+  client.setQueryData(queryKeys.properties(id), makeUiV2Properties());
+  return client;
+}
+
+function renderOverview(workflow: MonthCloseWorkflow, client = overviewClient(workflow.month.id)) {
   return render(
     <MemoryRouter>
       <MonthOverview pathFor={pathFor} workflow={workflow} />
     </MemoryRouter>,
+    {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    },
   );
 }
 
 afterEach(cleanup);
 
 describe("Month overview (#1079 stage 2)", () => {
+  it("reads savings on demand and discards a late response after changing month", async () => {
+    const previous = makeUiV2Workflow({ monthId: 90 });
+    const current = makeUiV2Workflow({ monthId: 91 });
+    const client = overviewClient(91);
+    client.setQueryData(queryKeys.debts(90), []);
+    client.setQueryData(queryKeys.properties(90), []);
+    client.setQueryData([...queryKeys.closedReportComparison, "growth-history", 91], {
+      reporting_month_id: 91,
+      points: [],
+    });
+    let resolve!: (growth: growthApi.CapitalGrowth) => void;
+    const pending = new Promise<growthApi.CapitalGrowth>((done) => {
+      resolve = done;
+    });
+    const get = vi.spyOn(growthApi, "getCapitalGrowth").mockReturnValue(pending);
+    try {
+      const view = renderOverview(previous, client);
+      expect(get).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByText("Изменение капитала за месяц"));
+      expect(await screen.findByText("Уточняем доходы и расходы…")).toBeVisible();
+      expect(get).toHaveBeenCalledWith(90, expect.any(AbortSignal));
+      view.rerender(
+        <MemoryRouter>
+          <MonthOverview pathFor={pathFor} workflow={current} />
+        </MemoryRouter>,
+      );
+      expect(get.mock.calls[0][1].aborted).toBe(true);
+      fireEvent.click(screen.getByText("Изменение капитала за месяц"));
+      expect(await screen.findByText(/Для разбивки нужны снимки/)).toBeVisible();
+      await act(async () => {
+        resolve({
+          reporting_month_id: 90,
+          points: [],
+          windows: [],
+          boundary: "first_snapshot",
+          comparable_months: 0,
+        });
+      });
+      expect(screen.queryByText(/Данные месяца изменились/)).toBeNull();
+      expect(screen.getByRole("link", { name: "Изменение в Портфеле →" })).toHaveAttribute(
+        "href",
+        "/v2/capital?month=91#capital-change-title",
+      );
+    } finally {
+      get.mockRestore();
+    }
+  });
+
+  it("distinguishes a zero card from the mortgage balance, payment and property value", () => {
+    const workflow = makeUiV2Workflow({ monthId: 91 });
+    workflow.checklist = makeUiV2Checklist({ closed: true });
+    if (!workflow.final_review.available) throw new Error("Review missing");
+    const client = overviewClient(91);
+    const cards = makeUiV2Debts({ linkedOnly: true });
+    cards[0].current_balance.amount = "0.00";
+    workflow.final_review.debts_and_property.debt_total = cards[0].current_balance;
+    client.setQueryData(queryKeys.debts(91), cards);
+    renderOverview(workflow, client);
+    const row = screen.getByRole("link", { name: /Долги, кредитка/ });
+    expect(row).toHaveTextContent("Долг по кредитке 0 ₽");
+    expect(row).not.toHaveTextContent(/недвижимость\s*0/);
+    expect(row).toHaveTextContent("Остаток ипотеки 1 700 000 ₽");
+    expect(row).toHaveTextContent("Платёж за месяц 45 000 ₽");
+    expect(row).toHaveTextContent("Стоимость недвижимости 3 500 000 ₽");
+  });
+
+  it("keeps other debts separate and refuses a payment from a different report", () => {
+    const workflow = makeUiV2Workflow({ monthId: 91 });
+    workflow.checklist = makeUiV2Checklist({ closed: true });
+    if (!workflow.final_review.available) throw new Error("Review missing");
+    const client = overviewClient(91);
+    const debts = makeUiV2Debts();
+    debts[0].current_balance.amount = "0.00";
+    workflow.final_review.debts_and_property.debt_total = debts[1].current_balance;
+    workflow.final_review.debts_and_property.debt_row_count = 2;
+    client.setQueryData(queryKeys.debts(91), debts);
+    client.setQueryData(queryKeys.properties(91), [
+      { ...makeUiV2Properties()[0], reporting_month_id: 99 },
+    ]);
+    renderOverview(workflow, client);
+    const row = screen.getByRole("link", { name: /Долги, кредитка/ });
+    expect(row).toHaveTextContent("Долги без ипотеки 120 000 ₽");
+    expect(row).toHaveTextContent("Из них по кредитке 0 ₽");
+    expect(row).toHaveTextContent("Платёж за месяц —");
+    expect(row).not.toHaveTextContent("45 000 ₽");
+  });
+
   it.each([null, "0.00", "0.01"])(
     "shows backend monthly securities result %s without replacing unknown with zero",
     (amount) => {
@@ -358,10 +464,12 @@ describe("Month overview (#1079 stage 2)", () => {
     const workflow = makeUiV2Workflow({ monthId: 91 });
     workflow.checklist = makeUiV2Checklist({ attention: true });
     render(
-      <MemoryRouter>
-        <MonthOverview workflow={workflow} pathFor={pathFor} />
-        <MonthStepStrip checklist={workflow.checklist} closed current="close" pathFor={pathFor} />
-      </MemoryRouter>,
+      <QueryClientProvider client={overviewClient(workflow.month.id)}>
+        <MemoryRouter>
+          <MonthOverview workflow={workflow} pathFor={pathFor} />
+          <MonthStepStrip checklist={workflow.checklist} closed current="close" pathFor={pathFor} />
+        </MemoryRouter>
+      </QueryClientProvider>,
     );
     const brokers = screen.getAllByRole("link", { name: /Брокерские выписки/ });
     expect(brokers).toHaveLength(2);

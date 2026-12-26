@@ -1,10 +1,13 @@
 import { capitalUnavailable } from "../lib/portfolioCoverage";
 import { useQuery } from "@tanstack/react-query";
+import { listDebts } from "../api/debts";
+import { listProperties } from "../api/properties";
 import { getMonthSecuritiesResult } from "../api/monthCloseWorkflow";
 import { type ReactNode, useState } from "react";
 import { Link } from "react-router";
 
 import type {
+  FinalMonthReview,
   MonthChecklist,
   MonthChecklistStep,
   MonthChecklistStepId,
@@ -14,6 +17,10 @@ import type { MoneyValue } from "../api/types";
 import { closeOwnerActionFindings, incompleteMonthCopy } from "../components/month-close/ownerCopy";
 import { PortfolioCoverageNote } from "../components/PortfolioCoverageNote";
 import { formatDate, formatPercent } from "../lib/format";
+import { rub, sumMoneyAmounts } from "../lib/money";
+import { queryKeys } from "../queryClient";
+import { ClosedMonthContributions } from "./CapitalContributions";
+import { isQueryReady } from "./UiV2StateBlocks";
 import { MonthSalaryTax } from "./MonthSalaryTax";
 import styles from "./UiV2MonthOverview.module.css";
 import {
@@ -271,6 +278,7 @@ function LazySecuritiesKpi({ monthId }: { monthId: number }) {
   return (
     <Kpi
       label="Результат бумаг за месяц"
+      extra="По выпискам · без вкладов и физического золота"
       value={query.isPending ? "…" : result?.amount ? moneyWholeDeltaText(result.amount) : "—"}
       title={result?.amount ? moneyText(result.amount) : undefined}
       tone={result?.amount ? moneyTone(result.amount) : "neutral"}
@@ -366,6 +374,7 @@ export function MonthKpis({
       {variant === "overview" && securities ? (
         <Kpi
           label="Результат бумаг за месяц"
+          extra="По выпискам · без вкладов и физического золота"
           title={securities.amount ? moneyText(securities.amount) : undefined}
           value={securities.amount ? moneyWholeDeltaText(securities.amount) : "—"}
           tone={securities.amount ? moneyTone(securities.amount) : "neutral"}
@@ -397,6 +406,73 @@ export function MonthKpis({
         />
       ) : null}
     </dl>
+  );
+}
+
+function ClosedLiabilities({
+  id,
+  totals,
+}: {
+  id: number;
+  totals: FinalMonthReview["debts_and_property"];
+}) {
+  const debts = useQuery({
+    queryKey: queryKeys.debts(id),
+    queryFn: ({ signal }) => listDebts(id, signal),
+    enabled: totals.debt_row_count > 0,
+  });
+  const properties = useQuery({
+    queryKey: queryKeys.properties(id),
+    queryFn: ({ signal }) => listProperties(id, signal),
+    enabled: totals.property_row_count > 0,
+  });
+  // The checklist total includes non-card debts. Only actual card rows can
+  // confirm a zero on a card. Property balances do not include the payment.
+  const rows =
+    isQueryReady(debts) &&
+    debts.data?.length === totals.debt_row_count &&
+    debts.data.every((row) => row.reporting_month_id === id && row.current_balance?.amount) &&
+    sumMoneyAmounts(debts.data.map((row) => row.current_balance.amount)) ===
+      totals.debt_total?.amount
+      ? debts.data
+      : [];
+  const cards = rows.filter((row) => row.debt_type === "credit_card");
+  const payments =
+    isQueryReady(properties) &&
+    properties.data?.length === totals.property_row_count &&
+    properties.data.every((row) => row.reporting_month_id === id && row.monthly_payment?.amount) &&
+    sumMoneyAmounts(properties.data.map((row) => row.mortgage_balance.amount)) ===
+      totals.mortgage_balance?.amount &&
+    sumMoneyAmounts(properties.data.map((row) => row.estimated_value.amount)) ===
+      totals.property_value?.amount
+      ? rub(sumMoneyAmounts(properties.data.map((row) => row.monthly_payment.amount)))
+      : null;
+  function fact(label: string, value: MoneyValue | null, loading = false) {
+    return (
+      <span>
+        {label}{" "}
+        <b title={value ? moneyText(value) : undefined}>
+          {loading ? "…" : moneyWholeText(value, "—")}
+        </b>
+      </span>
+    );
+  }
+  return (
+    <span className={styles.debtFigures}>
+      {totals.debt_row_count > cards.length && fact("Долги без ипотеки", totals.debt_total)}
+      {cards.length > 0 &&
+        fact(
+          cards.length === rows.length ? "Долг по кредитке" : "Из них по кредитке",
+          rub(sumMoneyAmounts(cards.map((row) => row.current_balance.amount))),
+        )}
+      {totals.property_row_count > 0 && (
+        <>
+          {fact("Остаток ипотеки", totals.mortgage_balance)}
+          {fact("Платёж за месяц", payments, properties.isFetching)}
+          {fact("Стоимость недвижимости", totals.property_value)}
+        </>
+      )}
+    </span>
   );
 }
 
@@ -526,6 +602,9 @@ export function MonthOverview({
   const steps = stepsById(checklist);
   const closed = workflow.month.status === "closed";
   const hasExpenses = Boolean(checklist?.expenses.mandatory_items.length);
+  const review = closed && workflow.final_review.available ? workflow.final_review : null;
+  const kpis = review?.kpis;
+  const liabilities = review?.debts_and_property;
   const unfinished = closed
     ? []
     : STEP_ORDER.map((id) => steps.get(id)).filter(
@@ -551,6 +630,19 @@ export function MonthOverview({
   return (
     <div className={styles.overview} data-testid="v2-close-workspace">
       <MonthKpis workflow={workflow} />
+      {kpis?.liquid_capital_net &&
+        kpis.liquid_capital_delta &&
+        workflow.month.snapshot_date &&
+        !capitalUnavailable(kpis.portfolio_source_coverage) &&
+        !capitalUnavailable(kpis.liquid_capital_delta_coverage) && (
+          <ClosedMonthContributions
+            key={workflow.month.id}
+            id={workflow.month.id}
+            date={workflow.month.snapshot_date}
+            end={kpis.liquid_capital_net}
+            change={kpis.liquid_capital_delta}
+          />
+        )}
       <div className={styles.columns} data-side={hasExpenses ? "true" : undefined}>
         <nav aria-label="Разделы месяца" className={styles.checklist}>
           {!closed ? (
@@ -585,6 +677,10 @@ export function MonthOverview({
                   )
                   .map((id) => {
                     const step = steps.get(id);
+                    const debtDetail =
+                      id === "liabilities" &&
+                      liabilities?.available &&
+                      (liabilities.debt_row_count > 0 || liabilities.property_row_count > 0);
                     return (
                       <li key={id}>
                         <Link
@@ -597,9 +693,13 @@ export function MonthOverview({
                             <span className={styles.rowTitle}>
                               {id === "close" && closed ? "Итоги" : MONTH_STEP_COPY[id].label}
                             </span>
-                            <span className={styles.rowHint}>{hintText(step, id, closed)}</span>
+                            {(!debtDetail || !!step?.remark_count) && (
+                              <span className={styles.rowHint}>{hintText(step, id, closed)}</span>
+                            )}
                           </span>
-                          {step ? (
+                          {debtDetail ? (
+                            <ClosedLiabilities id={workflow.month.id} totals={liabilities} />
+                          ) : step ? (
                             <span
                               className={styles.rowFigure}
                               data-unconfirmed={!closed && step.has_templates ? "true" : undefined}

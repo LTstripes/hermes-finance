@@ -43,6 +43,12 @@ export const reasons: Record<string, string> = {
 
 export const assetPartial = (g: Growth) =>
   g.limitations.some((reason) => ["market", "gold", "passive_history"].includes(reason));
+export const reconciled = ({ amounts, limitations }: Growth) =>
+  !limitations.length &&
+  amounts.market != null &&
+  amounts.gold != null &&
+  amounts.valuation_difference != null &&
+  tone(amounts.unexplained) === "neutral";
 const key = (p: GrowthPeriod) => p.end_date.slice(0, 7);
 function calendar(p: GrowthPeriod) {
   const [year, month] = key(p).split("-").map(Number);
@@ -141,8 +147,8 @@ export function HistoryDetail({
 }: {
   period: GrowthPeriod;
   growth: Growth;
-  selected: boolean;
-  reset: () => void;
+  selected?: boolean;
+  reset?: () => void;
 }) {
   const a = growth.amounts;
   const limits = growth.limitations;
@@ -171,11 +177,12 @@ export function HistoryDetail({
         )}
       </div>
       <dl>
-        {row("Личные накопления", a.personal_savings, true)}
         {row("Заработок", a.earned, false, false)}
-        {row("Кэшбэк", a.cashback, false, false)}
-        {row("Прочие поступления", a.other_income, false, false)}
+        {tone(a.cashback) !== "neutral" && row("Кэшбэк", a.cashback, false, false)}
+        {tone(a.other_income) !== "neutral" &&
+          row("Прочие поступления", a.other_income, false, false)}
         {row("Минус расходы", a.expenses, false, false)}
+        {row("Личные накопления", a.personal_savings, true)}
         {row(
           assetPartial(growth) ? "Активы · известная часть" : "Результат активов",
           a.assets_known,
@@ -205,6 +212,7 @@ export function HistoryDetail({
       )}
       {period.seen_only_at_end && <p>Остатки только на конец · {money(period.seen_only_at_end)}</p>}
       {note && <p>Ограничения расчёта — {note}.</p>}
+      {reconciled(growth) && <p>Суммы сходятся.</p>}
       {selected && (limits.includes("market") || limits.includes("market_estimate")) && (
         <Link className={home.link} to={monthReturnsPath(calendar(period), true)}>
           К выпискам за месяц →

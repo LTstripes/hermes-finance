@@ -487,6 +487,43 @@ test("ui-v2 Home investment example and separate cash flow @viewport-owned", asy
     total_actual: rub("131200.00"),
   });
   state.spending = homeSpendingFixture(true);
+  const amounts = {
+    earned: rub("100000.00"),
+    cashback: rub("0.00"),
+    other_income: rub("500.00"),
+    expenses: rub("50000.00"),
+    personal_savings: rub("50500.00"),
+    passive_income: rub("31200.00"),
+    market: rub("-18600.00"),
+    gold: rub("0.00"),
+    assets_known: rub("12600.00"),
+    valuation_difference: rub("0.00"),
+    unexplained: rub("1200.00"),
+    debt_effect: rub("-10000.00"),
+  };
+  const period = {
+    months: 1,
+    start_date: dates[2],
+    end_date: dates[3],
+    start: rub("2739600.00"),
+    end: rub("2803900.00"),
+    change: rub("64300.00"),
+    report: { amounts, limitations: ["unexplained"], first_ahead: null },
+    diary: null,
+    seen_only_at_start: null,
+    seen_only_at_end: null,
+  };
+  await page.route("**/api/analytics/capital-growth-history?reporting_month_id=11", (route) =>
+    route.fulfill({
+      json: {
+        reporting_month_id: 11,
+        points: [period],
+        windows: [],
+        boundary: "first_snapshot",
+        comparable_months: 1,
+      },
+    }),
+  );
   await page.goto("/v2");
   const result = page.getByRole("region", { name: "Результат инвестиций" });
   await expect(page.getByTestId("v2-capital-change")).toContainText("+64 300 ₽");
@@ -505,6 +542,9 @@ test("ui-v2 Home investment example and separate cash flow @viewport-owned", asy
   }
   await page.getByRole("button", { name: /Разбор изменения капитала/ }).click();
   const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText(/Прочие поступления\s*500/);
+  await expect(dialog).toContainText(/Изменение капитала\s*\+64\s300/);
+  await dialog.locator("summary").filter({ hasText: "Почему суммы по активам" }).press("Enter");
   await expect(dialog).toContainText("Охват может различаться");
   await expect(dialog).toHaveCSS("transform", "none");
   await page.screenshot({

@@ -121,6 +121,41 @@ it("keeps a historical report read-only when the diary changes", async () => {
   expect(screen.queryByRole("button")).toBeNull();
 });
 
+it.each([
+  [0, false, "суммы сходятся"],
+  [0, true, "сверка по известным суммам"],
+  [-1, false, "не объяснено −0,01 ₽"],
+] as const)(
+  "distinguishes exact and partial reconciliation from residual %s kopecks (partial=%s)",
+  async (residual, partial, label) => {
+    vi.spyOn(closeExpenses, "read").mockResolvedValue({
+      ...preview,
+      lifecycle: "closed",
+      capital: {
+        start_date: "2025-09-30",
+        end_date: "2025-10-31",
+        start_kopecks: 1000,
+        end_kopecks: 2500,
+        change_kopecks: 1500,
+        report_residual_kopecks: residual,
+        diary_residual_kopecks: null,
+        partial,
+        classes: { deposits: 2000, debts: -500 },
+        steps: [],
+        accounts: [],
+      },
+    });
+    mount(true);
+    const summary = await screen.findByText(/Изменение капитала/, { selector: "summary" });
+    expect(summary).toHaveTextContent(label);
+    fireEvent.click(summary);
+    expect(screen.getByText(/Депозиты до вычета долгов/)).toHaveTextContent(
+      "Депозиты до вычета долгов +20 ₽ · Вклад долгов −5 ₽",
+    );
+    expect(screen.queryByRole("button", { name: /Принять/ })).toBeNull();
+  },
+);
+
 it("rejects a preview for a different month", async () => {
   vi.spyOn(closeExpenses, "read").mockResolvedValue({ ...preview, reporting_month_id: 13 });
   mount();

@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { HomeCapitalStrip } from "./HomeCapitalStrip";
+import { CapitalScope, HomeSavingsInputs } from "./CapitalContributions";
 import { Link } from "react-router";
 import { useDiaryBasis } from "./DiaryBasis";
 import { goldGaps } from "./capitalPerformanceCopy";
@@ -210,20 +211,31 @@ export function HomeGrowthSources({
     >
       <div className={styles.growth}>
         {controls}
+        {comparison.previous && comparison.liquid_capital_net_delta && (
+          <HomeSavingsInputs
+            current={comparison.current}
+            previous={comparison.previous}
+            change={comparison.liquid_capital_net_delta}
+            savings={savings}
+            assets={investments}
+            residual={residual}
+            diary={!!adjusted}
+          />
+        )}
         <dl aria-live="polite">
           <dt>
             Накопления{" "}
             <HelpTip label="Как разделены накопления и инвестиции">
-              Накопления — доходы без пассивных выплат минус внесённые расходы. Переводы между
-              своими счетами не влияют на итог. Пассивный доход в расчёте включает проценты,
-              дивиденды и купоны. Изменение стоимости брокерских счетов рассчитано без повторного
-              учёта этих выплат. Прочерк означает, что оценка пока неизвестна.
+              Личные накопления — доходы без пассивных выплат минус расходы. Переводы между своими
+              счетами и откладывание денег не меняют капитал.
             </HelpTip>
           </dt>
           <dd data-tone={moneyTone(savings)}>{delta(savings)}</dd>
           {passive ? (
             <>
-              <dt>Учтённый пассивный доход</dt>
+              <dt>От активов{partial && " · известная часть"}</dt>
+              <dd data-tone={moneyTone(investments)}>{unknown ? "—" : delta(investments)}</dd>
+              <dt className={styles.growthPart}>Учтённый пассивный доход</dt>
               <dd data-tone={moneyTone(passive)}>{delta(passive)}</dd>
               {[
                 { label: "Переоценка золота", component: gold },
@@ -234,7 +246,7 @@ export function HomeGrowthSources({
                   return null;
                 return (
                   <Fragment key={label}>
-                    <dt>
+                    <dt className={styles.growthPart}>
                       {label}
                       {!component.amount && value && " · известная часть"}
                     </dt>
@@ -258,18 +270,25 @@ export function HomeGrowthSources({
               <dd>{delta(knownBasis, "—")}</dd>
             </>
           ) : null}
-          {moneyTone(residual) !== "neutral" || adjusted ? (
+          {moneyTone(residual) !== "neutral" ? (
             <>
               <dt>Не объяснено</dt>
               <dd>{delta(residual)}</dd>
             </>
           ) : null}
+          <dt className={styles.growthTotal}>
+            Изменение капитала
+            {change.reason_codes.includes("capital_endpoint_coverage_partial") &&
+              " · известная часть"}
+          </dt>
+          <dd
+            className={styles.growthTotal}
+            data-tone={moneyTone(comparison.liquid_capital_net_delta)}
+          >
+            {delta(comparison.liquid_capital_net_delta, "—")}
+          </dd>
         </dl>
-        <p className={styles.note}>
-          «От активов» объясняет изменение капитала по счетам, «Результат инвестиций» показывает
-          выплаты и изменение цены инструментов. Охват может различаться, поэтому складывать эти
-          суммы нельзя.
-        </p>
+        <CapitalScope />
         {diary && (adjusted || diary.status !== "available") ? (
           <p className={styles.note}>
             {adjusted
