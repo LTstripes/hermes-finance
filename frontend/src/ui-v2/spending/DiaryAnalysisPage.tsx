@@ -1,20 +1,13 @@
-import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
-import {
-  type Analysis,
-  type Amount,
-  type Evidence,
-  type Fact,
-  readAnalysis,
-} from "../../api/diaryAnalysis";
+import type { Analysis, Amount, Evidence, Fact } from "../../api/diaryAnalysis";
 import { Select } from "../../components/ui";
-import { spendingApi } from "../../api/spending";
+import type { useAnalysisRead } from "./useAnalysisRead";
 import { formatMoney, formatMoneyDelta, formatMonthKey } from "../../lib/format";
 import sheet from "../ReportSheet.module.css";
 import { UiV2Shell } from "../UiV2Shell";
-import { UiV2Notice, UiV2Skeleton, UiV2WidgetState } from "../UiV2StateBlocks";
-import { currentMonth, spendingPath, rangeText, Section, shortDate, validMonth } from "./common";
+import { UiV2Loading, UiV2Notice, UiV2Skeleton, UiV2WidgetState } from "../UiV2StateBlocks";
+import { currentMonth, spendingPath, rangeText, Section, shortDate } from "./common";
 import { ExpenseHeader, ExpenseTabs, diaryPath, useDiaryContext } from "./ExpenseTabs";
 import { DiaryLife } from "./DiaryLife";
 import styles from "./Spending.module.css";
@@ -331,32 +324,15 @@ function Reconciliation({ data, compare }: { data: Analysis; compare: (value: st
   );
 }
 
-export default function DiaryAnalysisPage() {
+export default function DiaryAnalysisPage({ read }: { read: ReturnType<typeof useAnalysisRead> }) {
   const [params, update] = useSearchParams();
-  const month = params.get("month") ?? currentMonth();
-  const previous = params.get("previous");
-  const invalid =
-    !validMonth(month) ||
-    params.getAll("month").length > 1 ||
-    params.getAll("previous").length > 1 ||
-    (previous !== null && !validMonth(previous));
+  const { month, previous, invalid, category, query, source } = read;
   const context = useDiaryContext(month);
-  const category = params.get("category");
-  const source = useQuery({
-    queryKey: ["spending", "month", month],
-    queryFn: ({ signal }) => spendingApi.month(month, signal),
-    enabled: !invalid && category !== null,
-  });
-  const sourceCategory = source.data?.categories.find((item) => String(item.id) === category)?.name;
+  const sourceCategory =
+    source.data?.month === month
+      ? source.data.categories.find((item) => String(item.id) === category)?.name
+      : undefined;
   const uploaded = useLocation().state?.spending;
-  const query = useQuery({
-    queryKey: ["spending", "analysis", month, previous],
-    queryFn: ({ signal }) => readAnalysis(month, previous, signal),
-    enabled: !invalid,
-    // Payments, imports and the report itself can change on other pages.
-    refetchOnMount: "always",
-    gcTime: 0,
-  });
   const data = query.data;
   return (
     <UiV2Shell
@@ -377,7 +353,7 @@ export default function DiaryAnalysisPage() {
           <UiV2Notice title="Не удалось загрузить разбор" retry={() => void query.refetch()}>
             Проверь подключение к приложению.
           </UiV2Notice>
-        ) : !data || data.month !== month || (category !== null && source.isLoading) ? (
+        ) : !data ? (
           <UiV2Skeleton label="Загружаем разбор" />
         ) : (
           <div key={month} className={sheet.sheet}>
@@ -396,10 +372,16 @@ export default function DiaryAnalysisPage() {
                 update(next, { preventScrollReset: true });
               }}
             />
-            {category !== null && (source.isError || !sourceCategory) ? (
+            {category !== null && source.isPending ? (
+              <UiV2Loading label="Загружаем категорию расходов…" />
+            ) : category !== null && (source.isError || !sourceCategory) ? (
               <UiV2Notice
-                title="Категория недоступна"
-                retry={source.isError ? () => void source.refetch() : undefined}
+                title={source.isError ? "Не удалось загрузить категорию" : "Категория недоступна"}
+                retry={
+                  source.isError || source.data?.month !== month
+                    ? () => void source.refetch()
+                    : undefined
+                }
               >
                 <Link to={`${spendingPath}/analysis?month=${month}`}>Все категории →</Link>
               </UiV2Notice>

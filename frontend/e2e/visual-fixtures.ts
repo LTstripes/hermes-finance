@@ -586,6 +586,20 @@ export function syntheticApiResponse(
   const spending = spendingVisualResponse(url, method, state);
   if (spending) return spending;
   const path = url.pathname;
+  if (path === "/api/returns/investment-results/monthly" && method === "GET") {
+    const params = url.searchParams;
+    return {
+      json: params.getAll("reporting_month_id").map((id) =>
+        investmentResultsFixture({
+          reportingMonthId: Number(id),
+          months: [1],
+          view: "summary",
+          scopes: params.getAll("scope"),
+          assetClasses: params.getAll("asset_class") as InvestmentAssetClass[],
+        }),
+      ),
+    };
+  }
   if (path === "/api/returns/investment-results" && method === "GET") {
     const params = url.searchParams;
     const months = params.getAll("months").map(Number) as InvestmentMonths[];

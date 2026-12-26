@@ -302,6 +302,8 @@ it("uses the exact month and preserves the selected month in income navigation",
   show("?month=7&from=monthly-close-v2&monthId=7&step=future_payouts&scope=synthetic#target");
   await openDetails();
   expect(getMonth).toHaveBeenCalledWith(7);
+  expect(listAccounts).toHaveBeenCalledTimes(1);
+  expect(listInstruments).toHaveBeenCalledTimes(1);
   expect(screen.getByRole("link", { name: "Вернуться к закрытию" })).toHaveAttribute(
     "href",
     "/v2/close?month=7&step=future_payouts",
@@ -361,6 +363,31 @@ it("does not call the provider on mount; local calendar loads without preview", 
   expect(applyPayouts).not.toHaveBeenCalled();
   // Preview is still idle: explicit button is required.
   expect(screen.getByRole("button", { name: "Проверить выплаты T-Invest" })).toBeInTheDocument();
+});
+
+it("shows payments while status is pending and ignores it after a report change", async () => {
+  let finish!: (value: Awaited<ReturnType<typeof getPayoutRefreshStatus>>) => void;
+  vi.mocked(getPayoutRefreshStatus)
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    )
+    .mockResolvedValueOnce({ reporting_month_id: 8, positions_changed: 0, items: [] });
+  show("?month=7");
+  const calendar = await screen.findByRole("table", { name: /^Выплаты/ });
+  expect(calendar).toBeVisible();
+  expect(screen.getByText(/Уточняем дату прогноза/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Обновить прогноз Т-Инвест" })).toBeDisabled();
+  vi.mocked(listPayoutCalendar).mockResolvedValueOnce([]);
+  fireEvent.change(screen.getByLabelText("Отчётный месяц"), { target: { value: "8" } });
+  await screen.findByRole("button", { name: "Перечитать календарь" });
+  await act(async () => finish({ reporting_month_id: 7, positions_changed: 999, items: [] }));
+  expect(screen.queryByRole("table", { name: /^Выплаты/ })).toBeNull();
+  expect(screen.queryByText(/999/)).toBeNull();
+  expect(screen.getByLabelText("Отчётный месяц")).toHaveValue("8");
+  expect(applyPayouts).not.toHaveBeenCalled();
+  expect(previewPayouts).not.toHaveBeenCalled();
 });
 
 it("runs explicit preview, then cancel leaves no write, confirm applies and rereads", async () => {

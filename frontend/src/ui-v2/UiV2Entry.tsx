@@ -7,6 +7,9 @@ import { Navigate, useLocation, useSearchParams, useParams } from "react-router"
 import { ReturnsMonthRedirect } from "./returns/ReturnsMonthRedirect";
 import { validIsin } from "./returns/navigation";
 import { readDisplayNames } from "./returns/dashboard";
+import { instrumentCardQuery } from "./returns/cards";
+import { usePortfolioRead } from "./portfolio/usePortfolioRead";
+import { useAnalysisRead } from "./spending/useAnalysisRead";
 import { getHomeSummary } from "./returns/homeSummary";
 import { headlineKey, isUnfilteredOverviewParams, overviewQuery } from "./returns/overall";
 import { useReturnsInvalidated } from "./returns/useReturnsInvalidated";
@@ -90,6 +93,7 @@ function SuspenseFrame({ children }: { children: ReactNode }) {
 }
 
 export function UiV2PayoutForecastEntry() {
+  useQuery(incomeMonths);
   return (
     <SuspenseFrame>
       <UiV2PayoutForecastPage />
@@ -135,15 +139,20 @@ export function UiV2ReturnsAccountEntry() {
 const AssetResult = lazy(() => import("./returns/AssetResult"));
 const PortfolioResults = lazy(() => import("./portfolio/PortfolioResults"));
 
+function PortfolioResultsEntry() {
+  const read = usePortfolioRead();
+  return (
+    <SuspenseFrame>
+      <PortfolioResults read={read} />
+    </SuspenseFrame>
+  );
+}
+
 export function UiV2ReturnsEntry() {
   const location = useLocation();
   const [params] = useSearchParams();
   if ((!location.search && !location.hash) || params.get("view") === "results")
-    return (
-      <SuspenseFrame>
-        <PortfolioResults />
-      </SuspenseFrame>
-    );
+    return <PortfolioResultsEntry />;
   if (params.get("view") === "portfolio")
     return (
       <SuspenseFrame>
@@ -210,6 +219,8 @@ function ReturnsOverviewEntry({ unfiltered }: { unfiltered: boolean }) {
 }
 
 export function UiV2ReturnsInstrumentEntry() {
+  const { isin } = useParams();
+  useQuery(instrumentCardQuery(isin ?? ""));
   return (
     <SuspenseFrame>
       <UiV2ReturnsInstrumentPage accountLabels={readDisplayNames()} />
@@ -330,16 +341,25 @@ export function UiV2IncomeEntry() {
   );
 }
 
+function AnalysisEntry() {
+  const read = useAnalysisRead();
+  return (
+    <SuspenseFrame>
+      <DiaryAnalysisPage read={read} />
+    </SuspenseFrame>
+  );
+}
+
 export function SpendingEntry({
   screen,
 }: {
   screen: "month" | "import" | "rules" | "reserve" | "analysis";
 }) {
+  if (screen === "analysis") return <AnalysisEntry />;
   const Page = {
     month: SpendingPage,
     import: SpendingImportPage,
     rules: SpendingRulesPage,
-    analysis: DiaryAnalysisPage,
     reserve: SpendingReservePage,
   }[screen];
   return (

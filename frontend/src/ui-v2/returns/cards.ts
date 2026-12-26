@@ -1,3 +1,4 @@
+import { queryOptions } from "@tanstack/react-query";
 import { apiRequest } from "../../api/client";
 import type { InstrumentMetric } from "../../api/sourceReturns";
 import {
@@ -313,6 +314,15 @@ export type Income = {
   }[];
   reason_codes: string[];
 };
+export function instrumentCardQuery(isin: string, revision = 0) {
+  return queryOptions({
+    queryKey: ["returns", "instrument-card", isin, revision],
+    queryFn: ({ signal }) => getInstrumentCard(isin, signal),
+    enabled: validIsin(isin),
+    staleTime: 5 * 60 * 1000,
+  });
+}
+
 export async function getInstrumentCard(isin: string, signal: AbortSignal) {
   if (!validIsin(isin)) throw new Error("Invalid instrument identity");
   const value = await apiRequest<InstrumentCard>(

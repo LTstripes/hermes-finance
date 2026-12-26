@@ -2,6 +2,7 @@
 
 from collections import Counter, defaultdict
 from datetime import date
+from decimal import Decimal
 
 from sqlalchemy import select
 
@@ -145,6 +146,22 @@ def _part(metric, *, blocked=()):
     )
 
 
+def _security_closed(row, month, end):
+    # A missing position, a zero value or a sale alone cannot prove closure.
+    check = row.reconciliation
+    if not check or month.snapshot_date < end or row.reasons or row.snapshot_conflict:
+        return None
+    if check["closing_basis"] == "proved_closed":
+        return True
+    if (
+        check["closing_quantity"] is not None
+        and Decimal(check["closing_quantity"]) > 0
+        and "snapshot_return_quantity_conflict" not in check["reason_codes"]
+    ):
+        return False
+    return None
+
+
 def _security(row, source, inputs, start, end, transfers):
     item = row.item
     instrument = inputs.catalogue.get(row.instrument_id)
@@ -181,11 +198,16 @@ def _security(row, source, inputs, start, end, transfers):
     clean = summary["total_result"]
     booked = summary["payouts"]
     assumptions = item.get("known_result", {}).get("assumptions", ())
+    reasons = {*clean["reason_codes"], *assumptions}
+    if "clean_valuation_incomplete" in reasons:
+        for boundary in ("opening_value", "closing_value"):
+            if item.get(boundary, {}).get("value") is None:
+                reasons.add(f"clean_{boundary}_missing")
     result = amount(
         clean["known_kopecks"],
         partial=clean["value"] is None,
         estimate=bool(assumptions),
-        reasons=(*clean["reason_codes"], *assumptions),
+        reasons=reasons,
     )
     payouts = amount(
         booked["known_kopecks"],
@@ -207,6 +229,7 @@ def _security(row, source, inputs, start, end, transfers):
         "instrument_id": row.instrument_id,
         "snapshot_id": row.snapshot.id if row.snapshot else None,
         "isin": row.isin,
+        "closed": _security_closed(row, inputs.month, end),
         "period": returns_view.bounds(*row.period) if item else None,
         "valuation_date": row.period[1]
         if item.get("closing_value", {}).get("value") is not None
@@ -307,6 +330,7 @@ def _securities(session, inputs, start, end, gaps, scopes):
                 "instrument_id": snap.instrument_id,
                 "snapshot_id": snap.id,
                 "isin": None,
+                "closed": None,
                 "period": None,
                 "valuation_date": None,
                 "price_date": snap.price_date,
@@ -343,6 +367,7 @@ def _deposit(item, overlap, *, incomplete):
         "instrument_id": None,
         "snapshot_id": int(item["id"].removeprefix("deposit:")),
         "isin": None,
+        "closed": None,
         "period": item["period"],
         "valuation_date": None,
         "price_date": None,
@@ -378,6 +403,7 @@ def _gold(inputs, key, start, end, overlap):
         value = None
     snapshot = inputs.current.get(key)
     valuation_date = None
+    closed = None
     estimates = set()
     if period:
         # Evaluate the same dated prefix, never the history's latest fees.
@@ -388,6 +414,15 @@ def _gold(inputs, key, start, end, overlap):
             period["end"],
         )
         metric = clean_gold_metric(observed)
+        if period["end"] == end and not reasons and observed["valuation_kopecks"] is not None:
+            if observed["valuation_basis"] == "owner_declared_zero_quantity":
+                if not snapshot and any(
+                    e["side"] == "SELL" and e["event_date"] <= end.isoformat()
+                    for e in history["declaration"]["events"]
+                ):
+                    closed = True
+            else:
+                closed = False
         estimates = {"gold_amount_derived", "gold_separate_fees_unknown"}.intersection(
             metric["reason_codes"]
         )
@@ -408,6 +443,7 @@ def _gold(inputs, key, start, end, overlap):
         "instrument_id": instrument_id,
         "snapshot_id": snapshot.id if snapshot else None,
         "isin": None,
+        "closed": closed,
         "period": period,
         "valuation_date": valuation_date,
         "price_date": snapshot.price_date if snapshot else None,

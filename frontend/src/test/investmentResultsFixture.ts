@@ -1,6 +1,7 @@
 import type {
   InvestmentAmount,
   InvestmentBreakdown,
+  InvestmentInstrument,
   InvestmentMonths,
   InvestmentPosition,
   InvestmentResults,
@@ -68,6 +69,7 @@ function sampleWindow(months: InvestmentMonths, selection: InvestmentSelection):
           id: `${scope}:${isin}`,
           label,
           isin,
+          closed: false,
           asset_class: number % 2 ? "bond" : "stock",
           account: scope,
           scope,
@@ -105,6 +107,20 @@ function sampleWindow(months: InvestmentMonths, selection: InvestmentSelection):
   const instruments = group(
     (row) => `isin:${row.isin}`,
     (row) => row.label,
+  ).map<InvestmentInstrument>((row) => {
+    const value = BigInt(known(row.totals.result));
+    return {
+      ...row,
+      sign: value > 0n ? "positive" : value < 0n ? "negative" : "zero",
+      rank_eligible: true,
+      closed: false,
+    };
+  });
+  const signCounts = { positive: 0, negative: 0, zero: 0, unknown: 0 };
+  for (const row of instruments) signCounts[row.sign]++;
+  const classes = group(
+    (row) => row.asset_class,
+    (row) => row.asset_class,
   );
   const leaders = [1n, -1n].flatMap((sign) => {
     const value = (row: InvestmentBreakdown) => BigInt(known(row.totals.result)) * sign;
@@ -123,6 +139,8 @@ function sampleWindow(months: InvestmentMonths, selection: InvestmentSelection):
     months,
     period,
     totals: subtotal(positions),
+    class_results: Object.fromEntries(classes.map((row) => [row.id, row.totals.result])),
+    sign_counts: signCounts,
     leaders,
     missing_closed_months: months === 12 ? [end(11).slice(0, 7)] : [],
     reason_codes: [
@@ -146,10 +164,7 @@ function sampleWindow(months: InvestmentMonths, selection: InvestmentSelection):
             (row) => row.account,
             (row) => `Счёт ${row.account_id}`,
           ),
-          classes: group(
-            (row) => row.asset_class,
-            (row) => row.asset_class,
-          ),
+          classes,
         }),
   };
 }

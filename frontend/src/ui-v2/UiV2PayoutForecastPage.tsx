@@ -400,28 +400,32 @@ function PayoutForecastTool({
       setSavedConflict(null);
       setDiagnosticsPending(true);
       try {
-        const [
-          freshMonth,
-          accountRows,
-          instrumentRows,
-          positionRows,
-          [calendarRead, refreshRead],
-          expectedRows,
-        ] = await Promise.all([
-          getMonth(target),
-          listAccounts(),
-          listInstruments({ active: true }),
-          listPositions(target),
-          Promise.allSettled([
-            fromDate
+        // The status supplies the date and caveats, not the calendar amounts.
+        const statusRead = getPayoutRefreshStatus(target).catch(() => null);
+        const [freshMonth, accountRows, instrumentRows, positionRows, calendarRead, expectedRows] =
+          await Promise.all([
+            getMonth(target),
+            // The neighbouring statement form observes these same catalogues.
+            // Share in-flight GETs but still reread on an explicit refresh.
+            client.fetchQuery({
+              queryKey: queryKeys.accounts,
+              queryFn: ({ signal }) => listAccounts(signal),
+              staleTime: 0,
+            }),
+            client.fetchQuery({
+              queryKey: queryKeys.activeInstruments,
+              queryFn: ({ signal }) => listInstruments({ active: true }, signal),
+              staleTime: 0,
+            }),
+            listPositions(target),
+            (fromDate
               ? listPayoutCalendar(target, targetVersion, undefined, currentForecast, fromDate)
               : currentForecast && targetVersion === "v1"
                 ? listPayoutCalendar(target, targetVersion, undefined, true)
-                : listPayoutCalendar(target, targetVersion),
-            getPayoutRefreshStatus(target),
-          ]),
-          listExpectedFlows(target, targetVersion),
-        ]);
+                : listPayoutCalendar(target, targetVersion)
+            ).catch(() => null),
+            listExpectedFlows(target, targetVersion),
+          ]);
         if (!alive.current || generation !== readGeneration.current) return;
         if (
           freshMonth.id !== target ||
@@ -434,6 +438,7 @@ function PayoutForecastTool({
           setInstruments([]);
           setPositions([]);
           setCalendar([]);
+          setCalendarLoaded(false);
           setRefreshStatus(null);
           setExpectedCount(null);
           return;
@@ -442,27 +447,21 @@ function PayoutForecastTool({
         setAccounts(accountRows);
         setInstruments(instrumentRows);
         setPositions(positionRows);
-        if (calendarRead.status === "fulfilled") {
-          setCalendar(calendarRead.value);
+        setExpectedCount(expectedRows.length);
+        if (calendarRead) {
+          setCalendar(calendarRead);
           setCalendarStart(fromDate);
           setCalendarLoaded(true);
+          setRefreshStatus(null);
         }
+        const refreshRead = await statusRead;
+        if (!alive.current || generation !== readGeneration.current) return;
         // Date and status must describe the same successful calendar read.
-        if (calendarRead.status === "fulfilled") {
-          setRefreshStatus(
-            refreshRead.status === "fulfilled" && refreshRead.value.reporting_month_id === target
-              ? refreshRead.value
-              : null,
-          );
-        }
-        if (
-          calendarRead.status === "rejected" ||
-          refreshRead.status === "rejected" ||
-          (refreshRead.status === "fulfilled" && refreshRead.value.reporting_month_id !== target)
-        ) {
+        if (calendarRead && refreshRead?.reporting_month_id === target)
+          setRefreshStatus(refreshRead);
+        if (!calendarRead || refreshRead?.reporting_month_id !== target) {
           setContextError("Не удалось перечитать сохранённый прогноз или его состояние.");
         }
-        setExpectedCount(expectedRows.length);
         setSelectedPositionId((current) =>
           positionRows.some((row) => String(row.id) === current)
             ? current
@@ -520,7 +519,7 @@ function PayoutForecastTool({
         if (alive.current && generation === readGeneration.current) setLoadingContext(false);
       }
     },
-    [currentForecast, setCalendar, fromDate],
+    [client, currentForecast, setCalendar, fromDate],
   );
 
   useEffect(() => {
@@ -1014,7 +1013,9 @@ function PayoutForecastTool({
   const forecastDate = refreshStatus?.forecast_as_of;
   const dateLabel = forecastDate
     ? `Последний прогноз: ${formatDate(forecastDate)}.`
-    : "Дата последнего прогноза неизвестна.";
+    : loadingContext
+      ? "Уточняем дату прогноза…"
+      : "Дата последнего прогноза неизвестна.";
   const attention: string[] = [];
   if (contextError || automatic?.status === "error") {
     attention.push(
@@ -1127,6 +1128,9 @@ function PayoutForecastTool({
     return (
       <div className="inline-alert inline-alert--error" role="alert">
         Получен результат другого месяца. Обнови данные.
+        <Button type="button" disabled={loadingContext} onClick={reloadCalendar}>
+          Перечитать календарь
+        </Button>
       </div>
     );
   }
@@ -1199,7 +1203,7 @@ function PayoutForecastTool({
             monthId={month.id}
             closed={readOnly}
             current={currentForecast}
-            disabled={applying}
+            disabled={applying || loadingContext}
             onBusyChange={onApplyingChange}
             onCalendarRead={(rows, freshStatus) => {
               if (fromDate) {

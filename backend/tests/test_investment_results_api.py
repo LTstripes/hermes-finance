@@ -39,8 +39,8 @@ from hermes_finance.persistence import (
 from hermes_finance.services.clean_instrument_return import project_clean_analysis
 from hermes_finance.services.in_kind_boundary_coverage import create_in_kind_movement
 from hermes_finance.services.investment_reconciliation import Holding
-from hermes_finance.services.investment_result_positions import _security
-from hermes_finance.services.investment_results import _leaders
+from hermes_finance.services.investment_result_positions import _security, amount
+from hermes_finance.services.investment_results import _instrument_rows, _leaders
 from hermes_finance.services.reporting_months import create_reporting_month
 from hermes_finance.services.source_intake import save_intake
 from hermes_finance.statement_import.mybroker import NS
@@ -70,6 +70,24 @@ def _known(row, key="result"):
 
 
 def _check_sums(window):
+    assert window["class_results"] == {
+        row["id"]: row["totals"]["result"] for row in window["classes"]
+    }
+    counts = dict.fromkeys(("positive", "negative", "zero", "unknown"), 0)
+    for row in window["instruments"]:
+        raw = _known(row)
+        value = int(raw) if raw is not None else None
+        assert row["sign"] == (
+            "unknown"
+            if value is None
+            else "zero"
+            if not value
+            else "positive"
+            if value > 0
+            else "negative"
+        )
+        counts[row["sign"]] += 1
+    assert counts == window["sign_counts"]
     for key in window["totals"]:
         for breakdown in ("classes", "accounts", "instruments", "positions"):
             known = [_known(r, key) for r in window[breakdown] if _known(r, key) is not None]
@@ -131,6 +149,62 @@ def test_only_closed_reports_strict_selection_and_empty_history(db):
     assert snapshot(db) == before
 
 
+def test_monthly_chart_matches_standalone_reads_for_one_snapshot(database):
+    for month in (1, 3, 4):
+        save(database, month)
+    with database.session_factory() as session:
+        bank = Account(name="Savings", account_type="savings")
+        session.add(bank)
+        session.flush()
+        selection = {"scope": f"account:{bank.id}", "asset_class": "deposit"}
+        for n in range(1, 13):
+            month = _month(session, n)
+            if n != 2:
+                _placement(session, bank, month, 0 if n == 3 else n)
+            month.status = "closed"
+        session.commit()
+    route = ROUTE + "/monthly"
+    before = snapshot(database)
+    with TestClient(create_app(database)) as client:
+        ids = list(range(12, 0, -1))
+        for filters in ({}, selection):
+            params = {"reporting_month_id": ids, **filters}
+            batch = client.get(route, params=params)
+            assert batch.status_code == 200, batch.text
+            assert batch.headers["cache-control"] == "no-store"
+            assert batch.json() == [
+                client.get(
+                    ROUTE,
+                    params={"reporting_month_id": n, "months": 1, "view": "summary", **filters},
+                ).json()
+                for n in ids
+            ]
+            assert client.get(route, params=params).json() == batch.json()
+        assert _known(batch.json()[-3]["windows"][0]) == "0"
+        assert _known(batch.json()[-2]["windows"][0]) is None
+    assert snapshot(database) == before
+
+
+def test_monthly_chart_rejects_invalid_incomplete_and_duplicate_selections(db):
+    with db.session_factory() as session:
+        _month(session).status = "closed"
+        _month(session, 5)
+        session.commit()
+    route = ROUTE + "/monthly"
+    with TestClient(create_app(db)) as client:
+        for ids in ([], [0], [2**63], [1, 1], [1, 2], list(range(1, 14))):
+            assert client.get(route, params={"reporting_month_id": ids}).status_code == 422
+        for bad in (
+            "scope=invalid",
+            "asset_class=stock&asset_class=stock",
+            "months=1",
+            "view=detail",
+        ):
+            assert client.get(f"{route}?reporting_month_id=1&{bad}").status_code == 422
+        assert client.get(route, params={"reporting_month_id": [1, 42]}).status_code == 404
+        assert client.post(route).status_code == 405
+
+
 def test_placement_identity_actual_receipts_and_month_quarter_year(db):
     with db.session_factory() as session:
         active = Account(name="Savings", account_type="savings")
@@ -162,7 +236,17 @@ def test_placement_identity_actual_receipts_and_month_quarter_year(db):
             assert group["totals"]["result"]["coverage"] == "partial"
             assert "deposit_snapshot_missing" in group["totals"]["payouts"]["reason_codes"]
         assert _known(earlier) == "100"
+        assert y["sign_counts"] == {"positive": 13, "negative": 0, "zero": 1, "unknown": 0}
+        assert all(r["closed"] is None and not r["rank_eligible"] for r in y["instruments"])
+        # A placement is one dated receipt. Two on the same account remain two.
+        bars = [_read(client, i, months=1, view="summary")[0] for i in range(1, 13)]
         for window in (m, q, y):
+            items = bars[-window["months"] :]
+            assert sum(int(_known(b, "payouts")) for b in items) == int(_known(window))
+            assert (
+                sum(b["sign_counts"]["positive"] for b in items)
+                == window["sign_counts"]["positive"]
+            )
             _check_sums(window)
     assert snapshot(db) == before
 
@@ -198,6 +282,49 @@ def test_independent_statement_windows_across_calendar_gap_and_zero_month(databa
         assert len(year["missing_closed_months"]) == 11
         assert _known(year, "payouts") is None
         assert not month["leaders"]
+
+
+@pytest.mark.parametrize("september_closed", [True, False])
+def test_direct_windows_vs_same_filtered_monthly_chart(database, september_closed):
+    # One stock, no cash flows or trades. September loses 18 RUB.
+    marks = [100, 101, 102, 103, 104, 105, 106, 107, 108, 90, 110, 130, 130]
+    closed = []
+    for n in range(1, 13):
+        save(database, n, stock=("1", "1", str(marks[n - 1]), str(marks[n])), bond=None, trades=())
+    with database.session_factory() as session:
+        for n in range(1, 13):
+            report = _month(session, n)
+            if n != 9 or september_closed:
+                report.status = "closed"
+                closed.append(report.id)
+        session.commit()
+    before = snapshot(database)
+    selection = {"scope": "account:1", "asset_class": "stock"}
+    with TestClient(create_app(database)) as client:
+        bars = [_read(client, m, months=1, view="summary", **selection)[0] for m in closed]
+        windows = _read(client, closed[-1], months=[1, 3, 12], **selection)
+        for window, expected in zip(windows, [0, 4000, 3000], strict=True):
+            _check_sums(window)
+            (paper,) = window["instruments"]
+            assert paper["id"] == f"isin:{ISIN}" and paper["rank_eligible"]
+            assert _known(window) == _known(window, "price_change") == str(expected)
+            assert window["totals"]["result"]["coverage"] == "complete"
+            start, end = window["period"]["start"], window["period"]["end"]
+            items = [b for b in bars if start < b["period"]["end"] <= end]
+            assert items[0]["period"]["start"] == start and items[-1]["period"]["end"] == end
+            assert all(_known(b, "payouts") == "0" for b in items)
+            known = sum(int(_known(b)) for b in items)
+            if not september_closed and window["months"] == 12:
+                assert window["missing_closed_months"] == ["2030-09"]
+                assert len(items) == 11 and known == 4800
+                assert _known(window, "payouts") is None
+            else:
+                assert not window["missing_closed_months"] and len(items) == window["months"]
+                assert known == expected
+                assert all(
+                    a["period"]["end"] == b["period"]["start"] for a, b in zip(items, items[1:])
+                )
+    assert snapshot(database) == before
 
 
 def test_missing_security_data_is_not_an_inapplicable_price_component(db):
@@ -281,25 +408,24 @@ def test_redemption_offsets_the_purchase_once_and_is_never_a_coupon():
 
 def test_two_leaders_per_sign_and_signed_remainder_exclude_partial_from_ranking():
     period = {"start": "2030-03-31", "end": "2030-04-30"}
-    groups, rows = [], []
+    rows = []
     for index, value in enumerate([100, 100, 100, -50, -60, -30, -401, 0, None]):
         ref = str(index)
-        groups.append(
+        result = amount(value, partial=value == -401)
+        rows.append(
             {
                 "id": ref,
                 "label": ref,
-                "position_ids": [ref],
-                "totals": {
-                    "result": {
-                        "known_kopecks": str(value) if value is not None else None,
-                        "estimate": False,
-                        "coverage": "partial" if value == -401 else "complete",
-                    }
-                },
+                "isin": None,
+                "period": period,
+                "closed": None,
+                "totals": dict.fromkeys(("result", "payouts", "price_change"), result),
             }
         )
-        rows.append({"id": ref, "period": period})
-    leaders, rest = _leaders(list(reversed(groups)), rows, period)
+    groups = list(_instrument_rows(rows, period))
+    assert [r["sign"] for r in groups[-3:]] == ["negative", "zero", "unknown"]
+    assert [r["rank_eligible"] for r in groups[-3:]] == [False, True, False]
+    leaders, rest = _leaders(list(reversed(groups)))
     assert [r["id"] for r in leaders] == ["0", "1", "4", "3"]
     assert rest == {"amount_kopecks": "-331", "count": 4, "unranked_count": 1}
     assert sum(int(r["amount_kopecks"]) for r in leaders) + int(rest["amount_kopecks"]) == -241
@@ -384,12 +510,18 @@ def test_sale_and_remaining_position_across_two_accounts_reconcile_with_card(dat
         assert _known(period, "payouts") == "0"
         (paper,) = period["instruments"]
         assert _known(paper) == summary["total_result"]["value"]
+        assert paper["closed"] is False and paper["rank_eligible"]
+        assert compact["sign_counts"] == {"positive": 1, "negative": 0, "zero": 0, "unknown": 0}
+        assert compact["class_results"]["stock"]["known_kopecks"] == "5000"
         assert len(paper["position_ids"]) == len(period["accounts"]) == 2
         assert [r["amount_kopecks"] for r in compact["leaders"]] == ["5000"]
         assert compact["others"]["amount_kopecks"] is None
         assert sorted(_known(p) for p in period["positions"]) == ["2000", "3000"]
         (single,) = _read(client, months=1, scope=f"account:{other}", asset_class="stock")
         assert _known(single) == "3000" and len(single["accounts"]) == 1
+        (sold,) = _read(client, months=1, scope="account:1", asset_class="stock")
+        assert _known(sold) == "2000" and sold["instruments"][0]["closed"] is True
+        assert sold["sign_counts"] == compact["sign_counts"]
         _check_sums(period)
         _check_sums(single)
     assert snapshot(database) == before
@@ -442,6 +574,7 @@ def test_stale_price_on_one_account_preserves_only_comparable_sibling(database):
         assert _known(period) == _known(paper) == _known(paper, "price_change") == "3000"
         assert _known(paper, "payouts") == "0"
         assert paper["totals"]["result"]["coverage"] == "partial"
+        assert paper["sign"] == "positive" and not paper["rank_eligible"]
         assert "position_result_date_mismatch" in paper["totals"]["result"]["reason_codes"]
         assert not period["leaders"] and period["others"]["amount_kopecks"] == "3000"
         _check_sums(period)
@@ -454,6 +587,13 @@ def test_missing_opening_keeps_actual_receipts_without_shortening_the_price_peri
         assert _known(window, "price_change") is None
         assert _known(window) == _known(window, "payouts") == "17402"
         assert window["totals"]["result"]["coverage"] == "partial"
+        assert "clean_opening_value_missing" in window["totals"]["result"]["reason_codes"]
+        assert "clean_closing_value_missing" not in window["totals"]["result"]["reason_codes"]
+        assert window["sign_counts"]["positive"] == 1
+        assert not window["instruments"][0]["rank_eligible"]
+        (bar,) = _read(client, months=1, view="summary", asset_class="stock")
+        assert _known(bar) == "37402" and _known(bar, "payouts") == "17402"
+        assert _known(bar, "price_change") == "20000"
         assert window["totals"]["payouts"]["coverage"] == "partial"
         assert not window["leaders"] and window["others"]["amount_kopecks"] == "17402"
         for row in window["positions"]:
@@ -574,6 +714,78 @@ def _confirm_gold(session, account, instrument, month, fee_state):
     )
 
 
+def test_gold_sale_and_interest_use_same_class_amounts_in_period_and_bars(db):
+    with db.session_factory() as session:
+        savings = Account(name="Savings", account_type="savings")
+        account = Account(name="Metal", account_type="other")
+        metal = Instrument(name="Gold", instrument_type="gold")
+        session.add_all([savings, account, metal])
+        session.commit()
+        for n in range(1, 13):
+            report = _month(session, n)
+            if n < 12:
+                _position(
+                    session,
+                    report,
+                    account_id=account.id,
+                    instrument_id=metal.id,
+                    quantity="1",
+                    price=str(100 + n),
+                )
+            _placement(session, savings, report, 1)
+            report.status = "closed"
+        session.commit()
+        confirm(
+            session,
+            dict(
+                account_id=account.id,
+                instrument_id=metal.id,
+                expected_revision=0,
+                covered_from="2030-01-01",
+                covered_to="2030-12-31",
+                complete=True,
+                zero_start=True,
+                current_quantity="0",
+                current_quantity_date="2030-12-31",
+                provenance_reference="synthetic",
+                events=[
+                    dict(
+                        event_id=side,
+                        event_date=day,
+                        side=side,
+                        grams="1",
+                        amount_basis="actual",
+                        amount_rub=value,
+                        fee_state="known_zero",
+                    )
+                    for side, day, value in [
+                        ("BUY", "2030-01-07", "100.00"),
+                        ("SELL", "2030-12-17", "109.00"),
+                    ]
+                ],
+            ),
+        )
+    with TestClient(create_app(db)) as client:
+        bars = [_read(client, n, months=1, view="summary")[0] for n in range(1, 13)]
+        windows = _read(client, 12, months=[1, 3, 12])
+        # December sale 109 vs November mark 111, September mark 109, January buy 100.
+        for window, gold_result in zip(windows, [-200, 0, 900], strict=True):
+            _check_sums(window)
+            n = window["months"]
+            assert window["totals"]["result"]["coverage"] == "complete"
+            assert _known(window) == str(gold_result + n)
+            assert _known(window, "payouts") == str(n)
+            assert _known(window, "price_change") == str(gold_result)
+            assert sum(int(_known(bar)) for bar in bars[-n:]) == int(_known(window))
+            gold = next(r for r in window["instruments"] if r["id"].startswith("gold:"))
+            assert gold["closed"] is True and gold["rank_eligible"]
+            for kind, result in (("gold", gold_result), ("deposit", n)):
+                assert window["class_results"][kind]["known_kopecks"] == str(result)
+                assert (
+                    sum(int(b["class_results"][kind]["known_kopecks"]) for b in bars[-n:]) == result
+                )
+
+
 @pytest.mark.parametrize("source", ["gold", "broker"])
 def test_future_source_does_not_change_earlier_interest_or_coverage(db, source):
     with db.session_factory() as session:
@@ -684,6 +896,11 @@ def test_gold_history_keeps_its_actual_date_and_counts_only_comparable_evidence(
         assert _known(year) == "400"
         if day == 30:
             assert _known(metal) == _known(month, "price_change") == "3000"
+            assert month["sign_counts"]["positive"] == 2
+            assert month["class_results"]["gold"]["estimate"]
+            assert metal["closed"] is False
+            assert year["sign_counts"]["unknown"] == 1
+            assert year["class_results"]["gold"]["known_kopecks"] is None
             assert metal["totals"]["result"]["estimate"]
             assert month["totals"]["result"]["estimate"]
             assert "gold_separate_fees_unknown" in metal["totals"]["price_change"]["reason_codes"]
