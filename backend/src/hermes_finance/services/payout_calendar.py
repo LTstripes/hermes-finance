@@ -211,9 +211,8 @@ def _merged_payout_calendar(
     actual_states = future_states(session, reporting_month_id)
     unresolved_dates: set[date] = set()
     for (kind, ident), state in actual_states.items():
-        if state == "unresolved":
-            row = session.get(AppliedProviderPayout if kind == "app" else ExpectedCashFlow, ident)
-            day = row.payment_date if kind == "app" else row.expected_date
+        if kind == "app" and state == "unresolved":
+            day = session.get(AppliedProviderPayout, ident).payment_date
             if start <= day < end_exclusive:
                 unresolved_dates.add(day)
 
@@ -323,10 +322,12 @@ def _merged_payout_calendar(
 
     items: list[MergedPayoutCalendarItem] = []
     for flow, account_name, instrument_name in manual_rows:
-        if flow.id in suppressed_manual_ids or actual_states.get(("ecf", flow.id)) in {
-            "paid",
-            "unresolved",
-        }:
+        # Receipt reconciliation spans all versions. Report manual disputes
+        # only for rows selected by this calendar's version and date interval.
+        state = actual_states.get(("ecf", flow.id))
+        if state == "unresolved":
+            unresolved_dates.add(flow.expected_date)
+        if flow.id in suppressed_manual_ids or state in {"paid", "unresolved"}:
             continue
         reconciliation = reconciliation_by_manual.get(flow.id)
         items.append(

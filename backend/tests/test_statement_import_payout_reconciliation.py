@@ -580,6 +580,59 @@ def create_provider_forecast(session, actual, *, identity="n:1", payment_date=da
     return app.id
 
 
+@pytest.mark.parametrize("settlement", ["near"], indirect=True)
+def test_disputed_manual_dates_follow_the_selected_forecast_version(database, settlement):
+    client, intent = settlement
+    url = f"/api/months/{intent['reporting_month_id']}/cash-flow-ladder"
+
+    def period(version, start):
+        response = client.get(f"{url}?forecast_version={version}&from_date={start}")
+        assert response.status_code == 200, response.text
+        return response.json()["period"]
+
+    # The statement receipt competes only with the saved v1 manual coupon.
+    for version, disputed in [("synthetic-v1", ["2030-02-01"]), ("synthetic-v2", [])]:
+        active = period(version, "2030-02-01")
+        assert active["unresolved_dates"] == disputed
+        assert active["unknown_months"] == (["2030-02"] if disputed else [])
+        assert active["earlier_unresolved_dates"] == []
+        shifted = period(version, "2030-02-02")
+        assert shifted["unresolved_dates"] == []
+        assert shifted["earlier_unresolved_dates"] == disputed
+        assert shifted["earlier_items"] == []
+
+    # Applied provider events belong to the reporting month across versions.
+    with database.session_factory() as session:
+        actual = session.get(InvestmentCashFlow, intent["investment_cash_flow_id"])
+        create_provider_forecast(session, actual, payment_date=date(2030, 2, 2))
+    for version in ("synthetic-v1", "synthetic-v2"):
+        shifted = period(version, "2030-02-02")
+        assert shifted["unresolved_dates"] == ["2030-02-02"]
+        assert shifted["earlier_unresolved_dates"] == (
+            ["2030-02-01"] if version == "synthetic-v1" else []
+        )
+
+
+@pytest.mark.parametrize("settlement", ["near"], indirect=True)
+def test_current_manual_disputes_start_after_the_closed_snapshot(database, settlement):
+    from hermes_finance.services.reporting_months import close_reporting_month
+
+    client, intent = settlement
+    month = intent["reporting_month_id"]
+    with database.session_factory() as session:
+        flow = session.get(ExpectedCashFlow, intent["expected_cash_flow_id"])
+        flow.expected_date = date(2030, 1, 31)
+        session.commit()
+        close_reporting_month(session, month)
+
+    url = f"/api/months/{month}/cash-flow-ladder?forecast_version=synthetic-v1"
+    saved = client.get(f"{url}&from_date=2030-01-31").json()["period"]
+    assert saved["unresolved_dates"] == ["2030-01-31"]
+    for start in ("2030-01-31", "2030-02-01"):
+        current = client.get(f"{url}&current=true&from_date={start}").json()["period"]
+        assert current["unresolved_dates"] == current["earlier_unresolved_dates"] == []
+
+
 def test_two_accounts_same_provider_event_independent_legacy_conversion_and_live_revision(
     database, settlement
 ):
