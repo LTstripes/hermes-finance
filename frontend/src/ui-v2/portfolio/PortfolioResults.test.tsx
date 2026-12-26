@@ -4,13 +4,11 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router";
 import { it, afterEach, beforeEach, vi, expect } from "vitest";
 import type {
-  InvestmentAmount,
   InvestmentMonths,
   InvestmentAssetClass,
-  InvestmentPosition,
   InvestmentWindow,
 } from "../../api/investmentResults";
-import { investmentResultsFixture } from "../../test/investmentResultsFixture";
+import { investmentResultsFixture, mixedResults } from "../../test/investmentResultsFixture";
 import { availableReserve } from "../availableReserve";
 import { overallFixture } from "../returns/overallFixtures";
 import { UiV2ReturnsEntry } from "../UiV2Entry";
@@ -412,88 +410,6 @@ it("does not silently replace an explicit draft with the latest closed report", 
   expect(await screen.findByText("Закрытый отчёт не найден")).toBeVisible();
   expect(reads.some((r) => r.includes("investment-results"))).toBe(false);
 });
-
-// Six annual contributions, seven account positions. Both deposits have the same name.
-function mixedResults(w: InvestmentWindow) {
-  if (w.months !== 12 || !w.instruments || !w.positions) return;
-  const [north, east, west] = w.instruments;
-  const [first, second, unknown, loss] = w.positions;
-  const amount = (
-    known_kopecks: string | null,
-    coverage: InvestmentAmount["coverage"] = "complete",
-    estimate = false,
-  ): InvestmentAmount => ({ known_kopecks, coverage, estimate, reason_codes: [] });
-  const missing = amount(null, "unavailable");
-  const na = amount(null, "not_applicable");
-  const goldResult = amount("-40000098", "partial", true);
-  const gold: InvestmentPosition = {
-    ...first,
-    id: "gold:1:501",
-    label: "Золото",
-    isin: null,
-    asset_class: "gold",
-    instrument_id: 501,
-    closed: null,
-    method: "clean_gold_history",
-    components: {},
-    totals: { result: goldResult, payouts: na, price_change: goldResult },
-  };
-  function deposit(
-    snapshot_id: number,
-    start: string,
-    end: string,
-    interest: string,
-  ): InvestmentPosition {
-    return {
-      ...first,
-      id: `deposit:${snapshot_id}`,
-      label: "Вклад",
-      isin: null,
-      asset_class: "deposit",
-      instrument_id: null,
-      snapshot_id,
-      closed: null,
-      method: "deposit_received_interest",
-      period: { start, end },
-      components: { interest },
-      totals: { result: amount(interest), payouts: amount(interest), price_change: na },
-    };
-  }
-  const october = deposit(71, "2031-09-30", "2031-10-31", "50001");
-  const november = deposit(72, "2031-10-31", "2031-11-30", "0");
-  const noResult = { result: missing, payouts: missing, price_change: missing };
-  w.positions = [
-    first,
-    second,
-    { ...unknown, totals: noResult },
-    { ...loss, closed: true },
-    gold,
-    october,
-    november,
-  ];
-  const single = (p: InvestmentPosition) => ({
-    id: p.id,
-    position_ids: [p.id],
-    label: p.label,
-    closed: p.closed,
-    totals: p.totals,
-    rank_eligible: false,
-  });
-  w.instruments = [
-    north,
-    { ...east, rank_eligible: false, sign: "unknown", totals: noResult },
-    { ...west, closed: true },
-    { ...single(gold), sign: "negative" },
-    { ...single(october), sign: "positive" },
-    { ...single(november), sign: "zero" },
-  ];
-  w.sign_counts = { positive: 2, negative: 2, zero: 1, unknown: 1 };
-  w.totals = {
-    result: amount("-14450097", "partial", true),
-    payouts: amount("17050001", "partial"),
-    price_change: amount("-31500098", "partial", true),
-  };
-}
 
 it("opens Home sign links on the same rows, keeps zero distinct and counts closed positions once", async () => {
   const link = resultTableLink(11, 12, "negative");

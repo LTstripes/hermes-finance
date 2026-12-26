@@ -1,3 +1,4 @@
+import type { InstrumentReferenceCard } from "../../api/instrumentReference";
 import { brokerageResult, instrumentSummary } from "./dashboard";
 import { compareDecimal, isPartialResult } from "./model";
 /** Fabricated overall DTOs only; no runtime account data. */
@@ -209,6 +210,26 @@ export function overallFixture(): Overall {
       reason_codes: ["physical_gold_period_evidence_unavailable"],
     },
     reason_codes: ["unsupported_synthetic_category"],
+  };
+}
+
+export function instrumentReferenceFixture(isin: string): InstrumentReferenceCard {
+  return {
+    instrument: { isin, name: "Синтетическая облигация", instrument_type: "bond" },
+    mapping: { state: "unmapped", provider: "t_invest", provider_instrument_id: null },
+    status: "unavailable",
+    identity_status: "unavailable",
+    last_checked_at: null,
+    last_success_at: null,
+    last_changed_at: null,
+    source_as_of: null,
+    data: {},
+    previous_changed_content: {},
+    groups: {},
+    field_freshness: {},
+    coverage: {},
+    reason_codes: [],
+    events: [],
   };
 }
 
