@@ -55,7 +55,7 @@ export function DiaryEditDialog({
   initial: FullAnalysis;
   target: EditTarget;
   previous: string | null;
-  onClose: (saved: boolean) => void;
+  onClose: (saved: boolean, revision?: string) => void;
 }) {
   const cache = useQueryClient();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -147,7 +147,7 @@ export function DiaryEditDialog({
         throw new Error("Разбор уже изменился");
       await cache.invalidateQueries({ queryKey: ["spending", "analysis"], refetchType: "none" });
       cache.setQueryData(["spending", "analysis", month, previous], fresh);
-      onClose(true);
+      onClose(true, fresh.editor.revision);
     } catch (cause) {
       setError(
         revision

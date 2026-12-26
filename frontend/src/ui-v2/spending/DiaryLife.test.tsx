@@ -147,14 +147,16 @@ function setup(
     }
     return Response.json({ ...data, editor: { ...data.editor, revision: "after" } });
   });
-  render(
+  const tree = (current: FullAnalysis) => (
     <QueryClientProvider client={cache}>
       <MemoryRouter initialEntries={["/v2/spending/analysis?month=2026-01"]}>
-        <RoutedLife data={data} />
+        <RoutedLife data={current} />
       </MemoryRouter>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
-  return { calls, user: userEvent.setup(), cache, data };
+  const view = render(tree(data));
+  const update = (current: FullAnalysis) => view.rerender(tree(current));
+  return { calls, user: userEvent.setup(), cache, data, update };
 }
 
 function setupReview() {
@@ -517,6 +519,60 @@ it("keeps tiny covered amounts, a tiny remainder and unresolved fully refunded r
   expect(screen.queryByText(/%/)).not.toBeInTheDocument();
   expect(screen.getByText(/Осталось/)).toHaveTextContent("0 ₽ · 2 операции");
 });
+
+it.each([
+  ["already reordered", ["e2", "e1"]],
+  ["reordered after close", ["e2", "e1"]],
+  ["filtered out", ["e2"]],
+  ["empty", []],
+  ["user moved", ["e2", "e1"]],
+])(
+  "returns focus to the right place after retrying the verified read: %s",
+  async (scenario, queue) => {
+    const other = { ...row, ref: "e2", amount: "500.00", impact: "500.00" };
+    const { user, data, update, calls } = setup(row, null, {
+      rows: [row, other],
+      queue: ["e1", "e2"],
+      impact_queue: ["e1", "e2"],
+    });
+    await user.click(screen.getByRole("button", { name: /Крупные и неразобранные/ }));
+    const trigger = screen.getByLabelText("Разобрать операцию 1");
+    trigger.focus();
+    await user.keyboard("{Enter}");
+    const dialog = within(screen.getByRole("dialog"));
+    await user.selectOptions(dialog.getByLabelText("Регулярность"), "one_off");
+    await user.click(dialog.getByRole("button", { name: "Сохранить" }));
+    expect(await dialog.findByRole("alert")).toHaveTextContent(/приняты/);
+
+    // The query observer can render the new order before or after dialog.close().
+    const fresh = {
+      ...data,
+      editor: {
+        ...data.editor,
+        revision: "after",
+        rows: scenario === "empty" ? [] : data.editor.rows,
+        queue,
+        impact_queue: queue,
+      },
+    };
+    if (scenario === "already reordered") update(fresh);
+    await user.click(dialog.getByRole("button", { name: "Проверить сохранение" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(calls.map((call) => call.method)).toEqual(["PUT", "GET", "GET"]);
+    const search = screen.getByLabelText("Поиск операций");
+    if (scenario === "user moved") search.focus();
+    if (scenario !== "already reordered") update(fresh);
+    if (scenario === "empty")
+      expect(screen.getByText("За месяц нет учтённых расходов.")).toHaveFocus();
+    else if (scenario === "filtered out")
+      expect(screen.getByLabelText("Категория разбора")).toHaveFocus();
+    else if (scenario === "user moved") expect(search).toHaveFocus();
+    else {
+      expect(screen.getAllByLabelText(/Разобрать операцию/)[1]).toBe(trigger);
+      expect(trigger).toHaveFocus();
+    }
+  },
+);
 
 it("previews a mapping with source and sum, then retries readback without writing twice", async () => {
   const { calls, user, cache } = setup();
