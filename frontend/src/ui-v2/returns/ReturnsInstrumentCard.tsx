@@ -11,7 +11,7 @@ import { UiV2Skeleton } from "../UiV2StateBlocks";
 import { cardOperations, cardQuantityStatus, nonzeroAmount } from "./cardPresentation";
 import {
   cleanMetric,
-  getInstrumentCard,
+  instrumentCardQuery,
   type InstrumentCard,
   positionRateMetric,
   positionRatePeriod,
@@ -133,15 +133,12 @@ export function ReturnsInstrumentCard({
   const queryClient = useQueryClient();
   const fetching = useIsFetching();
   const [expandedPurchases, setExpandedPurchases] = useState<string[]>([]);
-  const query = useQuery({
-    queryKey: ["returns", "instrument-card", isin, revision],
-    queryFn: ({ signal }) => getInstrumentCard(isin, signal),
-    staleTime: 5 * 60 * 1000,
-  });
+  const options = instrumentCardQuery(isin, revision);
+  const query = useQuery(options);
   const selection = query.data
     ? selectCardScope(query.data, selectedScope, selectedStart, selectedEnd)
     : null;
-  const invalidated = useReturnsInvalidated(["returns", "instrument-card", isin, revision]);
+  const invalidated = useReturnsInvalidated(options.queryKey);
   const card = !query.isError && !invalidated ? selection?.card : undefined;
   const multiple = !selectedScope && (card?.isin_summary?.account_refs.length ?? 0) > 1;
   const data = card?.aggregate

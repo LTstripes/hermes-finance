@@ -1335,27 +1335,27 @@ test("ui-v2 Portfolio results keep filters, keyboard focus and the two-account c
       const body = syntheticApiResponse(url, "GET");
       if (
         body &&
-        url.pathname === "/api/returns/investment-results" &&
-        url.searchParams.get("view") === "summary" &&
+        url.pathname === "/api/returns/investment-results/monthly" &&
         !url.searchParams.get("asset_class")
       ) {
-        const month = Number(url.searchParams.get("reporting_month_id"));
-        const data = body.json as import("../src/api/investmentResults").InvestmentResults;
-        const amount = data.windows[0].totals.result;
-        amount.known_kopecks = [
-          "805000",
-          "-310000",
-          "591000",
-          "0",
-          "250000",
-          "1140000",
-          "348000",
-          "-502000",
-          "739000",
-          "555000",
-          "1260000",
-        ][month - 1];
-        if (month === 6) amount.coverage = "partial";
+        for (const data of body.json as import("../src/api/investmentResults").InvestmentResults[]) {
+          const month = data.reporting_month_id;
+          const amount = data.windows[0].totals.result;
+          amount.known_kopecks = [
+            "805000",
+            "-310000",
+            "591000",
+            "0",
+            "250000",
+            "1140000",
+            "348000",
+            "-502000",
+            "739000",
+            "555000",
+            "1260000",
+          ][month - 1];
+          if (month === 6) amount.coverage = "partial";
+        }
       }
       if (body) return route.fulfill(body);
       if (await fulfillReturnsNeighbour(route)) return;
@@ -1437,6 +1437,7 @@ test("ui-v2 Portfolio results keep filters, keyboard focus and the two-account c
   await page.reload();
   await expect(panel).toContainText("Вместе по счетам");
   await page.keyboard.press("Escape");
+  await expect(north).toBeFocused();
   await expect(report).toHaveValue("10");
   await expect(page.getByRole("combobox", { name: "Сортировать по" })).toHaveValue("name");
   await expect(page.getByRole("combobox", { name: "Класс активов" })).toHaveValue("bond");

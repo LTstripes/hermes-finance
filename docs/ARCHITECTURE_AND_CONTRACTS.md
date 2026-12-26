@@ -7804,6 +7804,14 @@ the selection after checking overlaps across the full window. A filtered
 position retains the same amounts and exclusions. Duplicate values and
 unknown keys are invalid.
 
+`GET /api/returns/investment-results/monthly` takes one to twelve distinct
+`reporting_month_id` values and the same optional `scope` and `asset_class`
+filters. It returns an ordered list of the corresponding `months=1&view=summary`
+responses from one read snapshot with `Cache-Control: no-store`. Only requested
+CLOSED reports contribute. A missing report ID (404), draft or invalid selection
+(422) fails the whole read. Calendar gaps are positions without a report on the
+client, never inferred amounts.
+
 The typed `investment_results_v1` response carries `reporting_month_id`,
 `snapshot_date`, `currency=RUB`, `unit=integer_kopecks` and `windows[]`.
 Each window gives its month count, EOD `period` (start exclusive, end

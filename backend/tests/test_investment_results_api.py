@@ -149,6 +149,62 @@ def test_only_closed_reports_strict_selection_and_empty_history(db):
     assert snapshot(db) == before
 
 
+def test_monthly_chart_matches_standalone_reads_for_one_snapshot(database):
+    for month in (1, 3, 4):
+        save(database, month)
+    with database.session_factory() as session:
+        bank = Account(name="Savings", account_type="savings")
+        session.add(bank)
+        session.flush()
+        selection = {"scope": f"account:{bank.id}", "asset_class": "deposit"}
+        for n in range(1, 13):
+            month = _month(session, n)
+            if n != 2:
+                _placement(session, bank, month, 0 if n == 3 else n)
+            month.status = "closed"
+        session.commit()
+    route = ROUTE + "/monthly"
+    before = snapshot(database)
+    with TestClient(create_app(database)) as client:
+        ids = list(range(12, 0, -1))
+        for filters in ({}, selection):
+            params = {"reporting_month_id": ids, **filters}
+            batch = client.get(route, params=params)
+            assert batch.status_code == 200, batch.text
+            assert batch.headers["cache-control"] == "no-store"
+            assert batch.json() == [
+                client.get(
+                    ROUTE,
+                    params={"reporting_month_id": n, "months": 1, "view": "summary", **filters},
+                ).json()
+                for n in ids
+            ]
+            assert client.get(route, params=params).json() == batch.json()
+        assert _known(batch.json()[-3]["windows"][0]) == "0"
+        assert _known(batch.json()[-2]["windows"][0]) is None
+    assert snapshot(database) == before
+
+
+def test_monthly_chart_rejects_invalid_incomplete_and_duplicate_selections(db):
+    with db.session_factory() as session:
+        _month(session).status = "closed"
+        _month(session, 5)
+        session.commit()
+    route = ROUTE + "/monthly"
+    with TestClient(create_app(db)) as client:
+        for ids in ([], [0], [2**63], [1, 1], [1, 2], list(range(1, 14))):
+            assert client.get(route, params={"reporting_month_id": ids}).status_code == 422
+        for bad in (
+            "scope=invalid",
+            "asset_class=stock&asset_class=stock",
+            "months=1",
+            "view=detail",
+        ):
+            assert client.get(f"{route}?reporting_month_id=1&{bad}").status_code == 422
+        assert client.get(route, params={"reporting_month_id": [1, 42]}).status_code == 404
+        assert client.post(route).status_code == 405
+
+
 def test_placement_identity_actual_receipts_and_month_quarter_year(db):
     with db.session_factory() as session:
         active = Account(name="Savings", account_type="savings")
