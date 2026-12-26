@@ -171,7 +171,7 @@ SEMANTIC_MODULES = (
 # dependencies, interpretation and saved version remain unchanged.
 SEMANTICS_PIN = (
     "source_investment_semantics_v40",
-    "f278dcc65f0c60a129b01f78114154214f6498292d4970c8cae90b12adefc3f8",
+    "dc290066fa1c21624decc284e12f6820807b3e48b624c62db1b7619b5a30d026",
 )
 
 
@@ -245,9 +245,11 @@ CUSTODY_MODULES = (
     "statement_import/mybroker_draft_structure.py",
     "statement_import/mybroker_metadata.py",
 )
+# Coupon record dates are optional money metadata. They do not alter
+# the custody grammar, quantities or settlement evidence.
 CUSTODY_PIN = (
     "source_custody_structure_v4",
-    "dcaeeaf845640ca814d3eaf07e8b66621fd5865081b4366e5d5826951418f6a2",
+    "4d344b6fa61fecb764c565726ac396303775d85162ab30479bccb634b397c0ec",
 )
 
 

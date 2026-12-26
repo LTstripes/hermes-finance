@@ -75,7 +75,7 @@ def read_calendar(session, end, prices):
         for label, accounts in _selections(session):
             rows = []
             for kind, a, b in periods:
-                estimate = statement_daily_twrr(session, accounts, a, b, prices)
+                estimate = statement_daily_twrr(session, accounts, a, b, prices, calendar=True)
                 rows.append(dict(kind=kind, start=a, end=b, estimate=estimate))
             groups.append(dict(label=label, account_ids=sorted(accounts.values()), rows=rows))
     return dict(end=end, groups=groups)

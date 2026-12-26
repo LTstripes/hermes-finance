@@ -89,7 +89,7 @@ export function StatementCalendar({ end, back }: { end: string; back: string }) 
   const selected = data?.groups.find((g) => scope === id(g)) ?? data?.groups[0];
   const year = selected?.rows.find((r) => r.kind === "year");
   const rows = selected?.rows.filter((r) => r.kind === detail) ?? [];
-  const summary = year?.estimate.status === "estimated" ? year.estimate : null;
+  const summary = year?.estimate.pnl_kopecks != null ? year.estimate : null;
   const gap = selected?.rows.find((r) => r.estimate.status === "unavailable")?.estimate;
   const missing = data?.groups.some((g) =>
     g.rows.some((r) => r.estimate.reason === "missing_price"),
@@ -99,7 +99,9 @@ export function StatementCalendar({ end, back }: { end: string; back: string }) 
       <header className={styles.header}>
         <div>
           <Link to={back}>← Доходность портфеля</Link>
-          <h2>Брокерские счета · {end.slice(0, 4)}</h2>
+          <h2>
+            {data?.groups.length === 1 ? selected?.label : "Брокерские счета"} · {end.slice(0, 4)}
+          </h2>
           {year && <small>{periodLabel(year)} · с учётом денег, бумаг и выплат</small>}
         </div>
         {data && data.groups.length > 1 && (
@@ -175,7 +177,7 @@ export function StatementCalendar({ end, back }: { end: string; back: string }) 
                       className={row === year ? styles.total : undefined}
                     >
                       <th scope="row">{label(row)}</th>
-                      {a.status === "estimated" ? (
+                      {a.pnl_kopecks != null ? (
                         <>
                           <td>{money(a.net_funding_kopecks)}</td>
                           <td>{money(a.gifts_kopecks)}</td>

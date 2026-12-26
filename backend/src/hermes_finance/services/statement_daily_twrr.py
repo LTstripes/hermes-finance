@@ -132,7 +132,9 @@ def _net_basis(plan, adjustment):
         raise _Incomplete("incompatible_basis")
 
 
-def statement_daily_twrr(session, accounts, start: date, end: date, prices: ClosePrices):
+def statement_daily_twrr(
+    session, accounts, start: date, end: date, prices: ClosePrices, *, calendar=False
+):
     """Read within the same snapshot as the selected asset result."""
     result = dict(
         method="daily_twrr",
@@ -156,13 +158,17 @@ def statement_daily_twrr(session, accounts, start: date, end: date, prices: Clos
             or len(set(accounts.values())) != len(accounts)
         ):
             raise _Incomplete("statement_scope_ambiguous")
+        from hermes_finance.services.statement_period import statement_period
+
+        month_ends = all(d.day == monthrange(d.year, d.month)[1] for d in (start, end))
+        span = (end.year - start.year) * 12 + end.month - start.month
+        if calendar or (month_ends and span > 1):
+            return statement_period(session, accounts, start, end, prices, result)
         try:
             selected = _selected(session, accounts, start, end)
         except _Incomplete as exc:
             if str(exc) != "statement_month_missing":
                 raise
-            from hermes_finance.services.statement_period import statement_period
-
             return statement_period(session, accounts, start, end, prices, result)
         opening = closing = gifts = 0
         views, warnings, movements = {}, set(), []
@@ -187,29 +193,9 @@ def statement_daily_twrr(session, accounts, start: date, end: date, prices: Clos
         # Proven internal legs cancel exactly on their shared date, including
         # when external cash also changed hands on that date.
         flows = [(day, x) for _, day, x in movements if day in dates]
-        closes = {}
-        index = None
-        for day in dates:
-            if day != end:
-                result["missing_date"] = str(day)
-                if index is None:
-                    index = prices.index()
-                value = 0
-                for native, view in views.items():
-                    result["missing_account_id"] = accounts[native]
-                    value += statement_close(view, start, end, day, index)
-                closes[day] = value
-                result["missing_date"] = result["missing_account_id"] = None
-            result["priced_dates"].append(str(day))
-        rate = daily_twrr(start, end, opening, closing, flows, closes)
-        if rate is None:
-            raise _Incomplete("twrr_base")
         from hermes_finance.services.statement_period import _metrics
 
-        if (
-            all(d.day == monthrange(d.year, d.month)[1] for d in (start, end))
-            and (end.year - start.year) * 12 + end.month - start.month == 1
-        ):
+        if month_ends and span == 1:
             # The existing monthly reader already verified the same complete
             # composition at both ends. Compute cash-weighted methods directly.
             from hermes_finance.domain.monthly_return_chain import calculate_monthly_return_chain
@@ -222,6 +208,30 @@ def statement_daily_twrr(session, accounts, start: date, end: date, prices: Clos
                 ],
             )
             result.update(_metrics(chain.months[0], chain.period))
+        closes = {}
+        index = None
+        for day in dates:
+            if day != end:
+                result["missing_date"] = str(day)
+                if index is None:
+                    index = prices.index()
+                value = 0
+                for native, view in views.items():
+                    result["missing_account_id"] = accounts[native]
+                    try:
+                        value += statement_close(view, start, end, day, index)
+                    except _Incomplete as err:
+                        if str(err) != "incomplete_holdings" or not month_ends:
+                            raise
+                        # The detailed ledger also verifies matched REPO and
+                        # documented redemptions for an exact statement month.
+                        return statement_period(session, accounts, start, end, prices, result)
+                closes[day] = value
+                result["missing_date"] = result["missing_account_id"] = None
+            result["priced_dates"].append(str(day))
+        rate = daily_twrr(start, end, opening, closing, flows, closes)
+        if rate is None:
+            raise _Incomplete("twrr_base")
         return {**result, "status": "estimated", "value": format(rate, "f")}
     except _Incomplete as error:
         return {**result, "reason": str(error)}

@@ -279,3 +279,152 @@ def test_optional_quote_changes_invalidate_the_asset_result_only(database, monke
         path.write_bytes(_book(clean_rub="200.002").raw)
         get()
     assert calls == [None, _book().raw, _book(clean_rub="200.002").raw]
+
+
+def test_calendar_and_explicit_missing_quote_request(database, monkeypatch, tmp_path):
+    from hermes_finance.api import market_data
+    from hermes_finance.services import statement_calendar as calendar
+
+    app = create_app(database)
+    path = tmp_path / "closes.json"
+    app.state.daily_close_prices_path = path
+    before = snapshot(database)
+    url = "/api/returns/statement-periods"
+    monkeypatch.setattr(market_data, "read_t_invest_token", lambda settings: None)
+    with TestClient(app) as client:
+        read = client.get(url, params={"end": END})
+        assert read.json() == {"end": str(END), "groups": []}
+        assert "no-store" in read.headers["cache-control"]
+        assert client.get(url, params=[("end", END), ("end", END)]).status_code == 422
+        assert client.get(url, params={"end": MID}).status_code == 422
+
+        def post(day):
+            return client.post(url + "/quotes", json={"end": str(day)})
+
+        assert post(MID).status_code == 422
+        assert post(END).json() == dict(added=0, existing=0, missing=0)
+        monkeypatch.setattr(calendar, "quote_needs", lambda *_: {(MID, ISIN)})
+        assert post(END).status_code == 409 and not path.exists()
+        path.write_bytes(_book().raw)
+        assert post(END).json() == dict(added=0, existing=1, missing=0)
+        path.write_bytes(b"[]")
+        assert post(END).status_code == 409 and path.read_bytes() == b"[]"
+    assert snapshot(database) == before
+
+
+def test_multi_month_boundary_uses_delivered_units_and_one_shared_value(database, monkeypatch):
+    from hermes_finance.services import statement_period as periods
+    from hermes_finance.services.statement_calendar import windows
+
+    feb = date(2030, 2, 28)
+    assert list(windows(feb)) == [
+        ("year", START, feb),
+        ("quarter", START, feb),
+        ("month", START, END),
+        ("month", END, feb),
+    ]
+    proof = _proof(0, 10000, 13500, (15, 1500))
+    interval = proof["interval"]
+    interval.update(
+        closing_date=str(feb), analytical_closing_adjustment_kopecks="50", pnl={"value": "2050"}
+    )
+    plan = dict(
+        source_account="a",
+        native_account="a",
+        intake_id=3,
+        source_sha256="x",
+        batch_id="y",
+        account_adjustments={"trade": "broker_fee_excluded"},
+    )
+    doc = dict(
+        covered_from="2030-01-01",
+        covered_to=str(feb),
+        rub_money=[dict(currency="RUB", beginning_amount="100", ending_amount="135")],
+        positions=[],
+        trades=[],
+        money=[
+            dict(date=str(d), currency="RUB", amount=v)
+            for d, v in [(MID, "15"), (END, "10"), (feb, "10.50"), (feb, "-0.50")]
+        ],
+    )
+    monkeypatch.setattr(periods, "_batches", lambda *_: [([plan], {"a": interval}, set())])
+
+    def statement(_s, _p, _schedule, *, promo):
+        promo.append((MID, 1500))
+        return {"document": doc}, 1500
+
+    monkeypatch.setattr(service, "_statement", statement)
+    monkeypatch.setattr(periods, "_marks", lambda *_: ({}, {}))
+    with database.session_factory() as session:
+
+        def read(left, right):
+            return periods.statement_period(session, {"a": 1}, left, right, ClosePrices(), {})
+
+        a, b, total = read(START, END), read(END, feb), read(START, feb)
+        assert a["closing_kopecks"] == b["opening_kopecks"] == "12500"
+        assert a["gifts_kopecks"] == total["gifts_kopecks"] == "1500"
+        assert b["gifts_kopecks"] == total["net_funding_kopecks"] == "0"
+        assert total["pnl_kopecks"] == "2000"
+        assert total["xirr_period"] and total["modified_dietz"]
+        assert abs(
+            (1 + Decimal(a["value"])) * (1 + Decimal(b["value"])) - 1 - Decimal(total["value"])
+        ) < Decimal("1e-25")
+        # Prices on flow dates only affect the linked estimate. A price
+        # gap on a non-flow month end cannot hide the direct rate.
+        doc["positions"] = [
+            dict(
+                isin=ISIN,
+                beginning_actual_quantity="1",
+                actual_quantity="1",
+                beginning_value="100",
+                ending_value="100",
+            )
+        ]
+        doc["rub_money"][0].update(beginning_amount="0", ending_amount="35")
+        partial = service.statement_daily_twrr(
+            session, {"a": 1}, START, feb, ClosePrices(), calendar=True
+        )
+        assert partial["reason"] == "missing_price" and partial["value"] is None
+        assert (
+            partial["pnl_kopecks"] == "2000"
+            and partial["modified_dietz"] == total["modified_dietz"]
+        )
+        assert partial["xirr_period"] == total["xirr_period"]
+        restored = service.statement_daily_twrr(
+            session, {"a": 1}, START, feb, _book(clean_rub="100", accrued_rub="0"), calendar=True
+        )
+        assert restored["value"] == total["value"]
+        plan["account_adjustments"] = {"promo": "broker_promo_gift_excluded"}
+        with pytest.raises(_Incomplete, match="incompatible_basis"):
+            read(START, feb)
+        plan["account_adjustments"] = {"trade": "broker_fee_excluded"}
+        doc["money"].pop()
+        with pytest.raises(_Incomplete, match="missing_cash"):
+            read(START, feb)
+
+
+def test_ledger_requires_confirmed_repo_and_redemption(monkeypatch):
+    from hermes_finance.services import statement_period as periods
+
+    view = _view()
+    doc = view["document"]
+    doc["positions"][0].update(beginning_value="100", ending_value="500")
+    for no, t in enumerate(doc["trades"]):
+        t.update(ordinal=no, settlement_date=t["depo_settlement_date"])
+        t["core"]["currency"] = "RUB"
+    doc["trades"][0]["repo_observed"] = True
+
+    def read():
+        return periods.ledger(None, view, "a", 1, 20000, 60103)
+
+    monkeypatch.setattr(periods, "repo_identities", lambda *_: set())
+    with pytest.raises(_Incomplete, match="incomplete_holdings"):
+        read()
+    monkeypatch.setattr(periods, "repo_identities", lambda *_: {0})
+    assert read().at(MID) == (10100, {ISIN: 2})
+    doc["trades"][1]["core"]["quantity"] = "4"
+    monkeypatch.setattr(periods, "_redemptions", lambda *_: [(END, ISIN, -1, 4)])
+    with pytest.raises(_Incomplete, match="incomplete_holdings"):
+        read()
+    monkeypatch.setattr(periods, "_redemptions", lambda *_: [(END, ISIN, -1, 3)])
+    assert read().at(END) == (10103, {ISIN: 5})

@@ -1,3 +1,4 @@
+import { lastDayOfMonth } from "../../lib/period";
 import { useQuery } from "@tanstack/react-query";
 import { useRef } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
@@ -89,7 +90,7 @@ function SelectedResults({ month, read }: { month: ReportingMonth; read: Read })
       <UiV2Shell active="returns" header={<PortfolioTitle month={month} months={reports} />}>
         <StatementCalendar
           key={month.id}
-          end={month.snapshot_date}
+          end={lastDayOfMonth(month.year, month.month)}
           back={`${pathname}?${regular}`}
         />
       </UiV2Shell>

@@ -21,6 +21,7 @@ import {
 import { availableReserve } from "../availableReserve";
 import { overallFixture } from "../returns/overallFixtures";
 import { UiV2ReturnsEntry } from "../UiV2Entry";
+import { StatementCalendar } from "./StatementCalendar";
 import { matchingRates } from "./ResultFigures";
 import { resultTableLink, selectResults } from "./resultTable";
 
@@ -594,4 +595,61 @@ it("keeps integer kopecks beyond safe Number precision on every page, including 
   expect(page(2).visible).toHaveLength(2);
   expect(page(2).totals).toEqual(page(1).totals);
   expect(page(2).totals?.result).toMatchObject({ known_kopecks: "24", coverage: "partial" });
+});
+
+it("keeps the only linked account and other methods visible without a flow-day price", async () => {
+  const end = "2032-11-30";
+  const estimate = {
+    status: "unavailable",
+    method: "daily_twrr",
+    reason: "missing_price",
+    value: null,
+    pnl_kopecks: "12345",
+    opening_kopecks: "10000",
+    closing_kopecks: "22345",
+    warnings: [],
+    flow_dates: [],
+    net_funding_kopecks: "0",
+    gifts_kopecks: "0",
+    xirr_period: "0.025",
+    modified_dietz: "0.023",
+    missing_date: "2032-11-04",
+  };
+  const body = {
+    end,
+    groups: [
+      {
+        label: "Только ИИС",
+        account_ids: [7],
+        rows: ["year", "month", "quarter"].map((kind) => ({
+          kind,
+          start: "2032-09-30",
+          end,
+          estimate,
+        })),
+      },
+    ],
+  };
+  const fetch = vi.fn(
+    async () =>
+      new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } }),
+  );
+  vi.stubGlobal("fetch", fetch);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <StatementCalendar end={end} back="/v2/returns" />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByRole("heading", { name: /Только ИИС/ })).toBeVisible();
+  const grid = within(screen.getByRole("table"));
+  expect(grid.getByText(/Октябрь – ноябрь/)).toBeVisible();
+  expect(grid.getAllByText(/123,45/)).toHaveLength(2);
+  expect(grid.getAllByText(/2,50?%/)).toHaveLength(2);
+  expect(screen.getByRole("button", { name: /Загрузить цены/ })).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: "Месяцы" }));
+  expect(grid.getByText("Ноябрь")).toBeVisible();
+  expect(fetch).toHaveBeenCalledTimes(1);
 });

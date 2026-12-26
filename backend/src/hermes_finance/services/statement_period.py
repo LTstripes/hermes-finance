@@ -390,6 +390,7 @@ def statement_period(session, accounts, start, end, book, result, *, needs=None)
     index = book.index()
     days = ends | required
     values = defaultdict(dict)
+    missing = []
     result.update(
         flow_dates=sorted({str(d) for d, _, _ in flows}),
         gifts_kopecks=str(gifts),
@@ -415,17 +416,37 @@ def statement_period(session, accounts, start, end, book, result, *, needs=None)
                 )
                 from_xml = [anchor] if anchor else marks.get(d, [])
                 quoted = not anchor and d in required
-                values[d][aid] = _value(holdings, d, from_xml, kinds, index, quoted, needs)
+                try:
+                    values[d][aid] = _value(holdings, d, from_xml, kinds, index, quoted, needs)
+                except _Incomplete as error:
+                    if str(error) != "missing_price":
+                        raise
+                    missing.append((d, aid))
+                    values[d][aid] = None
         result.update(missing_date=None, missing_account_id=None)
     if needs is not None:
         return None
+    # A wholly unpriced intermediate month without flows cannot be
+    # linked, but does not enter the direct rate. Retain explicit zeros
+    # and partially priced compositions so the domain can reject them.
+    for d in ends - {start, end} - required:
+        if d in values and all(v is None for v in values[d].values()):
+            del values[d]
     calculation = compare_daily_period(start, end, frozenset(accounts.values()), values, flows)
+    if (
+        calculation.direct.opening_kopecks is not None
+        and calculation.direct.closing_kopecks is not None
+    ):
+        result.update(_metrics(calculation.direct, calculation.period))
     rate = calculation.daily_direct
+    if rate is None and missing:
+        d, aid = min(missing)
+        result.update(missing_date=str(d), missing_account_id=aid)
+        raise _Incomplete("missing_price")
     if rate is None:
         raise _Incomplete("twrr_base")
     return {
         **result,
-        **_metrics(calculation.direct, calculation.period),
         "status": "estimated",
         "value": _amount(rate),
         "priced_dates": result["flow_dates"],

@@ -247,10 +247,18 @@ def refresh_period_prices(
         raise HTTPException(422, "returns_selection_invalid") from exc
     target = _price_path(request)
     prices = ClosePrices.read(target)
-    needs = quote_needs(session, payload.end, prices)
+    from hermes_finance.database import coherent_read_snapshot
+    from hermes_finance.services.portfolio_dietz import _Incomplete
+
+    try:
+        present = prices.index()
+    except _Incomplete as exc:
+        raise HTTPException(409, "price_file_unavailable") from exc
+    with coherent_read_snapshot(session):
+        needs = quote_needs(session, payload.end, prices)
     if not needs:
         return dict(added=0, existing=0, missing=0)
-    if needs <= prices.index().keys():
+    if needs <= present.keys():
         return dict(added=0, existing=len(needs), missing=0)
     token = read_t_invest_token(_runtime_settings(request))
     if not token:

@@ -16077,8 +16077,8 @@ Saved [3.18.0](schemas/ai_financial_review.v3_18.schema.json),
   partial estimates. This never confirms precise TWRR, historical membership or flows.
 - For dated `GET /api/returns/asset-result` requests, `performance.daily_twrr` is
   an optional end-of-day estimate for a whole linked statement account or the
-  exact set of a joint broker batch. The first implementation covers a single
-  current statement interval. The dates belong to `performance.period`. Check
+  exact set of a joint broker batch. Current single reports and continuous
+  statement periods can supply this estimate. The dates belong to `performance.period`. Check
   any recorded membership history for continuity and conflicts. A fixed account
   selection does not grant historical membership. Preserve `performance.twrr`
   and the exact flow-review and export fields independently.
@@ -16089,6 +16089,32 @@ Saved [3.18.0](schemas/ai_financial_review.v3_18.schema.json),
   Gifts and owner funding remain separate. Price every selected account on each
   required date, using actual deliveries, RUB cash and accrued interest. No
   intermediate prices are needed without external dates before the end.
+- `GET /api/returns/statement-periods?end=YYYY-MM-DD` uses the final day
+  of the reporting month. A group contains either one linked account or all
+  selected brokerage and IIS accounts. Give each window the previous close
+  as its opening date. Report monthly, calendar quarterly (through end) and
+  year-to-date results. Recompute each aggregate from account values and
+  signed dated cash. Never average account rates. Keep XIRR for the period
+  separate from its annual equivalent. Price gaps at intermediate flows
+  leave P&L, Modified Dietz and period XIRR available with both endpoints.
+- A clipped statement requires current, unambiguous proof coverage with
+  matching cash and custody at every join. Roll by settlement, including
+  proven REPO legs and proven full redemption. The same close serves both
+  sides of a boundary. Use the actual settled amount after fees. A positive
+  analytical add-back consisting entirely of excluded broker fees stays
+  in the independent statement analysis. Other adjustments cannot supply
+  this estimate. A reviewed promotion is external funding exactly once.
+  A saved personal contribution remains personal. Preserve manual journal
+  choices. Recover closed instrument amounts only with complete independent
+  event and inventory reconciliation. A provisional subtotal cannot certify
+  the instrument rate or allocate an account-level expense.
+- Explicit `POST /api/returns/statement-periods/quotes` accepts only `end`.
+  Derive the missing ISIN and date pairs locally. The T-Invest reference,
+  candle and bond accrual requests omit quantities, balances, statement
+  data and account identifiers. Keep existing prices on any failed lookup.
+  Return added, existing and missing counts. No background network access
+  on GET, startup, import or Close. The default per-database cache replaces
+  the database suffix with `.settled-closes.json`.
 - Optional `HERMES_FINANCE_DAILY_CLOSE_PRICES_PATH` points to a private absolute
   JSON file up to 2 MiB. Use version `settled_closes_rub_v1`, a short `source`
   and a `quotes` list. Each unique `day` (YYYY-MM-DD) and `isin` pair supplies
