@@ -925,7 +925,15 @@ describe("UI v2 Income and plans", () => {
     const first = within(chart).getAllByRole("button")[0];
     fireEvent.focus(first);
     expect(screen.getByRole("tooltip")).toHaveTextContent("Данные неполные");
-    expect(screen.getByRole("tooltip")).toHaveTextContent("Зарплата · нет данных");
+    const tip = within(screen.getByRole("tooltip"));
+    expect(tip.getAllByRole("term").map((item) => item.textContent)).toEqual([
+      "Зарплата",
+      "Премия",
+      "Пассивный доход",
+    ]);
+    const amounts = tip.getAllByRole("definition");
+    expect(amounts[0]).toHaveTextContent("нет данных");
+    expect(amounts[1]).toHaveTextContent("0 ₽");
     const coverage = screen.getByRole("button", { name: /Покрытие обязательных расходов/ });
     expect(coverage).not.toHaveTextContent("%");
     fireEvent.click(coverage);

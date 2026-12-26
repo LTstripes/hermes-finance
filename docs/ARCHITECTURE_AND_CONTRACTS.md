@@ -7897,6 +7897,19 @@ An ISIN first introduced by a later statement does not create an empty
 earlier row. Independent dated snapshots and observed period amounts still
 apply. Unreadable statements cannot prove that coverage starts later.
 Both views include `class_results` and `sign_counts` (#1543).
+The additive `archived_counts` subset uses the same sign keys. Subtract
+its unknown count only for the missing-estimate filter. Keep the raw
+counts, rows, labels, historical amounts and monetary coverage intact.
+Detail instruments set `archived` only with empty boundary evidence
+and no intervening activity across every selected holding. A dated
+disposal with an intact statement chain can establish absence.
+Settlements, executions, later credits, ambiguous events and conflicting
+snapshots prevent that inference. A confirmed unrelated account fee or
+broker gift does not create security activity. Closure at period end
+and inactivity throughout the period are independent.
+An absent reference on GET `/api/instruments/reference/by-isin/{isin}`
+returns HTTP 404 with code `instrument_not_found`. This leaves the
+statement history readable. Other errors retain the retry action.
 The default `view=detail` also
 returns `positions`, `classes`, `accounts` and `instruments`, without trade,
 purchase or percentage histories.
@@ -7933,6 +7946,10 @@ purchase or percentage histories.
   `booked_coupons` and `booked_dividends`. A difference between observed and
   booked coverage stays visible. It never changes price or adds another
   payment. Unverified in-kind movements block affected price economics.
+  A one-month class split of the capital bridge requires matching dates,
+  complete non-estimated security price changes and exact reconciliation
+  to each account's confirmed market amount and the full step. Separate
+  comparison bars never change the bridge or its unexplained remainder.
 - Deposits use actual interest from distinct CLOSED placements
   (`deposit:<snapshot_id>`). Their own monthly periods stay visible even
   after maturity. A missing month limits account and class coverage. Two
@@ -8440,7 +8457,14 @@ Each instrument also has an additive `aggregate`, shared by overall and card:
 full P&L, both parts, current value, position state, simple return and annual XIRR.
 Every account must be complete for each particular metric; an independent known
 component survives another component's gap. Conflicting or duplicate mapped
-identities withhold aggregation. Simple return divides full P&L by all purchases.
+identities withhold aggregation. A positive snapshot on or after a claimed
+closing zero prevents confirmation of that zero, even if a later reporting
+month contains no new observation. A conflicting type can disprove the
+match without supplying a price. A snapshot-only account limits the combined
+position, preserving the other account's result. In both cases the affected
+current value and unrealized amount remain unavailable. Historical statement
+amounts and independently proved P&L retain their own evidence.
+Simple return divides full P&L by all purchases.
 XIRR solves the combined dated cash flows, with each open account's valuation at
 its own closing date and no terminal valuation for closed accounts. Different
 inception dates are preserved. Capital-weighted days combine original purchase
@@ -8681,6 +8705,15 @@ rejected. Reads may reinterpret only an old `unknown/default_rule/assumed` row
 matching that template, retaining original saved data; manual/confirmed choices
 remain authoritative. Other refunds, unresolved compensation and unallocated
 account-wide taxes retain their existing blockers. No pre-tax result is added.
+
+For clean security amounts, a compensation verified by a current account proof
+stays in account cash exactly once and adds nothing to any security payout.
+An overlapping export without its own proof may repeat this row only in a
+single native scope with one identical default-classified occurrence per
+covering statement, matching timestamp, operation and narrative, and no
+conflicting amount. Missing or ambiguous evidence retains the warning.
+This does not rewrite Money, attest new sources or upgrade the provisional
+XML/PDF-only amounts of closed positions.
 
 Let B be purchase cash including fees/paid NKD; S sale cash including received NKD
 less fees; C,D actual credited coupons/dividends; R principal redemption;

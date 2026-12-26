@@ -16,6 +16,7 @@ import type {
 import {
   investmentResultsFixture,
   mixedResults,
+  mixedWithArchive,
   pagedResults,
 } from "../../test/investmentResultsFixture";
 import { availableReserve } from "../availableReserve";
@@ -185,6 +186,10 @@ function setupApi(
 }
 function setup(path = "/v2/returns", ...options: Parameters<typeof setupApi>) {
   const { client, reads } = setupApi(...options);
+  mountResults(path, client);
+  return reads;
+}
+function mountResults(path: string, client: QueryClient) {
   render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[path]}>
@@ -193,7 +198,6 @@ function setup(path = "/v2/returns", ...options: Parameters<typeof setupApi>) {
       </MemoryRouter>
     </QueryClientProvider>,
   );
-  return reads;
 }
 function deferred() {
   let resolve!: () => void;
@@ -528,6 +532,134 @@ it("retains window-level gaps when search matches every present row", async () =
   });
   const selected = await screen.findByRole("row", { name: /Итог выборки/ });
   expect(selected).toHaveTextContent(/5 строк.*425 000.*известная часть/);
+});
+
+it("keeps archive history separate from missing valuations and current-period sales", async () => {
+  setup(resultTableLink(11, 12, "unknown"), mixedWithArchive);
+  const table = await screen.findByRole("table", { name: "Результат по инструментам" });
+  expect(screen.getByRole("button", { name: "Без оценки 1" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  expect(table).toHaveTextContent("Восток");
+  expect(table).not.toHaveTextContent("Маяк");
+  fireEvent.click(screen.getByRole("button", { name: "Закрытые 2" }));
+  expect(table).toHaveTextContent(/Запад.*Маяк/);
+  fireEvent.click(screen.getByRole("button", { name: "Архивные 1" }));
+  expect(table).not.toHaveTextContent(/Запад|Без оценки/);
+  expect(table).toHaveTextContent(/Маяк.*Архивная позиция.*Вне периода/);
+  expect(within(table).getByRole("row", { name: /Итог выборки/ })).not.toHaveTextContent("0 ₽");
+  fireEvent.click(within(table).getByRole("button", { name: /Маяк/ }));
+  const dialog = screen.getByRole("dialog");
+  expect(dialog).toHaveTextContent(/не было операций и выплат/);
+  const card = within(dialog).getByRole("link", { name: /Карточка бумаги/ });
+  expect(card).toHaveAttribute("href", expect.stringContaining("RU000SYN0008"));
+  expect(new URL((card as HTMLAnchorElement).href).searchParams.get("back")).toContain(
+    "filter=archived",
+  );
+});
+
+it("sorts every visible column by its own exact value and keeps multi-account rates separate", async () => {
+  const { client } = setupApi(mixedResults);
+  const overall = overallFixture();
+  const source = overall.instruments[0];
+  overall.instruments = ["1", "2", "3"].map((suffix, i) => ({
+    ...source,
+    isin: `RU000SYN000${suffix}`,
+    accounts: [
+      {
+        ...source.accounts[0],
+        scope: "account:1",
+        valuation_date: "2031-11-28",
+        current_value: {
+          ...source.accounts[0].pnl,
+          value: ["9007199254740994", "0", "9007199254740993"][i],
+        },
+        xirr: {
+          method: "xirr",
+          annualized: true,
+          status: "supported",
+          reason_codes: [],
+          assumptions: [],
+          value: ["0.9", "-1e-8", "0.100000000000000001"][i],
+          start_date: null,
+          end_date: "2031-11-28",
+          invested_kopecks: null,
+          holding_days: null,
+          weighted_holding_days: null,
+        },
+      },
+    ],
+  }));
+  client.setQueryData(["returns", "overall", "summaries"], overall);
+  client.setQueryData(
+    ["deposits", 11],
+    [
+      {
+        id: 72,
+        account_id: 1,
+        reporting_month_id: 11,
+        annual_rate: "10.00",
+        balance: { amount: "90071992547409.92", currency: "RUB" },
+      },
+    ],
+  );
+  mountResults("/v2/returns?view=results&month=11&months=12&order=impact", client);
+  const table = await screen.findByRole("table", { name: "Результат по инструментам" });
+  const order = screen.getByRole("combobox", { name: "Сортировать по" });
+  const arrow = screen.getByRole("button", { name: "Изменить направление сортировки" });
+  const header = (name: string) => within(table).getByRole("columnheader", { name });
+  const button = (name: string) => within(header(name)).getByRole("button");
+  const rows = () => within(table).getAllByRole("row").slice(1, -1);
+  const user = userEvent.setup();
+  expect(header("Результат")).toHaveAttribute("aria-sort", "other");
+  const sort = async (name: string, key: string, ascending = false) => {
+    const control = button(name);
+    control.focus();
+    await user.keyboard("{Enter}");
+    expect(control).toHaveFocus();
+    expect(order).toHaveValue(key);
+    expect(header(name)).toHaveAttribute("aria-sort", ascending ? "ascending" : "descending");
+    expect(arrow).toHaveTextContent(ascending ? "↑" : "↓");
+  };
+  await sort("Актив", "name", true);
+  expect(rows()[0]).toHaveTextContent("Вклад");
+  await user.keyboard(" ");
+  expect(rows()[0]).toHaveTextContent("Север");
+  await sort("Счёт", "account", true);
+  expect(rows()[0]).toHaveTextContent(/Север.*2 счёта/);
+  await user.click(arrow);
+  expect(header("Счёт")).toHaveAttribute("aria-sort", "descending");
+  expect(rows().at(-1)).toHaveTextContent(/Север.*2 счёта/);
+  for (const [title, key] of [
+    ["Стоимость", "value"],
+    ["Годовых", "rate"],
+  ]) {
+    await sort(title, key);
+    expect(rows()[0]).toHaveTextContent("Запад");
+    expect(rows()[1]).toHaveTextContent(/Вклад.*30.11/);
+    expect(rows()[2]).toHaveTextContent("Восток");
+    expect(rows().at(-1)).toHaveTextContent(/Север.*2 счёта.*По счетам/);
+    await user.keyboard(" ");
+    expect(rows()[0]).toHaveTextContent("Восток");
+    expect(rows()[2]).toHaveTextContent("Запад");
+    expect(rows().at(-1)).toHaveTextContent("Север");
+  }
+  await sort("Выплаты", "payouts");
+  expect(rows()[0]).toHaveTextContent("Север");
+  expect(rows()[3]).toHaveTextContent(/Вклад.*30.11/);
+  await user.click(arrow);
+  expect(rows()[0]).toHaveTextContent(/Вклад.*30.11/);
+  expect(rows()[3]).toHaveTextContent("Север");
+  await sort("Результат", "result");
+  expect(rows()[0]).toHaveTextContent("Север");
+  expect(rows().at(-1)).toHaveTextContent("Восток");
+  await user.keyboard(" ");
+  expect(rows()[0]).toHaveTextContent("Золото");
+  expect(rows().at(-1)).toHaveTextContent("Восток");
+  await user.selectOptions(order, "account");
+  expect(header("Счёт")).toHaveAttribute("aria-sort", "ascending");
+  expect(screen.getByTestId("location")).toHaveTextContent("order=account&asc=1");
 });
 
 it("searches by ticker, label or ISIN, resets an empty match and retries catalogue failures", async () => {

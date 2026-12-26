@@ -835,10 +835,44 @@ def read_home_securities(session):
     return _clean_overview_projection(session, True, True, securities_only=True)
 
 
+def _withhold_inventory(position, reason):
+    """Neither valuation nor the unrealized part has a proved closing inventory."""
+    position.update(is_open=None, position_reason_codes=[reason])
+    for field in ("current_value", "unrealized_result"):
+        metric = position[field]
+        position[field] = {
+            **metric,
+            "value": None,
+            "status": "unavailable",
+            "reason_codes": sorted({*metric["reason_codes"], reason}),
+        }
+
+
+def _guard_closures(review):
+    """Keep the account result, but never certify a zero against saved inventory."""
+    gaps = {}
+    for holding in review.holdings.values():
+        item = holding.item
+        if not item:
+            # A snapshot-only account affects the combined state, not the
+            # proved closure on an account with its own statement history.
+            gaps.setdefault(holding.isin, "instrument_accounts_incomplete")
+        elif (
+            item.get("is_open") is False
+            and holding.last_positive_on is not None
+            and holding.last_positive_on >= item["closing_date"]
+        ):
+            reason = "snapshot_return_quantity_conflict"
+            _withhold_inventory(item, reason)
+            gaps[holding.isin] = reason
+    return gaps
+
+
 def _clean_overview_projection(
     session, include_instrument_details, home_summary, *, securities_only=False
 ):
     from hermes_finance.services.clean_instrument_return import read_clean_overview
+    from hermes_finance.services.investment_reconciliation import reconcile
     from hermes_finance.services.position_results import aggregate_positions
 
     with source_read_snapshot(session):
@@ -871,6 +905,17 @@ def _clean_overview_projection(
             for row in legacy["mixed_result"]["components"]
             if row["coverage"]["status"] == "conflict"
         }
+        inventory_gaps = {}
+        if not home_summary and clean["accounts"]:
+            inventory_gaps = _guard_closures(
+                reconcile(
+                    session,
+                    clean,
+                    legacy["source_accounts"],
+                    conflicts=conflicts,
+                    inventory_only=True,
+                )
+            )
         for component in legacy["mixed_result"]["components"]:
             if component["id"].startswith("source:") or component["category"] == "gold":
                 component.update(
@@ -1069,6 +1114,8 @@ def _clean_overview_projection(
                 identity_conflict=any(a["scope"] in conflicts for a in row["accounts"])
                 or len(identities) != len(set(identities)),
             )
+            if reason := inventory_gaps.get(row["isin"]):
+                _withhold_inventory(row["aggregate"], reason)
         legacy["instruments"] = [instruments[key] for key in sorted(instruments)]
         return legacy
 
@@ -1245,6 +1292,49 @@ def read_instrument_card(session, isin, *, overview=None):
         }
 
 
+def _card_quantity(card):
+    """Use the same per-account inventory proof as the list, independently of P&L."""
+    quantities = []
+    for account in card["accounts"]:
+        detail = account["detail"]
+        quantity = detail.get("closing_quantity") if detail else None
+        is_open = (account["clean"] or {}).get("is_open")
+        if "snapshot_return_quantity_conflict" in (account["clean"] or {}).get(
+            "position_reason_codes", ()
+        ):
+            if detail:
+                detail["closing_quantity"] = None
+            continue
+        # A current statement chain can prove disposal even when the last
+        # native statement no longer prints the position. Keep its raw analysis.
+        if is_open is False and quantity is None:
+            quantity = "0"
+            if detail:
+                detail["closing_quantity"] = quantity
+        if quantity is not None:
+            units = Decimal(quantity)
+            if units.is_finite() and units >= 0 and is_open == (units > 0):
+                quantities.append(units)
+    if (
+        quantities
+        and len(quantities) == len(card["accounts"])
+        and (card["aggregate"] or {}).get("is_open") == any(quantities)
+    ):
+        with localcontext() as context:
+            context.prec = 80
+            value = format(sum(quantities, Decimal(0)), "f")
+        return {"value": value, "partial": False, "reason_codes": []}
+    # In particular, zero on one account is not an all-account zero.
+    previous = card["summary"].get("quantity", {})
+    if previous.get("value") is not None and Decimal(previous["value"]) > 0:
+        return previous
+    return {
+        "value": None,
+        "partial": True,
+        "reason_codes": ["instrument_accounts_missing_or_excluded"],
+    }
+
+
 def read_clean_instrument_card(session, isin):
     """Keep original operations while using the overview's clean account periods."""
     from hermes_finance.services.clean_instrument_return import read_clean_overview
@@ -1280,6 +1370,7 @@ def read_clean_instrument_card(session, isin):
             session, clean, card["accounts"], isin=isin, conflicts=identity_conflicts
         )
         card["isin_summary"] = review.summaries.get(isin)
+        inventory_gaps = _guard_closures(review)
         positions = [pair[1] for pair in by_scope.values()]
         identities = [
             a["canonical_account_id"]
@@ -1296,6 +1387,8 @@ def read_clean_instrument_card(session, isin):
             if positions
             else None
         )
+        if card["aggregate"] and (reason := inventory_gaps.get(isin)):
+            _withhold_inventory(card["aggregate"], reason)
         for item in positions:
             item.pop("_position_inputs", None)
         for account in card["accounts"]:
@@ -1387,6 +1480,7 @@ def read_clean_instrument_card(session, isin):
             )
 
         card["summary"].update(
+            quantity=_card_quantity(card),
             pnl=total("known_result"),
             coupons=total("coupons"),
             dividends=total("dividends"),
@@ -1399,16 +1493,6 @@ def read_clean_instrument_card(session, isin):
             rate=_unknown("combined_rate_periods_and_flows_not_proven", rate=True),
         )
         if whole:
-            quantities = [
-                account["detail"]["closing_quantity"] if account["detail"] else None
-                for account in card["accounts"]
-            ]
-            if None not in quantities:
-                card["summary"]["quantity"] = {
-                    "value": format(sum(Decimal(q) for q in quantities), "f"),
-                    "partial": False,
-                    "reason_codes": [],
-                }
             card["summary"].update(partial=False, reason_codes=notes)
             card["reason_codes"] = notes
             if len(card["accounts"]) == 1:

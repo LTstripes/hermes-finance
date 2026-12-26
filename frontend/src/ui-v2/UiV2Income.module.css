@@ -507,6 +507,28 @@
   align-self: center;
 }
 
+.mainChart[data-mode="income"] {
+  --chart-wide-tip: 340px;
+}
+
+.incomeParts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 12px;
+  align-items: baseline;
+  margin: 8px 0 0;
+  font: var(--w-regular) var(--t-sm) / 1.4 var(--f-ui);
+  font-variant-numeric: tabular-nums;
+}
+.incomeParts dt {
+  color: var(--ink-2);
+}
+.incomeParts dd {
+  margin: 0;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
 .legend,
 .caption {
   display: flex;

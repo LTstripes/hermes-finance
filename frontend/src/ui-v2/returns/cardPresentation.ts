@@ -30,8 +30,35 @@ const quantityMetadata = new Set([
   "known_instrument_accounts_only",
   "instrument_account_valuation_dates_differ",
 ]);
+/** The statement chain can establish closure even when the last report omits the row. */
+export function confirmedClosed(account: InstrumentCard["accounts"][number]) {
+  const { clean, detail } = account;
+  return (
+    account.included &&
+    clean?.is_open === false &&
+    !account.reason_codes.includes("source_account_identity_mapping_conflict") &&
+    (!detail ||
+      (zeroQuantity(detail.closing_quantity) &&
+        (detail.analysis.closing.quantity === null ||
+          zeroQuantity(detail.analysis.closing.quantity))))
+  );
+}
+
 /** An eligible detail is not evidence of a known closing quantity. */
 export function cardQuantityStatus(card: InstrumentCard) {
+  const open = card.aggregate
+    ? card.aggregate.is_open
+    : card.accounts.length === 1
+      ? card.accounts[0].clean?.is_open
+      : undefined;
+  if (open === null) return { partial: true, closed: false };
+  if (open === false) {
+    const closed =
+      zeroQuantity(card.summary.quantity.value) &&
+      card.accounts.length > 0 &&
+      card.accounts.every(confirmedClosed);
+    return { partial: !closed, closed };
+  }
   const provenByBackend =
     !card.summary.quantity.partial && knownQuantity(card.summary.quantity.value);
   const partial =
@@ -39,20 +66,23 @@ export function cardQuantityStatus(card: InstrumentCard) {
     (card.accounts.length === 0 ||
       !knownQuantity(card.summary.quantity.value) ||
       card.summary.quantity.reason_codes.some((code) => !quantityMetadata.has(code)) ||
-      card.accounts.some(
-        (account) =>
+      card.accounts.some((account) => {
+        if (confirmedClosed(account)) return false;
+        const { detail } = account;
+        return (
           !account.included ||
           account.proof_status !== "current" ||
-          !account.detail ||
-          !knownQuantity(account.detail.closing_quantity) ||
-          !knownQuantity(account.detail.analysis.closing.quantity) ||
-          !account.detail.analysis.coverage.quantity.complete ||
-          compareDecimal(
-            account.detail.closing_quantity ?? "",
-            account.detail.analysis.closing.quantity ?? "",
-          ) !== 0,
-      ));
-  const sold =
+          !detail ||
+          !knownQuantity(detail.closing_quantity) ||
+          !knownQuantity(detail.analysis.closing.quantity) ||
+          !detail.analysis.coverage.quantity.complete ||
+          compareDecimal(detail.closing_quantity ?? "", detail.analysis.closing.quantity ?? "") !==
+            0
+        );
+      }));
+  const closed =
+    open === undefined &&
+    card.accounts.length > 0 &&
     !partial &&
     zeroQuantity(card.summary.quantity.value) &&
     card.accounts.every(
@@ -63,7 +93,7 @@ export function cardQuantityStatus(card: InstrumentCard) {
         account.detail.analysis.coverage.quantity.complete &&
         account.detail.analysis.closing.reason_codes.length === 0,
     );
-  return { partial, sold };
+  return { partial, closed };
 }
 
 const bridgeComponents = [

@@ -170,6 +170,12 @@ test("uses the server short name and keeps a missing name separate from ISIN", a
   expect(within(table).getByRole("link", { name: "Короткое имя" })).toBeVisible();
   expect(within(table).getByRole("link", { name: "Без названия" })).toBeVisible();
   expect(within(table).queryByText("Long source label (SYN)")).toBeNull();
+  for (const direction of ["descending", "ascending"]) {
+    const header = within(table).getByRole("columnheader", { name: "Бумага" });
+    fireEvent.click(within(header).getByRole("button"));
+    expect(header).toHaveAttribute("aria-sort", direction);
+    expect(within(table).getAllByRole("link").at(-1)).toHaveTextContent("Без названия");
+  }
   fireEvent.change(screen.getByRole("searchbox", { name: "Поиск" }), {
     target: { value: "Короткое" },
   });
@@ -770,6 +776,29 @@ test("different account periods stay separate and preserve the instrument list",
   ]);
   expect(screen.queryByRole("region", { name: "Доходность периода" })).toBeNull();
 });
+
+test.each(["snapshot_return_quantity_conflict", "instrument_accounts_incomplete"])(
+  "keeps a historical sale with %s outside sold-only results",
+  async (reason) => {
+    const data = overallFixture();
+    const row = data.instruments[0];
+    const account = { ...row.accounts[0], is_open: null, position_reason_codes: [reason] };
+    row.accounts = [account];
+    account.pnl_basis = "known_result";
+    account.historical_result = {
+      opening_date: "2030-04-30",
+      closing_date: "2030-05-31",
+      basis: "closed_from_zero_linked_cash_including_nkd_and_fees",
+      known_subtotal: { value: "-3456", status: "partial", reason_codes: [], assumptions: [] },
+    };
+    install(data);
+    setup("/v2/returns?accounts=source:SYNTH-A&position=all");
+    const table = await screen.findByRole("table", { name: "Все бумаги" });
+    expect(within(table).getByText(/по сверке до 31.05.2030/)).toBeVisible();
+    fireEvent.change(screen.getByLabelText("Позиции"), { target: { value: "sold" } });
+    expect(screen.queryByText(/по сверке до 31.05.2030/)).toBeNull();
+  },
+);
 
 test.each(["all", "source:SYNTH-A"])(
   "prefers a dated closed subtotal to a dividend-only fallback in %s",

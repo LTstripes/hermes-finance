@@ -101,14 +101,31 @@ function sameAmount(actual?: InvestmentAmount, expected?: InvestmentAmount) {
   );
 }
 
+/** Use the same order across classes and within a multi-account disclosure. */
+function orderDetails(rows: { totals: InvestmentTotals }[], measure: Measure) {
+  if (measure === "result") return;
+  rows.sort((a, b) => {
+    const x = a.totals[measure].known_kopecks;
+    const y = b.totals[measure].known_kopecks;
+    if (x === null || y === null) return x === y ? 0 : x === null ? 1 : -1;
+    const left = BigInt(x);
+    const right = BigInt(y);
+    if (measure === "payouts" && (left === 0n) !== (right === 0n)) return left === 0n ? 1 : -1;
+    return left === right ? 0 : left > right ? -1 : 1;
+  });
+}
+
 function AccountDetails({
   group,
   window,
+  measure,
 }: {
   group: InvestmentBreakdown;
   window: InvestmentWindow;
+  measure: Measure;
 }) {
   const positions = window.positions?.filter((p) => group.position_ids.includes(p.id)) ?? [];
+  orderDetails(positions, measure);
   return (
     <>
       {positions.map((position) => (
@@ -179,7 +196,11 @@ function InvestmentDetails({
     window.others.amount_kopecks !== summary.others.amount_kopecks ||
     window.others.count !== summary.others.count ||
     window.others.unranked_count !== summary.others.unranked_count ||
-    signs.some((sign) => window.sign_counts[sign] !== summary.sign_counts[sign]) ||
+    signs.some(
+      (sign) =>
+        window.sign_counts[sign] !== summary.sign_counts[sign] ||
+        window.archived_counts?.[sign] !== summary.archived_counts?.[sign],
+    ) ||
     classes.some((key) => !sameAmount(window.class_results[key], summary.class_results[key])) ||
     window.leaders.length !== summary.leaders.length ||
     window.leaders.some(
@@ -200,6 +221,7 @@ function InvestmentDetails({
       );
     return group.totals[measure].coverage !== "not_applicable";
   });
+  orderDetails(rows, measure);
   const instrument = detail === "instrument" ? rows[0] : undefined;
   if (detail === "instrument" && !instrument)
     return <UiV2WidgetState title="Инструмент не найден за этот период" />;
@@ -233,7 +255,7 @@ function InvestmentDetails({
       {rows.length === 0 && <p>Для разбора нет данных за этот период.</p>}
       {rows.map((group) =>
         instrument ? (
-          <AccountDetails key={group.id} group={group} window={window} />
+          <AccountDetails key={group.id} group={group} window={window} measure={measure} />
         ) : (
           <details key={group.id} className={styles.itemDetails}>
             <summary>
@@ -250,7 +272,7 @@ function InvestmentDetails({
                 <Amount exact amount={group.totals[measure]} />
               </span>
             </summary>
-            <AccountDetails group={group} window={window} />
+            <AccountDetails group={group} window={window} measure={measure} />
             <Link
               to={resultHref(report, window.months, { instrument: group.id })}
               onClick={rememberInstrumentScroll}
@@ -335,7 +357,9 @@ function Contributions({
   report: number;
   show: (detail: Detail, id?: string) => void;
 }) {
-  const { leaders, others, totals, sign_counts } = window;
+  const { leaders, others, totals, sign_counts, archived_counts } = window;
+  const archived = signs.reduce((sum, sign) => sum + (archived_counts?.[sign] ?? 0), 0);
+  const counts = { ...sign_counts, unknown: sign_counts.unknown - (archived_counts?.unknown ?? 0) };
   const known = sign_counts.positive + sign_counts.negative + sign_counts.zero;
   const count = known + sign_counts.unknown;
   if (!count) return <p className={styles.note}>Нет данных о позициях за этот период.</p>;
@@ -392,9 +416,19 @@ function Contributions({
             to={resultTableLink(report, window.months, sign)}
             onClick={rememberInstrumentScroll}
           >
-            {filters[sign]} <b>{sign_counts[sign]}</b>
+            {filters[sign]} <b>{counts[sign]}</b>
           </Link>
         ))}
+        {archived > 0 && (
+          <Link
+            id="home-results-archived"
+            className={styles.link}
+            to={resultTableLink(report, window.months, "archived")}
+            onClick={rememberInstrumentScroll}
+          >
+            {filters.archived} <b>{archived}</b>
+          </Link>
+        )}
       </nav>
       {window.class_results.deposit && (
         <p className={styles.note}>Каждая запись вклада на дату отчёта — отдельная строка.</p>

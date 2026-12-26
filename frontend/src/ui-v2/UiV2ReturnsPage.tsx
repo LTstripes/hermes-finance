@@ -239,6 +239,7 @@ export default function UiV2ReturnsPage() {
         realized: account.realized_result ?? unavailable,
         unrealized: account.unrealized_result ?? unavailable,
         isOpen: account.is_open,
+        positionReasons: account.position_reason_codes,
       }));
       const representative = [...accountRows].sort((a, b) => {
         const x = a.pnl.value;
@@ -262,6 +263,7 @@ export default function UiV2ReturnsPage() {
               realized: cleanMetric(aggregate.realized_result),
               unrealized: cleanMetric(aggregate.unrealized_result),
               isOpen: aggregate.is_open,
+              positionReasons: aggregate.position_reason_codes,
             }
           : {}),
       };
@@ -269,12 +271,21 @@ export default function UiV2ReturnsPage() {
     .filter((row) => {
       // A documented historical sale can be found in the sold list even
       // when the current value is unknown. Do not infer a current zero.
-      const sold = row.isOpen === false || (row.isOpen == null && !!row.history);
+      const conflictingBalance = row.positionReasons?.some(
+        (reason) =>
+          reason === "snapshot_return_quantity_conflict" ||
+          reason === "instrument_accounts_incomplete",
+      );
+      const sold =
+        row.isOpen === false || (row.isOpen == null && !!row.history && !conflictingBalance);
       return position === "all" || (position === "sold" ? sold : !sold);
     });
   tableRows.sort((a, b) => {
-    if (sort === "name" || sort === "name-asc" || sort === "name-desc")
+    if (sort === "name" || sort === "name-asc" || sort === "name-desc") {
+      if (a.short_name === null || b.short_name === null)
+        return a.short_name === b.short_name ? 0 : a.short_name === null ? 1 : -1;
       return a.name.localeCompare(b.name, "ru") * (sort === "name-desc" ? -1 : 1);
+    }
     const field = sort.startsWith("rate-") ? "simple" : sort.startsWith("xirr-") ? "annual" : "pnl";
     const x = a[field].value;
     const y = b[field].value;

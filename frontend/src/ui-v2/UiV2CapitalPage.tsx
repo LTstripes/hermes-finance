@@ -10,6 +10,10 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
 
 import { listAccounts } from "../api/accounts";
+import { investmentResultsQuery } from "../api/investmentResults";
+import { capitalClassPrices } from "./portfolio/capitalClassPrices";
+import { CapitalPriceBars } from "./portfolio/CapitalPriceBars";
+import priceStyles from "./portfolio/CapitalPriceBars.module.css";
 
 import { getCapitalComposition, getClosedReportComparison } from "../api/analytics";
 import { listCashBalances } from "../api/cash";
@@ -234,7 +238,7 @@ function CapitalChange({
       <CapitalFlowChange
         key={month}
         eyebrow={formatMonth(current.year, current.month)}
-        monthId={current.id}
+        current={current}
         flow={flow}
         hints={change.context_hints ?? []}
         spending={spending?.month === month ? spending : null}
@@ -354,20 +358,31 @@ function DiaryExplanation({
 }
 
 function CapitalFlowChange({
-  monthId,
+  current,
   eyebrow,
   flow,
   hints,
   spending,
   adjusted,
 }: {
-  monthId: number;
+  current: ReportingMonth;
   eyebrow: string;
   flow: CapitalFlowBreakdown;
   hints: CapitalChangeHint[];
   spending: ClosedReportComparison["spending_context"];
   adjusted: ReturnType<typeof useDiaryBasis>["adjusted"];
 }) {
+  const monthId = current.id;
+  const hasAccounts = flow.investment_market_change.items.length > 0;
+  const query = useQuery({
+    ...investmentResultsQuery({ reportingMonthId: monthId }),
+    enabled: hasAccounts,
+  });
+  const classes = capitalClassPrices(
+    current,
+    flow.investment_market_change,
+    isQueryReady(query) ? query.data : undefined,
+  );
   const market = componentStep("Рынок: брокерский и ИИС", flow.investment_market_change);
   const valuation = flow.investment_valuation_difference
     ? componentStep("Разница оценки капитала и выписок", flow.investment_valuation_difference)
@@ -405,7 +420,11 @@ function CapitalFlowChange({
       amount: adjusted?.adjusted_monthly_flow ?? flow.monthly_flow,
       kind: "change",
     },
-    ...(market ? [market] : []),
+    ...(classes?.split
+      ? classes.parts.map(({ label, amount }) => ({ label, amount, kind: "change" as const }))
+      : market
+        ? [market]
+        : []),
     ...(valuation ? [valuation] : []),
     ...(gold ? [gold] : []),
     {
@@ -455,7 +474,24 @@ function CapitalFlowChange({
       id="capital-change-title"
       title="Как изменился капитал за месяц"
     >
-      <CapitalBridgeChart steps={steps} />
+      <p className={sheet.muted}>
+        Здесь показаны причины изменения капитала. В остатках по классам ниже учтены ещё и покупки,
+        продажи и переводы.
+      </p>
+      {classes && !classes.split ? (
+        <div className={priceStyles.layout}>
+          <CapitalBridgeChart steps={steps} />
+          <CapitalPriceBars parts={classes.parts} partial={classes.partial} />
+        </div>
+      ) : (
+        <CapitalBridgeChart steps={steps} />
+      )}
+      {hasAccounts && query.isError && (
+        <UiV2WidgetState
+          title="Не удалось загрузить изменение цены по бумагам"
+          retry={() => void query.refetch()}
+        />
+      )}
       <Link to={`/v2/close?month=${monthId}&panel=close#diary-close`}>
         Сверить расходы, остаток и движение по счетам →
       </Link>

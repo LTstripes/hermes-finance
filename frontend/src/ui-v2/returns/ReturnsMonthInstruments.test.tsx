@@ -45,3 +45,30 @@ test("ten rows expand to all; exact header sorting leaves unknown results last i
   expect(table.querySelector("details")).toBeNull();
   expect(table).not.toHaveTextContent(/ⓘ|Modified Dietz/);
 });
+
+test("sorts by the displayed short name, keeping absent names last", () => {
+  const rows = [
+    { ...row("RU000SYN0001", "Альфа", "0", null), short_name: "Юг" },
+    { ...row("RU000SYN0002", "Омега", "0", null), short_name: "Восток" },
+    { ...row("RU000SYN0003", "Север", "0", null), short_name: null },
+  ];
+  render(
+    <MemoryRouter>
+      <ReturnsMonthInstruments
+        rows={rows}
+        period={may}
+        scope="source:SYNTH-A"
+        revision={1}
+        reasonCodes={[]}
+        initialIsin={null}
+      />
+    </MemoryRouter>,
+  );
+  const table = within(screen.getByRole("table", { name: "Бумаги за период" }));
+  const sort = table.getByRole("button", { name: "Бумага" });
+  for (const first of ["Юг", "Восток"]) {
+    fireEvent.click(sort);
+    expect(table.getAllByRole("row")[1]).toHaveTextContent(first);
+    expect(table.getAllByRole("row").at(-1)).toHaveTextContent("Без названия");
+  }
+});

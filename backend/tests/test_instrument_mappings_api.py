@@ -113,6 +113,12 @@ def test_get_without_mapping_is_unmapped(client: TestClient) -> None:
     assert body["legacy_moex_secid"] == "SBER"
 
 
+def test_missing_reference_by_isin_has_a_specific_error(client: TestClient) -> None:
+    reply = client.get("/api/instruments/reference/by-isin/ZZ0000000011")
+    assert reply.status_code == 404
+    _assert_error_body(reply.json(), "instrument_not_found")
+
+
 def test_reference_card_reads_saved_state_only_and_batch_deduplicates_unmapped_isin(
     client: TestClient,
 ) -> None:

@@ -188,6 +188,23 @@
   color: var(--muted);
   font-size: var(--t-xs);
 }
+.sort {
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.sort span {
+  margin-left: 4px;
+}
+.sort:hover,
+.sort:focus-visible,
+th[aria-sort]:not([aria-sort="none"]) .sort {
+  color: var(--accent);
+}
 .table tfoot th,
 .table tfoot td {
   border-bottom: 0;

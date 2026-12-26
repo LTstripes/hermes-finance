@@ -17,9 +17,14 @@ def _matching_group(observations, views, native_scope):
         for flow in observations
     ):
         return None
-    covering = [v for v in views if v["covered_from"] <= str(first.event_date) <= v["covered_to"]]
-    refs = {flow.source_references[0] for flow in observations}
-    if len(refs) != len(observations) or len(covering) != len(observations):
+    refs = [flow.source_references[0] for flow in observations]
+    return _matching_rows(refs, first.event_date, views, native_scope)
+
+
+def _matching_rows(references, day, views, native_scope):
+    covering = [v for v in views if v["covered_from"] <= str(day) <= v["covered_to"]]
+    refs = set(references)
+    if not refs or len(refs) != len(references) or len(covering) != len(refs):
         return None
     found, signatures = [], []
     for view in covering:
@@ -143,7 +148,63 @@ def verified_internal_money(
     return resolved, resolved_scopes
 
 
-def apply_verified_compensations(session, source_account, selected, events):
+def _same_compensation(event, selected, amounts, native_scope):
+    """An overlapping export may repeat an already attested account-only row."""
+    if (
+        len(native_scope or ()) != 1
+        or event.native_source_account not in native_scope
+        or not event.event_date
+        or event.cash_legs[0].account_cash_kopecks <= 0
+        or event.collision_isins
+        or len(event.source_references) < 2
+        or any(error or not view for _, view, error in selected)
+    ):
+        return False
+    members = _matching_rows(
+        event.source_references, event.event_date, [v for _, v, _ in selected], native_scope
+    )
+    if not members:
+        return False
+    stamps = {row.get("last_update") for _, row, _ in members}
+    if len(stamps) != 1 or not all(stamps):
+        return False
+    confirmed = False
+    descriptions = set()
+    for view, row, ref in members:
+        if row.get("date") != str(event.event_date) or row.get("currency") != "RUB":
+            return False
+        choice = next(c for c in view["money_classifications"] if c["source_reference"] == ref)
+        if (
+            choice["origin"] != "default_rule"
+            or choice.get("amount_kopecks") != event.cash_legs[0].account_cash_kopecks
+            or not choice.get("operation")
+            or not choice.get("narrative")
+            or choice.get("instrument_id") is not None
+        ):
+            return False
+        descriptions.add((choice["operation"], choice["narrative"]))
+        key = f"{view['document_sha256']}:money:{row['ordinal']}"
+        if key in amounts:
+            if amounts[key] != {str(event.cash_legs[0].account_cash_kopecks)}:
+                return False
+            confirmed = True
+    return confirmed and len(descriptions) == 1
+
+
+def verified_account_compensation(analysis):
+    """Only a proven account credit can be set aside from security P&L."""
+    credits = [e for e in analysis.events if "unallocated_compensation" in e.reason_codes]
+    return bool(credits) and all(
+        e.attribution_basis == "current_account_compensation_proof"
+        and e.isin is None
+        and not e.collision_isins
+        and len(e.cash_legs) == 1
+        and e.cash_legs[0].account_cash_kopecks > 0
+        for e in credits
+    )
+
+
+def apply_verified_compensations(session, source_account, selected, events, *, overlap_scope=None):
     """Explain proven account income without assigning it to an instrument."""
     from dataclasses import replace
 
@@ -176,9 +237,13 @@ def apply_verified_compensations(session, source_account, selected, events):
             in {("default_rule", "assumed"), ("user_choice", "confirmed")}
             and "unrecognized_money" in event.reason_codes
             and set(event.reason_codes) <= {"unrecognized_money", "payout_classification_conflict"}
-            and all(
-                amounts.get(references.get(ref)) == {str(event.cash_legs[0].account_cash_kopecks)}
-                for ref in event.source_references
+            and (
+                all(
+                    amounts.get(references.get(ref))
+                    == {str(event.cash_legs[0].account_cash_kopecks)}
+                    for ref in event.source_references
+                )
+                or _same_compensation(event, selected, amounts, overlap_scope)
             )
         ):
             event = replace(

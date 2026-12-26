@@ -1,0 +1,77 @@
+.layout {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(0, 1fr) minmax(265px, 25%);
+  align-items: start;
+}
+.layout > * {
+  min-width: 0;
+}
+.detail {
+  display: grid;
+  gap: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  padding: 14px 12px;
+}
+.detail h3,
+.detail p {
+  margin: 0;
+  font-size: var(--t-sm);
+}
+.detail p {
+  line-height: 1.4;
+  color: var(--muted);
+}
+.columns {
+  display: flex;
+}
+.column {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+  text-align: center;
+  font-size: var(--t-sm);
+  color: var(--ink-2);
+}
+.column strong {
+  font-family: var(--f-num);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.plot {
+  height: 82px;
+  position: relative;
+  margin: 4px 0;
+}
+.zero,
+.bar {
+  position: absolute;
+  inset-inline: 0;
+  height: 1px;
+  background: var(--faint);
+}
+.bar {
+  inset-inline: 20%;
+  border-radius: var(--r-sm);
+  background: currentColor;
+}
+.column [data-tone="negative"] {
+  color: var(--neg);
+}
+.column [data-tone="positive"] {
+  color: var(--pos);
+}
+@media (max-width: 1199px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .detail {
+    grid-template-columns: 1fr 1fr;
+    align-items: center;
+  }
+  .columns {
+    grid-area: 1 / 2 / 3 / 3;
+  }
+}

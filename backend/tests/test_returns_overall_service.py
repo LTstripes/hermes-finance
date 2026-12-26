@@ -816,6 +816,35 @@ def test_card_combines_supported_accounts_keeps_local_gaps_and_no_combined_rate(
     assert value["accounts"][1]["detail"] is None
 
 
+@pytest.mark.parametrize("second", ["closed", "missing", "unknown", "open", "conflict"])
+def test_card_quantity_uses_chain_proof_for_every_account_without_changing_native_rows(second):
+    native = SimpleNamespace(closing=SimpleNamespace(quantity=None))
+    first = {
+        "clean": {"is_open": False},
+        "detail": {"closing_quantity": None, "analysis": native},
+    }
+    other = {
+        "clean": {"is_open": {"closed": False, "missing": False, "open": True}.get(second)},
+        "detail": None
+        if second == "missing"
+        else {"closing_quantity": "2" if second == "open" else None},
+    }
+    card = {
+        "accounts": [first, other],
+        "summary": {"quantity": {"value": "0", "partial": True}},
+        "aggregate": {"is_open": {"closed": False, "missing": False, "open": True}.get(second)},
+    }
+    if second == "conflict":
+        other["clean"]["is_open"] = False
+    result = overall._card_quantity(card)
+    assert first["detail"]["closing_quantity"] == "0"
+    assert native.closing.quantity is None
+    if second in {"unknown", "conflict"}:
+        assert result["partial"] and result["value"] is None
+    else:
+        assert not result["partial"] and result["value"] == ("2" if second == "open" else "0")
+
+
 def test_card_ai_reference_counts_sources_without_the_instrument(db, monkeypatch):
     from hermes_finance.services import clean_instrument_return
 

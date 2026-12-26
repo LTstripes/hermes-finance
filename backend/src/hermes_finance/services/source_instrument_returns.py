@@ -1604,7 +1604,6 @@ def _prepare_instrument_inputs(
         apply_verified_compensations,
     )
 
-    events = apply_verified_compensations(session, source_account, selected, events)
     resolved_scopes = {
         (e.isin, e.depository_settlement_date.replace(day=1))
         for e in events
@@ -1618,6 +1617,13 @@ def _prepare_instrument_inputs(
             and (gap.isin, gap.month) in resolved_scopes
         )
     ]
+    events = apply_verified_compensations(
+        session,
+        source_account,
+        selected,
+        events,
+        overlap_scope=native_scope if clean_projection and not gaps else None,
+    )
     income = _income(
         session,
         views,
@@ -1666,6 +1672,24 @@ def _prepare_instrument_inputs(
         retained_proofs,
         identities,
     )
+
+
+def _clean_analysis_gaps(gaps, events):
+    # Income reports a month-level gap. The clean reader already selects the
+    # dated account event, so the same gap must not leak into a shorter period.
+    dated = {
+        e.event_date.replace(day=1)
+        for e in events
+        if e.event_date
+        and e.isin is None
+        and e.attribution_basis == "current_account_compensation_proof"
+        and "unallocated_compensation" in e.reason_codes
+    }
+    return [
+        gap
+        for gap in gaps
+        if not (gap.code == "unallocated_compensation" and gap.isin is None and gap.month in dated)
+    ]
 
 
 @coherent_read_operation
@@ -1822,6 +1846,7 @@ def read_instrument_returns(
         retained_proofs,
         identities,
     ) = prepared
+    analysis_gaps = _clean_analysis_gaps(gaps, events) if clean_projection else gaps
     instruments = []
     historical_results = {}
     account_analyses = []
@@ -1864,7 +1889,7 @@ def read_instrument_returns(
                         _month_end(row.month),
                         events,
                         references,
-                        gaps,
+                        analysis_gaps,
                         reviewed_basis=reviewed_basis,
                     ),
                 )
@@ -1878,7 +1903,7 @@ def read_instrument_returns(
                 last,
                 events,
                 references,
-                gaps,
+                analysis_gaps,
                 reviewed_basis=reviewed_basis,
             )
             if clean_projection:
@@ -1932,7 +1957,7 @@ def read_instrument_returns(
                         candidate_end,
                         events,
                         references,
-                        gaps,
+                        analysis_gaps,
                         reviewed_basis=reviewed_basis,
                     )
                     if candidate.pnl.value is not None:
@@ -1977,7 +2002,7 @@ def read_instrument_returns(
                     analysis = _clean_historical_payout_conflicts(analysis, proof)
             # Instrument R2 does not grant account reconciliation/EOD authority.
             account_analyses.append(
-                analyse(views, isin, kind, first, last, events, references, gaps)
+                analyse(views, isin, kind, first, last, events, references, analysis_gaps)
                 if kind == "bond" and reviewed_basis is not None
                 else outer_analysis
             )

@@ -15,6 +15,7 @@ from hermes_finance.domain.instrument_return import Metric
 from hermes_finance.services import source_investment_proofs as proofs
 from hermes_finance.services.clean_closed_position import _cash_identities, _closed_inventory
 from hermes_finance.services.portfolio_dietz import _account, _Incomplete
+from hermes_finance.services.source_monthly_internal_evidence import verified_account_compensation
 from hermes_finance.services.source_monthly_returns import _source_read_inputs
 
 
@@ -313,12 +314,15 @@ def closed_amount(clean, analysis, account, isin, chain, historical):
     parts, views = chain
     # guard_execution_coverage vetoes all conflicts. A current trade whose
     # separate NKD cannot be linked per lot can still agree as a cash group.
-    allowed = _ALLOWED
+    allowed_analysis = _ALLOWED
+    if verified_account_compensation(analysis):
+        allowed_analysis = allowed_analysis | {"unallocated_compensation"}
+    allowed = allowed_analysis
     if "sale_nkd_reconciliation_unproven" in analysis.reason_codes:
         allowed = allowed | {"source_trade_unavailable"}
     if (
         (analysis.opening_date, analysis.closing_date) != (parts[0][0], parts[-1][1])
-        or set(analysis.reason_codes) - _ALLOWED
+        or set(analysis.reason_codes) - allowed_analysis
         or any(
             (not c.complete and not c.reason_codes) or set(c.reason_codes) - allowed
             for c in analysis.coverage.values()

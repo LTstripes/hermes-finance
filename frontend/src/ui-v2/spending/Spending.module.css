@@ -93,6 +93,9 @@ div.category {
   content: "›";
   color: var(--muted);
 }
+.categoryName small {
+  display: block;
+}
 .delta {
   display: flex;
   justify-content: flex-end;

@@ -6,7 +6,7 @@ import { expect, type Page, type Route, type TestInfo, test } from "@playwright/
 import type { BrokerMonthReadback } from "../src/api/brokerMonths";
 import type { MonthCloseWorkflow } from "../src/api/monthCloseWorkflow";
 import { makeCapitalDraft } from "../src/test/capitalDraftFixtures";
-import { investmentResultsFixture, mixedResults } from "../src/test/investmentResultsFixture";
+import { investmentResultsFixture, mixedWithArchive } from "../src/test/investmentResultsFixture";
 import { returnsDiagnosticsFixture } from "../src/test/returnsDiagnosticsFixture";
 import {
   homeSummaryFixture,
@@ -630,7 +630,7 @@ test("ui-v2 Home sign counts open the same Portfolio rows and restore the annual
   const data = investmentResultsFixture({ reportingMonthId: 91 });
   data.snapshot_date = uiV2Months[0].snapshot_date;
   const year = data.windows[1];
-  mixedResults(year, true);
+  mixedWithArchive(year, true);
   let detailReads = 0;
   await page.route("**/api/**", async (route) => {
     const url = new URL(route.request().url());
@@ -704,11 +704,26 @@ test("ui-v2 Home sign counts open the same Portfolio rows and restore the annual
   }
   expect(detailReads).toBe(0);
   await classes.press("Enter");
+  for (const [label, accounts] of [
+    [/Выплаты/, ["Счёт 1", "Счёт 2"]],
+    [/Изменение цены/, ["Счёт 2", "Счёт 1"]],
+  ] as const) {
+    await home.getByRole("button", { name: label }).press("Enter");
+    const dialog = page.getByRole("dialog");
+    const rows = dialog.locator("summary");
+    await expect(rows.first()).toContainText("Север");
+    await expect(rows.last()).toContainText(/Маяк.*Нет данных/);
+    await rows.first().press("Enter");
+    await expect(dialog.locator("details[open] b")).toHaveText([...accounts]);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+  }
   const table = page.getByRole("table", { name: "Результат по инструментам" });
   const url = page.url();
   for (const [filter, label, count] of [
     ["negative", "В минусе 2", 2],
     ["unknown", "Без оценки 1", 1],
+    ["archived", "Архивные 1", 1],
     ["zero", "Ноль 1", 1],
     ["known", "Известные 5", 5],
     ["positive", "В плюсе 2", 2],
@@ -726,6 +741,21 @@ test("ui-v2 Home sign counts open the same Portfolio rows and restore the annual
     await expect(page.getByRole("searchbox")).toBeInViewport();
     await expect(table.locator("tbody tr")).toHaveCount(count);
     if (filter === "negative") await expect(table).toContainText(/Золото.*Запад.*Позиция закрыта/);
+    if (filter === "unknown") await expect(table).toContainText(/Восток.*Без оценки/);
+    if (filter === "archived") {
+      await expect(table).toContainText(/Маяк.*Вне периода/);
+      await table.getByRole("button", { name: /Маяк/ }).press("Enter");
+      const card = page.getByRole("dialog").getByRole("link", { name: /Карточка бумаги/ });
+      await card.press("Enter");
+      await expect(page).toHaveURL(/instrument\/RU000SYN0008/);
+      await page.goBack();
+      await expect(card).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("button", { name: label })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+    }
     if (filter === "zero") await expect(table).toContainText(/Вклад.*31.07.2031.*0\s₽/);
     if (filter === "positive") {
       await expect(table).toContainText(/Север.*2 счёта.*Вклад.*30.06.2031/);
@@ -3124,6 +3154,66 @@ test.describe("ui-v2 shared desktop shell with touch", () => {
       ...cached.unexpected,
     ]).toEqual([]);
   });
+});
+
+test("ui-v2 Capital prices partition only a confirmed step @viewport-owned", async ({
+  page,
+}, testInfo) => {
+  const { state, errors, unexpected } = await installCapitalApi(page);
+  const june = { month: 6, snapshot_date: "2031-06-30" };
+  state.months = state.months.map((m) => (m.id === 90 ? { ...m, ...june } : m));
+  if (!state.comparison.previous) throw new Error("missing preceding closed month");
+  Object.assign(state.comparison.previous, june);
+  const rub = (amount: string) => ({ amount, currency: "RUB" });
+  const zero = { amount: rub("0.00"), known_subtotal: rub("0.00"), items: [], reason_codes: [] };
+  const flow = {
+    basis: "monthly_flow_v1" as const,
+    start: rub("2739600.00"),
+    end: rub("2803900.00"),
+    monthly_flow: rub("81700.00"),
+    physical_gold_revaluation: zero,
+    investment_market_change: {
+      ...zero,
+      amount: rub("-18600.00"),
+      known_subtotal: rub("-18600.00"),
+      items: [1, 2].map((account_id) => ({
+        account_id,
+        instrument_id: null,
+        amount: rub(account_id === 1 ? "-13800.00" : "-4800.00"),
+        reason_codes: [],
+      })),
+    },
+    unexplained: rub("1200.00"),
+  };
+  state.comparison.capital_change = {
+    reporting_month_id: 91,
+    previous_reporting_month_id: 90,
+    period_start: "2031-07-01",
+    period_end: "2031-07-31",
+    component_basis: "known_subtotals",
+    reason_codes: [],
+    breakdown: null,
+    flow_breakdown: flow,
+  };
+  await page.goto("/v2/capital?month=91#capital-change-title");
+  const chart = page.locator("ol").filter({ hasText: "Начало месяца" });
+  await expect(chart).toContainText("Акции");
+  await expect(chart).toContainText("Облигации");
+  await expect(chart).not.toContainText("Рынок");
+  await assertBounded(page);
+  await capture(page, testInfo, "capital-confirmed-classes");
+  // A one-kopeck mismatch on each account must not cancel across accounts.
+  flow.investment_market_change.items[0].amount = rub("-13800.01");
+  flow.investment_market_change.items[1].amount = rub("-4799.99");
+  await page.reload();
+  const prices = page.getByRole("complementary", { name: "Изменение цены по бумагам" });
+  await expect(prices).toContainText("Акции");
+  await expect(prices).toContainText("Облигации");
+  await expect(chart).toContainText("Рынок");
+  await expect(chart).not.toContainText("Акции");
+  await assertBounded(page);
+  await capture(page, testInfo, "capital-separate-classes");
+  expect([...errors, ...unexpected]).toEqual([]);
 });
 
 test("ui-v2 shared desktop shell preserves capital filters and scrolls to change and back @viewport-owned", async ({
