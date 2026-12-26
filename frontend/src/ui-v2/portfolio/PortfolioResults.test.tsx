@@ -4,8 +4,10 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router";
 import { it, afterEach, beforeEach, vi, expect } from "vitest";
 import type {
+  InvestmentAmount,
   InvestmentMonths,
   InvestmentAssetClass,
+  InvestmentPosition,
   InvestmentWindow,
 } from "../../api/investmentResults";
 import { investmentResultsFixture } from "../../test/investmentResultsFixture";
@@ -13,6 +15,7 @@ import { availableReserve } from "../availableReserve";
 import { overallFixture } from "../returns/overallFixtures";
 import { UiV2ReturnsEntry } from "../UiV2Entry";
 import { matchingRates } from "./ResultFigures";
+import { resultTableLink, selectResults } from "./resultTable";
 
 const reserve = {
   purpose: "liquid_reserve",
@@ -116,6 +119,7 @@ function setup(
   path = "/v2/returns",
   modify?: (w: InvestmentWindow) => void,
   monthly?: (data: unknown[]) => Promise<Response>,
+  catalogue?: () => Promise<Response>,
 ) {
   const reads: string[] = [];
   const reports = [12, 11, 10].map((id) => ({
@@ -132,6 +136,7 @@ function setup(
       reads.push(`${init?.method ?? "GET"} ${pathname}${search}`);
       let data: unknown;
       if (pathname === "/api/months") data = reports;
+      else if (pathname === "/api/instruments" && catalogue) return catalogue();
       else if (pathname === "/api/returns/overall") data = overallFixture();
       else if (pathname === "/api/returns/investment-results/monthly") {
         const values = p.getAll("reporting_month_id").map((id) => {
@@ -406,4 +411,205 @@ it("does not silently replace an explicit draft with the latest closed report", 
   const reads = setup("/v2/returns?view=results&month=12");
   expect(await screen.findByText("Закрытый отчёт не найден")).toBeVisible();
   expect(reads.some((r) => r.includes("investment-results"))).toBe(false);
+});
+
+// Six annual contributions, seven account positions. Both deposits have the same name.
+function mixedResults(w: InvestmentWindow) {
+  if (w.months !== 12 || !w.instruments || !w.positions) return;
+  const [north, east, west] = w.instruments;
+  const [first, second, unknown, loss] = w.positions;
+  const amount = (
+    known_kopecks: string | null,
+    coverage: InvestmentAmount["coverage"] = "complete",
+    estimate = false,
+  ): InvestmentAmount => ({ known_kopecks, coverage, estimate, reason_codes: [] });
+  const missing = amount(null, "unavailable");
+  const na = amount(null, "not_applicable");
+  const goldResult = amount("-40000098", "partial", true);
+  const gold: InvestmentPosition = {
+    ...first,
+    id: "gold:1:501",
+    label: "Золото",
+    isin: null,
+    asset_class: "gold",
+    instrument_id: 501,
+    closed: null,
+    method: "clean_gold_history",
+    components: {},
+    totals: { result: goldResult, payouts: na, price_change: goldResult },
+  };
+  function deposit(
+    snapshot_id: number,
+    start: string,
+    end: string,
+    interest: string,
+  ): InvestmentPosition {
+    return {
+      ...first,
+      id: `deposit:${snapshot_id}`,
+      label: "Вклад",
+      isin: null,
+      asset_class: "deposit",
+      instrument_id: null,
+      snapshot_id,
+      closed: null,
+      method: "deposit_received_interest",
+      period: { start, end },
+      components: { interest },
+      totals: { result: amount(interest), payouts: amount(interest), price_change: na },
+    };
+  }
+  const october = deposit(71, "2031-09-30", "2031-10-31", "50001");
+  const november = deposit(72, "2031-10-31", "2031-11-30", "0");
+  const noResult = { result: missing, payouts: missing, price_change: missing };
+  w.positions = [
+    first,
+    second,
+    { ...unknown, totals: noResult },
+    { ...loss, closed: true },
+    gold,
+    october,
+    november,
+  ];
+  const single = (p: InvestmentPosition) => ({
+    id: p.id,
+    position_ids: [p.id],
+    label: p.label,
+    closed: p.closed,
+    totals: p.totals,
+    rank_eligible: false,
+  });
+  w.instruments = [
+    north,
+    { ...east, rank_eligible: false, sign: "unknown", totals: noResult },
+    { ...west, closed: true },
+    { ...single(gold), sign: "negative" },
+    { ...single(october), sign: "positive" },
+    { ...single(november), sign: "zero" },
+  ];
+  w.sign_counts = { positive: 2, negative: 2, zero: 1, unknown: 1 };
+  w.totals = {
+    result: amount("-14450097", "partial", true),
+    payouts: amount("17050001", "partial"),
+    price_change: amount("-31500098", "partial", true),
+  };
+}
+
+it("opens Home sign links on the same rows, keeps zero distinct and counts closed positions once", async () => {
+  const link = resultTableLink(11, 12, "negative");
+  expect(link).toBe(
+    "/v2/returns?view=results&month=11&months=12&filter=negative&order=impact#result-table",
+  );
+  const reads = setup(link, mixedResults);
+  const table = await screen.findByRole("table", { name: "Результат по инструментам" });
+  const filter = (name: string) => screen.getByRole("button", { name });
+  const rows = () => within(table).getAllByRole("row").slice(1, -2);
+  expect(filter("В минусе 2")).toHaveAttribute("aria-pressed", "true");
+  expect(rows()).toHaveLength(2);
+  expect(rows()[0]).toHaveTextContent(/Золото.*≈.*−400 001.*известная часть/);
+  expect(rows()[1]).toHaveTextContent(/Запад.*Позиция закрыта/);
+  const selected = () => within(table).getByRole("row", { name: /Итог выборки/ });
+  expect(selected()).toHaveTextContent(/25 000.*≈.*−435 001.*известная часть/);
+  expect(within(selected()).getByTitle(/435\s000,98/)).toBeVisible();
+  expect(within(table).getByRole("row", { name: /Итог периода/ })).toHaveTextContent("−144 501");
+  fireEvent.click(filter("Закрытые 1"));
+  expect(rows()).toHaveLength(1);
+  expect(rows()[0]).toHaveTextContent("Запад");
+  fireEvent.click(filter("Без оценки 1"));
+  expect(rows()[0]).toHaveTextContent(/Восток.*Без оценки/);
+  expect(selected()).not.toHaveTextContent("0 ₽");
+  fireEvent.click(filter("Ноль 1"));
+  expect(rows()[0]).toHaveTextContent(/Вклад.*Отчёт 30.11.2031.*0 ₽/);
+  expect(selected()).toHaveTextContent("0 ₽");
+  fireEvent.click(filter("В плюсе 2"));
+  expect(rows()[0]).toHaveTextContent(/Север.*2 счёта/);
+  expect(rows()[1]).toHaveTextContent(/Вклад.*31.10.2031/);
+  expect(selected()).toHaveTextContent(/145 500.*290 500/);
+  expect(screen.getByText(/каждая запись на дату отчёта/)).toBeVisible();
+  fireEvent.click(filter("Известные 5"));
+  expect(rows()).toHaveLength(5);
+  expect(rows()[4]).toHaveTextContent("0 ₽");
+  fireEvent.click(filter("Все 6"));
+  const order = screen.getByRole("combobox", { name: "Сортировать по" });
+  expect(order).toHaveValue("impact");
+  fireEvent.click(filter("Изменить направление сортировки"));
+  expect(within(table).getAllByRole("row")[1]).toHaveTextContent("0 ₽");
+  expect(within(table).getAllByRole("row")[6]).toHaveTextContent("Без оценки");
+  expect(reads.filter((read) => read.includes("view=detail"))).toHaveLength(1);
+  expect(reads).not.toContain("GET /api/instruments");
+});
+
+it("retains window-level gaps when search matches every present row", async () => {
+  setup("/v2/returns?view=results&month=11&months=12&q=syn", (w) => {
+    w.totals.result.coverage = "partial";
+  });
+  const selected = await screen.findByRole("row", { name: /Итог выборки/ });
+  expect(selected).toHaveTextContent(/5 строк.*425 000.*известная часть/);
+});
+
+it("searches by ticker, label or ISIN, resets an empty match and retries catalogue failures", async () => {
+  const hold = deferred();
+  let fail = true;
+  const reads = setup(resultTableLink(11, 1, "positive"), undefined, undefined, async () => {
+    await hold.promise;
+    return fail
+      ? new Response(null, { status: 503 })
+      : Response.json([{ id: 101, name: "Северные акции", ticker: "SYN1", isin: "RU000SYN0001" }]);
+  });
+  const input = await screen.findByRole("searchbox", { name: /тикеру/ });
+  const search = (value: string) => fireEvent.change(input, { target: { value } });
+  search("syn1");
+  expect(await screen.findByText(/Ищем в справочнике/)).toBeVisible();
+  expect(screen.queryByText(/Совпадений нет/)).toBeNull();
+  hold.resolve();
+  const warning = await screen.findByRole("alert");
+  expect(warning).toHaveTextContent(/Поиск по тикерам/);
+  fail = false;
+  fireEvent.click(within(warning).getByRole("button", { name: "Повторить" }));
+  const table = await screen.findByRole("table", { name: "Результат по инструментам" });
+  expect(table).toHaveTextContent(/Север.*2 счёта/);
+  expect(table).not.toHaveTextContent("Восток");
+  search("вОСТ");
+  expect(table).toHaveTextContent("Восток");
+  search("ru000syn0005");
+  expect(table).toHaveTextContent("Центр");
+  search("запад");
+  expect(screen.getByText(/Совпадений нет/)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Сбросить поиск и фильтр" }));
+  expect(input).toHaveValue("");
+  expect(screen.getByTestId("location")).toHaveTextContent("month=11&months=1&order=impact");
+  expect(screen.getByRole("button", { name: "Все 5" })).toHaveAttribute("aria-pressed", "true");
+  expect(reads.filter((r) => r.includes("view=detail"))).toHaveLength(1);
+});
+
+it("keeps integer kopecks beyond safe Number precision on every page, including partial offsets", () => {
+  const source = investmentResultsFixture().windows[0].instruments?.[0];
+  if (!source) throw Error("missing fixture");
+  const rows = Array.from({ length: 27 }, (_, i) => ({
+    group: {
+      ...source,
+      id: String(i),
+      sign: i === 0 ? ("negative" as const) : ("positive" as const),
+      totals: {
+        ...source.totals,
+        result: {
+          ...source.totals.result,
+          known_kopecks: i === 0 ? "-9007199254740993" : i === 1 ? "9007199254740992" : "1",
+          coverage: i === 0 ? ("partial" as const) : ("complete" as const),
+        },
+      },
+    },
+    holdings: [],
+  }));
+  const page = (n: number) =>
+    selectResults(rows, new URLSearchParams(`filter=known&order=impact&page=${n}`), []);
+  expect(
+    page(1)
+      .visible.slice(0, 2)
+      .map((r) => r.group.id),
+  ).toEqual(["0", "1"]);
+  expect(page(1).visible).toHaveLength(25);
+  expect(page(2).visible).toHaveLength(2);
+  expect(page(2).totals).toEqual(page(1).totals);
+  expect(page(2).totals?.result).toMatchObject({ known_kopecks: "24", coverage: "partial" });
 });
