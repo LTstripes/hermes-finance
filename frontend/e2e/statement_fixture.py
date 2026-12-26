@@ -6,13 +6,12 @@ configures a live provider and never touches Owner data. Run through
 playwright.config.ts --project=statement after the frontend production build.
 """
 
+import os
 import sys
 import tempfile
 from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
-
-import os
 
 import uvicorn
 
@@ -21,8 +20,8 @@ sys.path.insert(0, str(ROOT / "backend" / "tests"))
 
 import test_statement_import_apply as fixtures  # noqa: E402
 from _statement_pdf import build_income_report_pdf  # noqa: E402
-
 from hermes_finance.main import create_app  # noqa: E402
+from hermes_finance.services.database_admission import database_admission  # noqa: E402
 from hermes_finance.services.reporting_months import create_reporting_month  # noqa: E402
 
 SYNTHETIC_DIR = "hermes-statement-synthetic"
@@ -89,8 +88,17 @@ def main():
         session.commit()
         session.close()
         app = create_app(database, static_dir=ROOT / "frontend" / "dist")
-        uvicorn.run(app, host="127.0.0.1", port=int(os.environ.get("HERMES_STATEMENT_TEST_PORT", "8000")), access_log=False)
-        database.engine.dispose()
+        # As in the CLI, concurrent connections borrow one server-lifetime admission.
+        with database_admission(database.database_path):
+            try:
+                uvicorn.run(
+                    app,
+                    host="127.0.0.1",
+                    port=int(os.environ.get("HERMES_STATEMENT_TEST_PORT", "8000")),
+                    access_log=False,
+                )
+            finally:
+                database.engine.dispose()
 
 
 if __name__ == "__main__":
