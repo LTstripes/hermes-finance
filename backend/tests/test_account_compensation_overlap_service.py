@@ -121,3 +121,46 @@ def test_overlap_needs_the_same_unique_money_and_current_source_proof(monkeypatc
         assert result.isin is None and result.cash_legs == credit.cash_legs
     else:
         assert result is credit
+
+
+def test_dated_account_credit_does_not_taint_the_rest_of_the_month(monkeypatch):
+    from decimal import Decimal
+
+    from hermes_finance.domain.instrument_return import Endpoint
+    from hermes_finance.services import source_instrument_events as reader
+    from hermes_finance.services.source_instrument_returns import (
+        InstrumentReturnGap,
+        _clean_analysis_gaps,
+    )
+
+    first, paid, middle, end = [date(2031, 3, d) for d in (1, 11, 15, 31)]
+    reason = "unallocated_compensation"
+    event = InstrumentEvent(
+        event_key="credit",
+        provider="synthetic",
+        native_source_account="native",
+        kind="UNRESOLVED",
+        isin=None,
+        event_date=paid,
+        source_references=("row",),
+        attribution_basis="current_account_compensation_proof",
+        reason_codes=(reason,),
+        cash_legs=(CashLeg("unknown", paid, 500, -500, ("row",), "row"),),
+    )
+    root = [InstrumentReturnGap(reason, month=first)]
+    assert _clean_analysis_gaps(root, ()) == root
+    gaps = _clean_analysis_gaps(root, (event,))
+    assert len(root) == 1
+    views = [{"covered_from": str(first), "covered_to": str(end), "document": {}}]
+
+    def endpoint(views, isin, day, kind, **kwargs):
+        return Endpoint(day, Decimal(1), 1000, 1000, 0, "dirty")
+
+    monkeypatch.setattr(reader, "endpoint", endpoint)
+
+    def result(start):
+        return reader.analyse(views, "SYNTHETIC", "bond", start, end, (event,), (), gaps)
+
+    assert reason in result(first).reason_codes
+    assert reason not in result(middle).reason_codes
+    assert result(middle).pnl.value == 0
