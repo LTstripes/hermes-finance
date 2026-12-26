@@ -195,6 +195,27 @@ def test_lost_execution_never_promotes_a_partial_purchase_to_profit(database):
             assert data["isin_summary"][0]["current_value"]["value"] == "15000"
 
 
+def test_statement_only_inactive_card_resolves_without_a_snapshot_or_foreign_key(database):
+    from hermes_finance.services.instruments import get_instrument_by_isin, update_instrument
+
+    with database.session_factory() as session:
+        save_intake(
+            session,
+            document=_xml([(9, "1", "100")], closing=("1", "130")),
+            filename=FILENAME_APRIL,
+            request_id="only-intake",
+        )
+        original = get_instrument_by_isin(session, ISIN)
+        assert original is not None
+        update_instrument(session, original.id, is_active=False)
+        month = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        sections = _report(session, month, purchases=False)
+        (card,) = sections["current_portfolio"]["data"]["instruments"]
+        clean = sections["clean_returns"]["data"]
+        assert clean["accounts"][0]["instruments"][0]["instrument_ref"] == card["ref"]
+        assert clean["isin_summary"][0]["instrument_ref"] == card["ref"]
+
+
 def test_legacy_security_without_code_remains_separate_and_overlap_is_identified(database):
     from hermes_finance.services.instruments import create_instrument
 

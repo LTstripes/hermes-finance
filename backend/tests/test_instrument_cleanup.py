@@ -112,6 +112,8 @@ def test_archive_filter_keeps_references_and_original_card_after_supplement(tmp_
         "overlap",
         "ambiguous",
         "broker",
+        "mybroker",
+        "other_provider",
     ],
 )
 def test_market_identity_advice_requires_unambiguous_compatible_cards(tmp_path: Path, case: str):
@@ -142,14 +144,25 @@ def test_market_identity_advice_requires_unambiguous_compatible_cards(tmp_path: 
                 market_price_per_unit=RubleAmount.from_api("1010.00"),
                 price_date=date(2026, 8, 31),
             )
-        if case == "broker":
+        if case in {"broker", "mybroker", "other_provider"}:
+            session.add(
+                BrokerIdentityMapping(
+                    provider="alfa_mybroker" if case == "mybroker" else "alfa_pro",
+                    subject_kind="instrument",
+                    provider_identity="RU000A123457",
+                    observed_isin="RU000A123457" if case == "broker" else None,
+                    hermes_instrument_id=old.id,
+                    status="effective",
+                    confirmed_at=datetime(2026, 8, 31, tzinfo=UTC),
+                )
+            )
+        if case == "other_provider":
             session.add(
                 BrokerIdentityMapping(
                     provider="alfa_pro",
                     subject_kind="instrument",
-                    provider_identity="RU000A123457",
-                    observed_isin="RU000A123457",
-                    hermes_instrument_id=old.id,
+                    provider_identity="different-symbol",
+                    hermes_instrument_id=current.id,
                     status="effective",
                     confirmed_at=datetime(2026, 8, 31, tzinfo=UTC),
                 )

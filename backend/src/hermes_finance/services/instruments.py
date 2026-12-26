@@ -15,6 +15,7 @@ from hermes_finance.persistence import (
     PositionSnapshot,
     ReportingMonth,
 )
+from hermes_finance.statement_import.mybroker import PROVIDER as MYBROKER
 
 
 class InstrumentNotFoundError(LookupError):
@@ -345,16 +346,21 @@ def _active_duplicate_instruments(
         return ()
     target, basis = candidates[0]
     ids = (instrument.id, target.id)
-    observed = {
-        _normalize_isin(code)
-        for code in session.scalars(
-            select(BrokerIdentityMapping.observed_isin).where(
-                BrokerIdentityMapping.hermes_instrument_id.in_(ids),
-                BrokerIdentityMapping.status == "effective",
-            )
+    observed = {isin, _normalize_isin(target.isin)}
+    broker_ids = {}
+    for binding in session.scalars(
+        select(BrokerIdentityMapping).where(
+            BrokerIdentityMapping.hermes_instrument_id.in_(ids),
+            BrokerIdentityMapping.status == "effective",
         )
-    }
-    observed.update((isin, _normalize_isin(target.isin)))
+    ):
+        provider, code = binding.provider, binding.provider_identity
+        if broker_ids.setdefault(provider, code) != code:
+            return ()
+        observed.add(_normalize_isin(binding.observed_isin))
+        if provider == MYBROKER:
+            # MyBroker identifies securities by ISIN even when observed_isin is absent.
+            observed.add(_normalize_isin(code))
     if len(observed - {None}) > 1:
         return ()
 
