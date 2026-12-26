@@ -5,7 +5,9 @@ from __future__ import annotations
 import copy
 import json
 from copy import deepcopy
+from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -25,6 +27,93 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SCHEMA_PATH = REPO_ROOT / "docs" / "schemas" / "ai_financial_review.schema.json"
 FIXTURE_PATH = REPO_ROOT / "docs" / "schemas" / "ai_financial_review.synthetic.json"
 SCHEMAS = SCHEMA_PATH.parent
+
+
+def test_monthly_class_prices_reconcile_every_account_and_use_previous_close(monkeypatch):
+    from hermes_finance.services import ai_review_calendar as calendar
+
+    start, end = date(2028, 2, 29), date(2028, 3, 31)
+    month = SimpleNamespace(id=88, snapshot_date=end)
+    period = {"start": start, "end": end}
+
+    def item(ref, amount):
+        return {"account_ref": ref, "amount": {"amount": amount}, "reason_codes": []}
+
+    def position(key, account, kind, value):
+        return {
+            "id": key,
+            "account_id": account,
+            "asset_class": kind,
+            "period": period,
+            "method": "clean_instrument_return_v1",
+            "totals": {
+                "price_change": {"known_kopecks": value, "coverage": "complete", "estimate": False},
+            },
+        }
+
+    market = {
+        "items": [item("a", "-1.20"), item("b", "0.00")],
+        "amount": {"amount": "-1.20"},
+        "known_subtotal": {"amount": "-1.20"},
+        "reason_codes": [],
+    }
+    bridge = {
+        "period_start": "2028-03-01",
+        "period_end": str(end),
+        "flow_breakdown": {"investment_market_change": market},
+    }
+    stock = position("s", 3, "stock", "-120")
+    bond = position("b", 8, "bond", "0")
+    window = {
+        "positions": [stock, bond, position("old", 3, "bond", "77")],
+        "instruments": [{"archived": True, "position_ids": ["old"]}],
+        "period": period,
+        "missing_closed_months": [],
+        "reason_codes": [],
+    }
+
+    def read(_session, *, reporting_month_id, months):
+        assert reporting_month_id == month.id and months == (1,)
+        return {"snapshot_date": end, "windows": [window]}
+
+    monkeypatch.setattr(calendar, "read_investment_results", read)
+
+    def values():
+        return calendar._monthly_prices(None, month, {3: "a", 8: "b"}, bridge)
+
+    saved = deepcopy(bridge)
+    assert values() == {
+        "role": "market_breakdown",
+        "reason": None,
+        "stock_kopecks": "-120",
+        "bond_kopecks": "0",
+    }
+    assert saved == bridge
+    # Offsetting mismatches leave the total unchanged.
+    market["items"] = [item("a", "-1.19"), item("b", "-0.01")]
+    assert values()["role"] == "comparison_only"
+    market["amount"] = None
+    assert values()["role"] == "comparison_only"
+    bond["totals"]["price_change"]["estimate"] = True
+    assert values()["role"] == "partial" and values()["bond_kopecks"] is None
+    stock["period"] = None
+    assert values()["role"] == "unavailable"
+    bridge["period_start"] = str(start)
+    assert values()["reason"] == "period_mismatch"
+
+
+@pytest.mark.parametrize(
+    "status,reason", [("draft", "closed_snapshot_required"), ("closed", "month_end_required")]
+)
+def test_no_calendar_for_draft_or_off_boundary_snapshot(status, reason):
+    from hermes_finance.services.ai_review_calendar import portfolio_summary
+
+    month = SimpleNamespace(
+        status=status, snapshot_date=date(2028, 2, 28), period_end=date(2028, 2, 29)
+    )
+    data = portfolio_summary(None, month, {}, None, None)
+    assert data["statement_calendar"]["groups"] == []
+    assert data["statement_calendar"]["reason"] == data["monthly_class_prices"]["reason"] == reason
 
 
 def _load(path: Path) -> dict[str, Any]:

@@ -7,6 +7,7 @@ from datetime import date, datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy.orm import Session
 
+from hermes_finance.api.asset_result import _prices
 from hermes_finance.api.market_data import moscow_today
 from hermes_finance.api.settings import session_for_request
 from hermes_finance.services.ai_financial_review import (
@@ -130,6 +131,7 @@ def _pair_response(
     try:
         filename, content = assemble_review_pair(
             session,
+            prices=_prices(request),
             overview=overview,
             evaluated_on=moscow_today(request),
             include_purchases=include_purchases,
@@ -170,6 +172,7 @@ def _download(
             )
         report = assemble_ai_financial_review(
             session,
+            prices=_prices(request),
             forecast_version=forecast_version,
             generated_at=generated_at,
             benchmark_selection=selection,
