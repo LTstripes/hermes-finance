@@ -3160,6 +3160,10 @@ test("ui-v2 Capital prices partition only a confirmed step @viewport-owned", asy
   page,
 }, testInfo) => {
   const { state, errors, unexpected } = await installCapitalApi(page);
+  const june = { month: 6, snapshot_date: "2031-06-30" };
+  state.months = state.months.map((m) => (m.id === 90 ? { ...m, ...june } : m));
+  if (!state.comparison.previous) throw new Error("missing preceding closed month");
+  Object.assign(state.comparison.previous, june);
   const rub = (amount: string) => ({ amount, currency: "RUB" });
   const zero = { amount: rub("0.00"), known_subtotal: rub("0.00"), items: [], reason_codes: [] };
   const flow = {

@@ -35,7 +35,9 @@ export function capitalClassPrices(
   );
   const prices = new Map<ClassPrice["key"], bigint>();
   const byAccount = new Map<number, bigint>();
-  let partial = window.missing_closed_months.length > 0;
+  let partial =
+    window.missing_closed_months.length > 0 ||
+    window.reason_codes.includes("month_instrument_results_unavailable");
   const seen = new Set<string>();
   for (const row of window.positions) {
     if (row.method !== "clean_instrument_return_v1") continue;
@@ -64,6 +66,7 @@ export function capitalClassPrices(
     byAccount.set(row.account_id, (byAccount.get(row.account_id) ?? 0n) + value);
   }
   if (!prices.size) return null;
+  if (byAccount.size !== accounts.size) partial = true;
   const parts: ClassPrice[] = [];
   for (const key of ["stock", "bond"] as const) {
     const value = prices.get(key);

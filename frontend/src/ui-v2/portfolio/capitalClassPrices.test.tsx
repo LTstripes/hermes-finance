@@ -53,6 +53,15 @@ it("keeps offsets on different accounts from accidentally proving the split", ()
   market.items[1].amount = rub("-4799.99");
   expect(capitalClassPrices(month, market, data)?.split).toBe(false);
 });
+it("labels partial prices when an entire account or its source is missing", () => {
+  const { data, market } = inputs();
+  const window = data.windows[0];
+  window.reason_codes.push("month_instrument_results_unavailable");
+  expect(capitalClassPrices(month, market, data)).toMatchObject({ split: false, partial: true });
+  window.reason_codes = [];
+  window.positions = window.positions?.filter((p) => p.account_id !== 2);
+  expect(capitalClassPrices(month, market, data)).toMatchObject({ split: false, partial: true });
+});
 it("shows class prices for comparison when the account change is unknown", () => {
   const { data, market } = inputs();
   market.amount = null;
