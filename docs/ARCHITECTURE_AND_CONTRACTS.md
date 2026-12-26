@@ -8457,7 +8457,14 @@ Each instrument also has an additive `aggregate`, shared by overall and card:
 full P&L, both parts, current value, position state, simple return and annual XIRR.
 Every account must be complete for each particular metric; an independent known
 component survives another component's gap. Conflicting or duplicate mapped
-identities withhold aggregation. Simple return divides full P&L by all purchases.
+identities withhold aggregation. A positive snapshot on or after a claimed
+closing zero prevents confirmation of that zero, even if a later reporting
+month contains no new observation. A conflicting type can disprove the
+match without supplying a price. A snapshot-only account limits the combined
+position, preserving the other account's result. In both cases the affected
+current value and unrealized amount remain unavailable. Historical statement
+amounts and independently proved P&L retain their own evidence.
+Simple return divides full P&L by all purchases.
 XIRR solves the combined dated cash flows, with each open account's valuation at
 its own closing date and no terminal valuation for closed accounts. Different
 inception dates are preserved. Capital-weighted days combine original purchase

@@ -176,7 +176,7 @@ SEMANTIC_MODULES = (
 # changing proof inputs, calculation or validity.
 SEMANTICS_PIN = (
     "source_investment_semantics_v40",
-    "81013e8c2df8cc86662004b9186d5794c29314dd15b1c7d084c9b58f6e09f12c",
+    "10d4aba65ca4dddfeb679af0c386679b416840df9df3c9e116ecbf4a1b1f4fce",
 )
 
 
