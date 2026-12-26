@@ -7816,7 +7816,8 @@ after month end cannot introduce an earlier position or exclude interest.
 An ISIN first introduced by a later statement does not create an empty
 earlier row. Independent dated snapshots and observed period amounts still
 apply. Unreadable statements cannot prove that coverage starts later.
-`view=summary` stops here. The default `view=detail` also
+Both views include `class_results` and `sign_counts` (#1543).
+The default `view=detail` also
 returns `positions`, `classes`, `accounts` and `instruments`, without trade,
 purchase or percentage histories.
 
@@ -7874,6 +7875,48 @@ purchase or percentage histories.
   signed offsets. `count` counts those known contributions and
   `unranked_count` identifies how many lacked comparable coverage. No
   remainder gives null. The leaders plus known remainder reproduce result.
+
+##### Comparing period and monthly results (#1543)
+
+`class_results` maps each represented asset class to exactly its
+`classes[].totals.result` amount, including partial, estimated and unavailable
+amounts. An absent class contributes no row. The known amounts across one
+breakdown reproduce the known window result, without a second addition of
+payouts. Window-level gaps can limit coverage even if all present classes
+have known amounts.
+
+`sign_counts` counts each displayed `instruments[]` row once, before account
+expansion. One ISIN across accounts has one sign on its known net amount.
+Each dated deposit snapshot is a separate row, each physical gold holding
+uses its account and instrument, and unmatched snapshots stay distinct.
+`sign` is `positive`, `negative`, `zero` or `unknown` (null amount only).
+A partial or estimated amount retains its sign and its coverage flags.
+`rank_eligible` requires a complete, unestimated result with every member
+on the requested interval. A comparable zero has no positive or negative
+rank. Missing reports alone do not invalidate independent period evidence.
+
+`closed` is independent of the sign. A security uses proved closure from
+quantity reconciliation. Gold requires a confirmed sale and a zero holding
+at the end of the interval. Missing snapshots, last seen deposits and a
+zero monetary value do not prove closure. The row is closed only if every
+member is closed, open if any member is confirmed open, otherwise null.
+
+Compare the direct window with one-month results from the same account
+and asset filters on consecutive CLOSED calendar months. The direct result
+uses its own opening and closing evidence. Monthly revaluation also needs
+intermediate marks. `clean_opening_value_missing` and
+`clean_closing_value_missing` qualify incomplete security valuations.
+Compare exact integer kopecks before display rounding only for a continuous
+series of complete, unestimated results with the same classes. A gap,
+excluded position or partial result is explained separately. Do not fill bars, infer price
+change by subtraction or replace the direct result with a chart subtotal.
+
+Synthetic check for 2030. One stock, no trades or income, marked at 100 RUB
+on 31 December 2029, 108 on 31 August, 90 on 30 September and 130 at both
+November and December ends. With continuous matching monthly evidence the
+1, 3 and 12 month results are 0, 4000 and 3000 kopecks respectively. If
+September is still draft, the 11 displayed months sum to 4800 kopecks.
+The 12-month direct result remains 3000 on the independent statements.
 
 Synthetic Home example in kopecks for April. One ISIN sells out on account A
 for a gain of `2000` and gains `3000` on account B. One leader has `5000`.

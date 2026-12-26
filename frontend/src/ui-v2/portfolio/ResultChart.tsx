@@ -12,6 +12,7 @@ import { rubleAxisTick } from "../rubleAxis";
 import sheet from "../ReportSheet.module.css";
 import { amountText, amountNote } from "./investmentPresentation";
 import styles from "./Portfolio.module.css";
+import { ResultComparison } from "./ResultComparison";
 
 export function ResultChart({
   selection,
@@ -158,6 +159,9 @@ export function ResultChart({
           </div>
         )}
       </ChartSelection>
+      {bars.filter((bar) => bar.item).length === closed.length && (
+        <ResultComparison window={window} bars={bars} />
+      )}
       {bars.some((bar) => bar.value == null || bar.result?.coverage === "partial") && (
         <small className={sheet.muted}>
           {bars.some((bar) => bar.value == null) && "Прочерк — нет данных за месяц. "}
