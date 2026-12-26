@@ -519,6 +519,7 @@ export type IncomePlanSummary = {
   forecast_version: string;
   forecast: IncomePlanForecast;
   coverage: IncomePlanCoverage;
+  expense_report_partial?: boolean | null;
   cash_balance: {
     total: MoneyValue;
     breakdown: {

@@ -93,6 +93,7 @@ export function GoalsWorkspace({
   const [formError, setFormError] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<Goal | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [calculator, setCalculator] = useState<HTMLDivElement | null>(null);
   const dialogRestoreFocusRef = useRef<HTMLElement | null>(null);
 
   const loadGoals = useCallback(async (signal?: AbortSignal) => {
@@ -363,6 +364,7 @@ export function GoalsWorkspace({
           wholeRubles={isV2}
           choosePlan={isV2 ? onGoalChange : undefined}
           selected={chosen?.id === goal.id}
+          calculator={calculator}
           goal={goal}
           key={goal.id}
           onDelete={setPendingDelete}
@@ -555,14 +557,10 @@ export function GoalsWorkspace({
           )}
           {!goalsLoading && !summaryLoading && chosen && selectedMonth && selectedForecast && (
             <section className={v2Styles.plan} id="goal-plan" aria-labelledby="goal-plan-title">
-              <h2 id="goal-plan-title">План взносов · {chosen.name}</h2>
-              <GoalPlanBlock
-                key={`${chosen.id}-${selectedMonth.id}-${chosen.target_value.amount}-${chosen.target_date}`}
-                goal={chosen}
-                monthId={selectedMonth.id}
-                currentIncome={selectedForecast.current_value?.amount}
-                details={<GoalDetails forecast={selectedForecast} goal={chosen} embedded />}
-              />
+              <h2 id="goal-plan-title" tabIndex={-1}>
+                План взносов · {chosen.name}
+              </h2>
+              <div ref={setCalculator} />
             </section>
           )}
           {archive}
@@ -602,6 +600,7 @@ function canPlan(goal: Goal) {
 
 type GoalCardProps = {
   choosePlan?: (id: number) => void;
+  calculator?: HTMLDivElement | null;
   selected?: boolean;
   goal: Goal;
   summary: GoalSummary | undefined;
@@ -619,6 +618,7 @@ function GoalCard({
   summaryLoading,
   compact = false,
   choosePlan,
+  calculator,
   selected,
   wholeRubles = false,
   onEdit,
@@ -699,23 +699,17 @@ function GoalCard({
         <GoalForecast forecast={forecast} goal={goal} loading={summaryLoading} />
       ) : null}
 
-      {showPlan && choosePlan ? (
-        <button
-          type="button"
-          className={v2Styles.choose}
-          aria-pressed={selected}
-          aria-controls="goal-plan"
-          aria-label={`План взносов для цели «${goal.name}»`}
-          onClick={() => choosePlan(goal.id)}
-        >
-          {selected ? "Выбрана" : "Рассчитать →"}
-        </button>
-      ) : showPlan ? (
+      {showPlan ? (
         <GoalPlanBlock
           key={`${goal.id}-${forecast.reporting_month_id}-${goal.target_value.amount}-${goal.target_date}`}
           goal={goal}
           monthId={forecast.reporting_month_id}
           currentIncome={forecast.current_value?.amount}
+          card={
+            choosePlan
+              ? { forecast, selected, calculator, choose: () => choosePlan(goal.id) }
+              : undefined
+          }
           details={<GoalDetails forecast={forecast} goal={goal} embedded />}
         />
       ) : null}
@@ -739,9 +733,12 @@ function GoalMetrics({
 }) {
   const money = (amount: string) =>
     wholeRubles ? moneyWholeText(rub(amount)) : formatMoney(amount);
-  const progress = !loading ? (forecast?.progress_pct ?? null) : null;
-  const current = !loading ? (forecast?.current_value?.amount ?? null) : null;
-  const remaining = !loading ? (forecast?.remaining_amount?.amount ?? null) : null;
+  const missingHistory =
+    goal.goal_type === "passive_income" && forecast?.passive_income_months_count === 0;
+  const observed = loading || missingHistory ? undefined : forecast;
+  const progress = observed?.progress_pct ?? null;
+  const current = observed?.current_value?.amount ?? null;
+  const remaining = observed?.remaining_amount?.amount ?? null;
 
   return (
     <div className="goal-card__metrics">
@@ -770,7 +767,9 @@ function GoalMetrics({
         goal.goal_type === "passive_income" &&
         forecast?.passive_income_months_count != null && (
           <span className="muted tiny">
-            Среднее за {forecast.passive_income_months_count} из 12 закрытых отчётов
+            {missingHistory
+              ? "Нет закрытой истории дохода"
+              : `Среднее за ${forecast.passive_income_months_count} из 12 закрытых отчётов`}
           </span>
         )}
       <div className="goal-card__values">

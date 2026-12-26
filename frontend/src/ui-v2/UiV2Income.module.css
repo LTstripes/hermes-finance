@@ -499,6 +499,24 @@
   height: 9px;
   border-radius: 3px;
 }
+.legend .averageLine,
+.legend .forecastLine {
+  width: 21px;
+  height: 0;
+  border-top: 2px solid var(--accent);
+  border-radius: 0;
+}
+.legend .forecastLine {
+  border-top: 2px dashed var(--fc);
+}
+.coverageNotes {
+  display: grid;
+  gap: 3px;
+}
+.coverageNotes > :first-child {
+  font-weight: var(--w-medium);
+  color: var(--ink);
+}
 .line {
   display: flex;
   justify-content: space-between;

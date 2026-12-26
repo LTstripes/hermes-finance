@@ -1,10 +1,12 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { formatApiError } from "../api/client";
 import { type Goal, type GoalPlan, type GoalPlanWithBase, getGoalPlan } from "../api/goals";
 import { DataValue, Field, Input } from "../components/ui";
 import { formatDate, formatMonthKey, formatPercent } from "../lib/format";
 import { fromKopecks, moneySharePercent, normalizeMoneyInput, rub, toKopecks } from "../lib/money";
 import { GoalPlanChart } from "./GoalPlanChart";
+import { GoalTrial, type GoalTrialCard } from "./GoalTrial";
 import { MonthMoneyInput } from "./MonthMoneyInput";
 import { moneyWholeText } from "./valueFormat";
 
@@ -24,11 +26,13 @@ export function GoalPlanBlock({
   monthId,
   currentIncome,
   details,
+  card,
 }: {
   goal: Goal;
   monthId: number;
   currentIncome?: string | null;
   details?: ReactNode;
+  card?: GoalTrialCard;
 }) {
   const passive = goal.goal_type === "passive_income";
   const [open, setOpen] = useState(true);
@@ -37,6 +41,7 @@ export function GoalPlanBlock({
   const [first, setFirst] = useState("");
   const [plan, setPlan] = useState<GoalPlan | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [retry, setRetry] = useState<{ parameters: Record<string, string> } | null>(null);
   const normalizedPayment = normalizeMoneyInput(payment);
   const normalizedRate = normalizeMoneyInput(rate);
   const normalizedFirst = firstDate(first);
@@ -50,38 +55,47 @@ export function GoalPlanBlock({
         : normalizedFirst === null
           ? "Введи дату в формате ДД.ММ.ГГГГ."
           : null;
+  const parameters = useMemo(() => {
+    const values: Record<string, string> = { annual_rate_pct: normalizedRate ?? "0" };
+    if (normalizedPayment !== null) values.monthly_contribution = normalizedPayment;
+    if (normalizedFirst) values.first_contribution_date = normalizedFirst;
+    return values;
+  }, [normalizedRate, normalizedPayment, normalizedFirst]);
+  const requiresPlan = card
+    ? card.selected ||
+      (card.forecast.status !== "achieved" && (!!goal.target_date || payment !== ""))
+    : open;
   useEffect(() => {
-    if (!open) return;
-    const controller = new AbortController();
     setPlan(null);
     setError(null);
-    if (inputError) return;
-    const parameters: Record<string, string> = { annual_rate_pct: normalizedRate ?? "0" };
-    if (normalizedPayment !== null) parameters.monthly_contribution = normalizedPayment;
-    if (normalizedFirst) parameters.first_contribution_date = normalizedFirst;
-    const timer = setTimeout(() => {
-      void getGoalPlan(goal.id, monthId, parameters, controller.signal)
-        .then((result) => {
-          if (controller.signal.aborted) return;
-          if (
-            result.status !== "unsupported" &&
-            result.reporting_month_id != null &&
-            result.reporting_month_id !== monthId
-          ) {
-            setError("Пришёл расчёт за другой месяц. Обнови данные.");
-            return;
-          }
-          setPlan(result);
-        })
-        .catch((reason) => {
-          if (!controller.signal.aborted) setError(formatApiError(reason));
-        });
-    }, 250);
+    if (!requiresPlan || inputError) return;
+    const controller = new AbortController();
+    const timer = setTimeout(
+      () => {
+        void getGoalPlan(goal.id, monthId, parameters, controller.signal)
+          .then((result) => {
+            if (controller.signal.aborted) return;
+            if (
+              result.status !== "unsupported" &&
+              result.reporting_month_id != null &&
+              result.reporting_month_id !== monthId
+            ) {
+              setError("Пришёл расчёт за другой месяц. Обнови данные.");
+              return;
+            }
+            setPlan(result);
+          })
+          .catch((reason) => {
+            if (!controller.signal.aborted) setError(formatApiError(reason));
+          });
+      },
+      retry?.parameters === parameters ? 0 : 250,
+    );
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [open, goal.id, monthId, normalizedPayment, normalizedRate, normalizedFirst, inputError]);
+  }, [requiresPlan, goal.id, monthId, parameters, inputError, retry]);
 
   if (plan?.status === "unsupported") return null;
   const visiblePlan = inputError ? null : plan;
@@ -92,10 +106,10 @@ export function GoalPlanBlock({
     : visiblePlan;
   const capitalTarget = passive ? visiblePlan?.required_capital : goal.target_value.amount;
   const remaining =
-    capitalTarget != null && projection?.base_capital != null
+    (!card || passive) && capitalTarget != null && projection?.base_capital != null
       ? toKopecks(capitalTarget) - toKopecks(projection.base_capital)
       : null;
-  const content = (
+  const content = (!card || card.selected) && open && (
     <>
       {inputError || error ? <p role="alert">{inputError ?? error}</p> : null}
       {!inputError && !error && !visiblePlan ? <p role="status">Расчёт…</p> : null}
@@ -205,7 +219,7 @@ export function GoalPlanBlock({
       ) : null}
     </>
   );
-  return (
+  const calculator = (
     <details
       className="goal-card__details goal-plan"
       open={open}
@@ -237,8 +251,32 @@ export function GoalPlanBlock({
           />
         </Field>
       </div>
-      <div aria-live="polite">{open ? content : null}</div>
+      <div aria-live="polite">{content}</div>
     </details>
+  );
+  if (!card) return calculator;
+  // Each card owns its trial inputs and one read. Only the selected one mounts the
+  // expanded calculator below the grid, without a second request or copied state.
+  return (
+    <>
+      <GoalTrial
+        card={card}
+        goal={goal}
+        payment={payment}
+        rate={rate}
+        onPayment={setPayment}
+        plan={projection}
+        pending={!!requiresPlan && !visiblePlan}
+        error={inputError ?? error}
+        retry={error ? () => setRetry({ parameters }) : undefined}
+        openCalculator={() => {
+          setOpen(true);
+          if (!card.selected) card.choose();
+          requestAnimationFrame(() => document.getElementById("goal-plan-title")?.focus());
+        }}
+      />
+      {card.selected && card.calculator && createPortal(calculator, card.calculator)}
+    </>
   );
 }
 

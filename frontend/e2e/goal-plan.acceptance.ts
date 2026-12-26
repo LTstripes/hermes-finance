@@ -1,5 +1,99 @@
 import { expect, test } from "@playwright/test";
 
+test("expense coverage and goal cards share their figures with the detail and calculator", async ({
+  page,
+}, info) => {
+  const writes: string[] = [];
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname.startsWith("/api/") && request.method() !== "GET")
+      writes.push(request.method());
+  });
+  async function inspect(name: string) {
+    for (const theme of ["dark", "light"]) {
+      const toggle = page.getByRole("button", {
+        name: theme === "dark" ? "Тёмная тема" : "Светлая тема",
+      });
+      if (await toggle.isVisible()) await toggle.click();
+      await expect(page.locator("html")).toHaveCSS("color-scheme", theme);
+      for (const width of [1280, 1440]) {
+        await page.setViewportSize({ width, height: 900 });
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+        ).toBe(true);
+        await page.screenshot({
+          path: info.outputPath(`${name}-${width}-${theme}.png`),
+          animations: "disabled",
+        });
+      }
+    }
+  }
+  await page.goto("/v2/income?month=5");
+  const coverage = page.getByRole("button", { name: /Покрытие обязательных расходов/ });
+  await expect(coverage).toContainText("Не хватает 41 600 ₽/мес.");
+  await expect(coverage).toContainText("За месяц 19,2% · Прогноз 22,4%");
+  await coverage.press("Enter");
+  const chart = page.getByRole("group", { name: "Что покрывает пассивный доход" });
+  const december = chart.getByRole("button").last();
+  await december.hover();
+  const tip = page.getByRole("tooltip");
+  await expect(tip).toContainText("За месяц · 19,2% · 9 600 ₽");
+  await expect(tip).toContainText("В среднем · 16,8% · 4 из 12 мес.");
+  await expect(tip).toContainText("Прогноз · 22,4%");
+  await inspect("coverage");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await december.press("ArrowLeft");
+  await expect(tip).toContainText("Ноябрь 2031");
+  await expect(tip).toContainText("Расходы · Декабрь 2031 · 50 000 ₽");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog")).toContainText("За месяц · 17,6%");
+  await page.keyboard.press("Escape");
+  const detail = page.getByRole("button", { name: "Факт и прогноз →" });
+  await detail.press("Enter");
+  const panel = page.getByRole("dialog");
+  await expect(panel).toContainText("Жильё50 000 ₽");
+  await expect(panel).toContainText("Проценты по вкладам9 600 ₽");
+  await expect(panel).toContainText("За 12 месяцев с 20.12.2031");
+  await page.keyboard.press("Escape");
+  await expect(detail).toBeFocused();
+  await page.getByRole("link", { name: "Цели", exact: true }).click();
+  const card = page
+    .getByRole("listitem")
+    .filter({ has: page.getByRole("heading", { name: "Доход от капитала" }) });
+  await expect(card).toContainText("65 476 ₽/мес.");
+  await expect(card).not.toContainText("Отклонение от нужного взноса");
+  const trial = card.getByRole("textbox");
+  await trial.fill("100000");
+  await expect(card).toContainText("01.08.2032");
+  await expect(card).toContainText("+34 524 ₽/мес.");
+  await card.getByRole("button", { name: /План взносов/ }).press("Enter");
+  await expect(
+    page.getByRole("heading", { name: "План взносов · Доход от капитала" }),
+  ).toBeFocused();
+  await expect(page.getByLabel("Взнос в месяц")).toHaveValue("100 000");
+  await page.getByLabel("Доходность в год").fill("7");
+  await expect(card).toContainText("57 811 ₽/мес.");
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await inspect("goals");
+  await page.goBack();
+  await expect(page).toHaveURL(/goals\?month=5$/);
+  await expect(page.getByLabel("Взнос в месяц")).toHaveValue("");
+  await expect(trial).toHaveValue("100 000");
+  await page.route(
+    "**/api/goals/2/plan?*",
+    (route) => route.fulfill({ status: 503, json: { error: { message: "Пробный сбой" } } }),
+    { times: 1 },
+  );
+  await page.reload();
+  await card.getByRole("button", { name: "Повторить расчёт" }).click();
+  await expect(card).toContainText("65 476 ₽/мес.");
+  await expect(trial).toHaveValue("");
+  await expect(card).not.toContainText("01.08.2032");
+  expect(writes).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
 test("capital goal plan uses explicit assumptions and preserves actual progress", async ({
   page,
 }, testInfo) => {

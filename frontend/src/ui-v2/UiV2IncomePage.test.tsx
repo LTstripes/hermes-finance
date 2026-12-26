@@ -30,6 +30,7 @@ function makeIncomeSummary({ zero = false }: { zero?: boolean } = {}): IncomePla
       source: "manual",
     },
     forecast_version: "v1",
+    expense_report_partial: null,
     forecast: {
       annual_total: amount("252000.00"),
       monthly_total: amount("21000.00"),
@@ -345,9 +346,9 @@ describe("UI v2 Income and plans", () => {
     expect(within(headlines).getByRole("button", { name: /Доход в месяц/ })).toHaveTextContent(
       "Среднее за 4 из 12 мес.",
     );
-    expect(within(headlines).getByRole("button", { name: /Покрытие расходов/ })).toHaveTextContent(
-      "25,5%",
-    );
+    expect(
+      within(headlines).getByRole("button", { name: /Покрытие обязательных расходов/ }),
+    ).toHaveTextContent("25,5%");
     expect(screen.getByRole("region", { name: "В среднем за месяц" })).toHaveTextContent(
       "16,7% дохода · 3 из 12 мес.",
     );
@@ -471,8 +472,8 @@ describe("UI v2 Income and plans", () => {
     }
     fireEvent.click(screen.getByRole("button", { name: "Факт и прогноз →" }));
     const panel = await screen.findByRole("dialog");
-    expect(panel).toHaveTextContent("Покрытие по факту25,5%");
-    expect(panel).toHaveTextContent("Покрытие по прогнозу35,0%");
+    expect(panel).toHaveTextContent("В среднем · 25,5%");
+    expect(panel).toHaveTextContent("Прогноз · 35,0%");
     expect(panel).toHaveTextContent("Остаток по прогнозу");
   });
 
@@ -674,7 +675,7 @@ describe("UI v2 Income and plans", () => {
     fireEvent.focus(first);
     expect(screen.getByRole("tooltip")).toHaveTextContent("Данные неполные");
     expect(screen.getByRole("tooltip")).toHaveTextContent("Зарплата · нет данных");
-    const coverage = screen.getByRole("button", { name: /Покрытие расходов/ });
+    const coverage = screen.getByRole("button", { name: /Покрытие обязательных расходов/ });
     expect(coverage).not.toHaveTextContent("%");
     fireEvent.click(coverage);
     expect(screen.queryByRole("group", { name: "Состав дохода" })).toBeNull();
@@ -752,6 +753,84 @@ describe("UI v2 Income and plans", () => {
     );
     expect(screen.queryByTestId("income-average")).toBeNull();
     expect(reads).toEqual(["GET /api/months"]);
+  });
+
+  it.each([
+    ["0.00", "0.00", false, "Не хватает 60 000 ₽/мес."],
+    ["-100.00", "-0.17", false, "Не хватает 60 100 ₽/мес."],
+    ["59999.99", "100.00", false, "Не хватает 0,01 ₽/мес."],
+    ["60000.00", "100.00", false, "Учтённые расходы покрыты полностью"],
+    ["60001.00", "100.00", false, "Сверх учтённых расходов 1 ₽/мес."],
+    ["60001.00", "100.00", true, "Покрытие только по известной части"],
+  ] as const)(
+    "shows the signed gap for %s without inferring completion from a rounded share (partial %s, %s)",
+    async (amount, share, partial, label) => {
+      const { mount, state } = setup();
+      state.budget = [
+        { category: "Жильё", expense_type: "mandatory", actual: money("60000.00"), planned: null },
+      ];
+      state.summary.expense_report_partial = partial;
+      state.summary.coverage.actual_average = money(amount);
+      state.summary.coverage.actual_mandatory_expense_coverage_pct = share;
+      state.history.average.average = money(amount);
+      mount();
+      await screen.findByTestId("income-coverage");
+      const headline = screen.getByRole("button", { name: /Покрытие обязательных расходов/ });
+      expect(headline).toHaveTextContent(label);
+      expect(headline).toHaveTextContent("В среднем · 4 из 12 мес.");
+      if (partial) expect(headline).not.toHaveTextContent(/полностью|Сверх/);
+    },
+  );
+
+  it("uses the same expense base, average and forecast for the headline and chart including gaps", async () => {
+    const { mount, state } = setup();
+    state.budget = [
+      { category: "Аренда", expense_type: "mandatory", actual: money("60000.00"), planned: null },
+      {
+        category: "Детский сад",
+        expense_type: "mandatory",
+        actual: null,
+        planned: money("1000.00"),
+      },
+    ];
+    mount();
+    const panel = await screen.findByTestId("income-coverage");
+    expect(panel).toHaveTextContent("Не для всех обязательных статей указан факт");
+    const headline = screen.getByRole("button", { name: /Покрытие обязательных расходов/ });
+    expect(headline).toHaveTextContent("Не хватает 44 700 ₽/мес.");
+    expect(headline).toHaveTextContent("За месяц 29,2% · Прогноз 35,0%");
+    fireEvent.click(headline);
+    const bars = within(
+      screen.getByRole("group", { name: "Что покрывает пассивный доход" }),
+    ).getAllByRole("button");
+    expect(bars).toHaveLength(4);
+    fireEvent.focus(bars[3]);
+    const tip = screen.getByRole("tooltip");
+    expect(tip).toHaveTextContent("За месяц · 29,2% · 17 500 ₽");
+    expect(tip).toHaveTextContent("В среднем · 25,5% · 4 из 12 мес.");
+    expect(tip).toHaveTextContent("Прогноз · 35,0%");
+    fireEvent.focus(bars[0]);
+    expect(screen.getByRole("tooltip")).toHaveTextContent("За месяц · — · нет данных");
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Расходы · Июль 2031 · 60 000 ₽");
+  });
+
+  it("does not turn missing passive history into a deficit equal to all expenses", async () => {
+    const { mount, state } = setup();
+    state.history.average = {
+      ...state.history.average,
+      count_months: 0,
+      months_used: [],
+      configured_start_month: "2031-08",
+      average: money("0.00"),
+    };
+    state.summary.coverage.actual_average = money("0.00");
+    state.summary.coverage.actual_mandatory_expense_coverage_pct = "0.00";
+    mount();
+    await screen.findByTestId("income-coverage");
+    const headline = screen.getByRole("button", { name: /Покрытие обязательных расходов/ });
+    expect(headline).toHaveTextContent("Нет закрытой истории");
+    expect(headline).not.toHaveTextContent(/Не хватает|полностью|0,0%/);
+    expect(headline).toHaveTextContent("За месяц — · Прогноз 35,0%");
   });
 });
 

@@ -573,9 +573,11 @@ def test_income_plan_summary_closed_month_matches_summary_components(client: Tes
         "forecast_version",
         "forecast",
         "coverage",
+        "expense_report_partial",
         "cash_balance",
         "warnings",
     }
+    assert planning_body["expense_report_partial"] is None
     assert planning_body["month"] == summary_body["month"]
     assert planning_body["forecast"] == summary_body["forecast"]
     assert planning_body["coverage"] == summary_body["coverage"]

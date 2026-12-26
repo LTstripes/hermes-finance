@@ -409,6 +409,99 @@ describe("GoalsWorkspace R03-09 cards", () => {
     );
   });
 
+  it.each([
+    ["achieved", "100000.00", 1, "Цель достигнута на дату отчёта"],
+    ["not_projectable", "0.00", 0, "Нет закрытой истории дохода"],
+    ["not_projectable", "0.00", 1, "Для прогноза нужен положительный средний доход"],
+    ["not_projectable", "-10.00", 1, "Для прогноза нужен положительный средний доход"],
+  ] as const)(
+    "keeps an attained or unprojectable goal separate from a trial (%s, %s, %s months)",
+    async (status, current, count, label) => {
+      const item = withForecast(mainGoal, status === "achieved" ? "100.00" : "0.00", status);
+      item.achievement_forecast.passive_income_months_count = count;
+      item.achievement_forecast.current_value = { amount: current, currency: "RUB" };
+      listGoalSummaryMock.mockResolvedValue([item]);
+      listGoalsMock.mockResolvedValue([mainGoal]);
+      render(
+        <QueryClientProvider client={createQueryClient()}>
+          <MemoryRouter initialEntries={["/v2/income/goals?month=11"]}>
+            <UiV2GoalsPage />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      await screen.findByText(label);
+      const card = cardFor(mainGoal.name);
+      expect(card).not.toHaveTextContent(/Прогноз накопления|Отклонение от нужного|Нужно к сроку/);
+      expect(within(card).queryByRole("textbox")).toBeNull();
+      if (!count) {
+        expect(within(card).queryByRole("progressbar")).toBeNull();
+        expect(card).toHaveTextContent("Сейчас—");
+      }
+    },
+  );
+
+  it("links the trial to its calculator without inferring a deadline, plan or writes", async () => {
+    const user = userEvent.setup();
+    const goal = { ...inactiveGoal, is_active: true };
+    const base = {
+      method_version: "goal_plan_v1" as const,
+      as_of_date: "2031-02-28",
+      reporting_month_id: 11,
+      coverage: "complete",
+      base_capital: "80000.00",
+      deadline_status: "absent",
+      required_contribution: null,
+      contribution_difference: null,
+      first_contribution_date: "2031-03-01",
+      components: { liquid_assets: "80000.00", included_debts: "0.00" },
+    };
+    vi.mocked(getGoalPlan).mockImplementation(async (_, __, fields) =>
+      !fields.monthly_contribution
+        ? { ...base, status: "contribution_missing" }
+        : fields.monthly_contribution === "0.00"
+          ? { ...base, status: "not_reached" }
+          : { ...base, status: "projected", achievement_date: "2035-09-01" },
+    );
+    listGoalsMock.mockResolvedValue([goal, secondGoal]);
+    listGoalSummaryMock.mockResolvedValue([
+      withForecast(goal, "1.14"),
+      withForecast(secondGoal, "53.33"),
+    ]);
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <MemoryRouter initialEntries={["/v2/income/goals?month=11"]}>
+          <UiV2GoalsPage />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await screen.findByText("Срок цели не задан.");
+    const card = cardFor(goal.name);
+    expect(card).toHaveTextContent("Срок не задан");
+    expect(getGoalPlan).toHaveBeenCalledTimes(1);
+    expect(card).not.toHaveTextContent(
+      /Прогноз при этом взносе|Отклонение от нужного|Нужно к сроку/,
+    );
+    const field = within(card).getByRole("textbox");
+    await user.type(field, "-100");
+    expect(card).toHaveTextContent("Введи взнос от 0 ₽");
+    expect(getGoalPlan).toHaveBeenCalledTimes(1);
+    await user.clear(field);
+    await user.type(field, "0");
+    await within(card).findByText(/за 100 лет не достигается/);
+    expect(card).not.toHaveTextContent("Прогноз при этом взносе");
+    const calculator = screen.getByLabelText("Взнос в месяц");
+    expect(calculator).toHaveValue("0");
+    await user.clear(calculator);
+    await user.type(calculator, "125819");
+    await within(card).findByText("01.09.2035");
+    expect(field).toHaveValue("125 819");
+    expect(card).not.toHaveTextContent(/Отклонение от нужного|Нужно к сроку/);
+    expect(screen.queryByText("Осталось накопить")).toBeNull();
+    expect(updateGoalMock).not.toHaveBeenCalled();
+    expect(createGoalMock).not.toHaveBeenCalled();
+    expect(deleteGoalMock).not.toHaveBeenCalled();
+  });
+
   it("opens the requested goal, moves the single trial plan and leaves stored goals unchanged", async () => {
     const user = userEvent.setup();
     render(
