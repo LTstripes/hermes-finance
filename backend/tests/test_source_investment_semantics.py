@@ -39,6 +39,7 @@ SEMANTIC_MODULES = (
     "services/income_routes.py",
     "services/source_cash_coverage.py",
     "services/source_cash_coverage_lifecycle.py",
+    "services/source_cash_trade_money.py",
     "services/performance_availability.py",
     "services/valuation_capture.py",
     "services/valuation_points.py",
@@ -55,6 +56,8 @@ SEMANTIC_MODULES = (
     "services/statement_period.py",
     "services/closed_statement_result.py",
     "services/statement_daily_twrr.py",
+    "services/statement_endpoints.py",
+    "services/statement_payout_coverage.py",
     "domain/daily_twrr.py",
     "domain/daily_return_period.py",
     "services/portfolio_annual_evidence.py",
@@ -84,6 +87,8 @@ SEMANTIC_MODULES = (
     "broker_scope_schema.py",
     "services/broker_money_ownership.py",
     "services/broker_statement_money.py",
+    "services/broker_statement_evidence.py",
+    "services/broker_statement_recheck.py",
     "services/broker_trade_money.py",
     "services/executed_trades.py",
     "services/clean_closed_position.py",
@@ -91,6 +96,8 @@ SEMANTIC_MODULES = (
     "services/clean_gold_returns.py",
     "services/owner_manual_gold_history.py",
     "services/clean_purchase_returns.py",
+    "services/purchase_rights.py",
+    "services/purchase_totals.py",
     "services/position_results.py",
     "services/clean_repo_pairs.py",
     "services/clean_redemption.py",
@@ -188,9 +195,12 @@ SEMANTIC_MODULES = (
 # project proven disposals. V40 proof operands and acceptance remain unchanged.
 # #1585 projects existing credited rows and dates. #1589 distinguishes missing
 # history at the page boundary. Both leave operands, proofs and returns intact.
+# #1432 verifies existing account endpoints, payouts and source cash before
+# exact TWRR reads. #1595 projects proofs into per-lot income and costs in
+# the card and exports. Neither changes how V40 source reports are sealed.
 SEMANTICS_PIN = (
     "source_investment_semantics_v40",
-    "b0c5b260084e99ec713039e46fd54ffe5a12e53b8dfaf18dfb4bede4b2c4ce0e",
+    "104ce867bdbfb0feda741cec5fbc3d7c83f68ffa717742d094224a13031f56c2",
 )
 
 
