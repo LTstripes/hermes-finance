@@ -11,6 +11,7 @@ from hermes_finance.services.portfolio_dietz import _Incomplete
 from hermes_finance.services.returns_overall import _account_mappings, _identity_conflict
 from hermes_finance.services.source_monthly_returns import source_read_snapshot
 from hermes_finance.services.statement_daily_twrr import statement_daily_twrr
+from hermes_finance.services.statement_exact import confirmations, exact_return, verified_months
 from hermes_finance.services.statement_period import statement_period
 
 
@@ -68,15 +69,26 @@ def _selections(session):
         yield labels[aid], {native: aid}
 
 
-def read_calendar(session, end, prices):
+def read_calendar(session, end, prices, *, coverage=None):
+    if coverage is None:
+        coverage = confirmations(session.get_bind().url.database)
     periods = list(windows(end))
     groups = []
     with source_read_snapshot(session):
         for label, accounts in _selections(session):
             rows = []
+            months = verified_months(session, accounts, periods, coverage)
             for kind, a, b in periods:
                 estimate = statement_daily_twrr(session, accounts, a, b, prices, calendar=True)
-                rows.append(dict(kind=kind, start=a, end=b, estimate=estimate))
+                rows.append(
+                    dict(
+                        kind=kind,
+                        start=a,
+                        end=b,
+                        estimate=estimate,
+                        exact_twrr=exact_return(months, a, b, estimate),
+                    )
+                )
             groups.append(dict(label=label, account_ids=sorted(accounts.values()), rows=rows))
     return dict(end=end, groups=groups)
 

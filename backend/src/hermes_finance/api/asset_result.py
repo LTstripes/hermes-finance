@@ -169,11 +169,17 @@ def asset_result(
         ) from None
 
 
+class ExactStatementReturn(DTO):
+    basis: Literal["statement_no_external_flows"]
+    value: str
+
+
 class StatementRow(DTO):
     kind: Literal["year", "quarter", "month"]
     start: date
     end: date
     estimate: DailyTwrr
+    exact_twrr: ExactStatementReturn | None = None
 
 
 class StatementGroup(DTO):
@@ -197,6 +203,13 @@ def _price_path(request: Request):
     return db.with_suffix(".settled-closes.json")
 
 
+def _statement_coverage(request: Request):
+    from hermes_finance.api.settings import _database_for_request
+    from hermes_finance.services.statement_exact import confirmations
+
+    return confirmations(_database_for_request(request).database_path)
+
+
 @router.get("/statement-periods", response_model=StatementCalendar)
 @cached_read_endpoint
 def statement_periods(
@@ -205,6 +218,7 @@ def statement_periods(
     end: date,
     session: Session = Depends(session_for_request),
     prices: ClosePrices = Depends(_prices),
+    coverage: tuple = Depends(_statement_coverage),
 ):
     from hermes_finance.services.statement_calendar import read_calendar, windows
 
@@ -215,7 +229,7 @@ def statement_periods(
         next(windows(end))
     except ValueError as exc:
         raise HTTPException(422, "returns_selection_invalid") from exc
-    return read_calendar(session, end, prices)
+    return read_calendar(session, end, prices, coverage=coverage)
 
 
 class RefreshPeriodPrices(DTO):

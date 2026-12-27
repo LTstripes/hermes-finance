@@ -56,6 +56,7 @@ SEMANTIC_MODULES = (
     "services/statement_period.py",
     "services/closed_statement_result.py",
     "services/statement_daily_twrr.py",
+    "services/statement_exact.py",
     "services/statement_endpoints.py",
     "services/statement_payout_coverage.py",
     "domain/daily_twrr.py",
@@ -200,7 +201,7 @@ SEMANTIC_MODULES = (
 # the card and exports. Neither changes how V40 source reports are sealed.
 SEMANTICS_PIN = (
     "source_investment_semantics_v40",
-    "104ce867bdbfb0feda741cec5fbc3d7c83f68ffa717742d094224a13031f56c2",
+    "c63d50369e776f944a0512bf3a84e8475b0f3f0405f1afb92abb46fd010d29ca",
 )
 
 

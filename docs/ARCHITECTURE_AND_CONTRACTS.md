@@ -8468,6 +8468,24 @@ the coupon record date in the source text. Conflicts, missing dates or a
 quantity mismatch suppress allocation. Cumulative rounding in FIFO order
 preserves each receipt down to the kopeck. No entry is created or changed.
 
+A separate optional sibling `finance.statement-coverage.json` binds explicit
+owner confirmations of continuous participation without external cash or
+security movements to one linked account and its reviewed monthly documents.
+Version `statement_coverage_v1` has only `version` and `continuous_no_external_flows`,
+an array of lowercase SHA-256 keys produced by `statement_exact.evidence_key`
+from the account, document identities, manifests and classifications. It carries
+no prices or results. Adding or changing documents requires review. A missing
+or malformed file supplies no confirmations. These keys participate in the
+calendar cache selection. Never create them from a zero net cash balance.
+
+For this projection only, verify the current statement history, membership,
+absence of external flows and exact monthly cash and settled quantities.
+Require complete broker EOD totals, reconciled statements and continuous
+boundaries. An unclassified redemption requires independent matched full
+disposal evidence. The domain TWRR calculation uses these observed endpoints
+without price reconstruction. This additional read never creates valuation
+points, edits accepted history or establishes the whole portfolio's TWRR.
+
 An optional local sibling of the database (`finance.dividend-rights.json`
 for `finance.sqlite3`, up to 256 KiB) supports historical dividends missing
 the cutoff in those records. Version `dividend_rights_rub_v1` contains a

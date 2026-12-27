@@ -842,6 +842,8 @@ it("keeps the only linked account and other methods visible without a flow-day p
           kind,
           start: "2032-09-30",
           end,
+          exact_twrr:
+            kind === "month" ? { basis: "statement_no_external_flows", value: "0" } : null,
           estimate,
         })),
       },
@@ -868,5 +870,9 @@ it("keeps the only linked account and other methods visible without a flow-day p
   expect(screen.getByRole("button", { name: /Загрузить цены/ })).toBeEnabled();
   fireEvent.click(screen.getByRole("button", { name: "Месяцы" }));
   expect(grid.getByText("Ноябрь")).toBeVisible();
+  expect(grid.getByRole("columnheader", { name: "Точная TWRR" })).toBeVisible();
+  expect(
+    within(grid.getByText("Ноябрь").closest("tr") as HTMLElement).getByText(/^0,00?%$/),
+  ).toBeVisible();
   expect(fetch).toHaveBeenCalledTimes(1);
 });

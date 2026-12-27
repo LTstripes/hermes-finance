@@ -310,6 +310,159 @@ def test_optional_quote_changes_invalidate_the_asset_result_only(database, monke
     assert calls == [None, _book().raw, _book(clean_rub="200.002").raw]
 
 
+def test_statement_exact_confirmation_scope_and_revocation(database, monkeypatch):
+    from hermes_finance.services import statement_calendar as calendar
+    from hermes_finance.services import statement_exact as exact
+
+    native, aid = "sample", 12
+    doc = dict(
+        covered_from="2030-01-01",
+        covered_to="2030-01-31",
+        document_sha256="c" * 64,
+        endpoint_basis={"beginning_value": "previous_day_eod", "ending_value": "covered_to_eod"},
+        endpoint_blockers=[],
+        endpoint_conflicts=[],
+        money=[dict(date="2030-01-10", amount="1", currency="RUB")],
+        rub_money=[dict(currency="RUB", beginning_amount="100", ending_amount="101")],
+        positions=[],
+        trades=[],
+    )
+    label = dict(
+        classification="coupon", origin="default_rule", date=MID, amount_kopecks=100, currency="RUB"
+    )
+    view = dict(
+        document_sha256=doc["document_sha256"],
+        manifest_digest="f" * 64,
+        document=doc,
+        money_classifications=[label],
+    )
+    original = SimpleNamespace(covered_from=doc["covered_from"], covered_to=doc["covered_to"])
+    inputs = [(original, view, None)]
+    accounts = {native: aid}
+    events = []
+    monkeypatch.setattr(calendar, "_selections", lambda *_: [("sample", accounts)])
+    monkeypatch.setattr(exact, "_check_scope", lambda *_: None)
+    monkeypatch.setattr(exact, "_source_read_inputs", lambda *_: (inputs, {native}))
+    history = SimpleNamespace(
+        at=lambda d: (10000 if d == START else 10100, {}), start=START, end=END
+    )
+    monkeypatch.setattr(exact, "_series", lambda *_: ({native: [history]}, events, 0, set()))
+    monkeypatch.setattr(
+        calendar,
+        "statement_daily_twrr",
+        lambda *a, **kw: dict(
+            method="daily_twrr",
+            status="estimated",
+            value="0.01",
+            reason=None,
+            warnings=[],
+            account_count=1,
+            account_ids=[aid],
+            flow_dates=[],
+            priced_dates=[],
+            missing_date=None,
+            missing_account_id=None,
+            opening_kopecks="10000",
+            closing_kopecks="10100",
+            net_funding_kopecks="0",
+            gifts_kopecks="0",
+            pnl_kopecks="100",
+        ),
+    )
+    app = create_app(database)
+    path = database.database_path.with_suffix(".statement-coverage.json")
+
+    def confirm():
+        path.write_text(
+            json.dumps(
+                dict(
+                    version="statement_coverage_v1",
+                    continuous_no_external_flows=[exact.evidence_key(native, aid, [view])],
+                )
+            )
+        )
+
+    with TestClient(app) as client:
+
+        def read():
+            response = client.get("/api/returns/statement-periods", params={"end": END})
+            assert response.status_code == 200
+            item = response.json()["groups"][0]["rows"][-1]
+            assert item["estimate"]["value"] == "0.01"
+            return item["exact_twrr"]
+
+        assert read() is None
+        confirm()
+        assert Decimal(read()["value"]) == Decimal("0.01")
+        # Neither a cached chart nor a corrupt file may retain the figure.
+        path.write_text("{}")
+        assert read() is None
+        path.write_text("[]")
+        assert read() is None
+        confirm()
+        path.unlink()
+        assert read() is None
+    with database.session_factory() as session:
+
+        def months():
+            return exact.verified_months(session, accounts, list(calendar.windows(END)), keys)
+
+        keys = [exact.evidence_key(native, aid, [view])]
+        assert months()
+        assert not exact.verified_months(
+            session, {native: aid, "second": 13}, list(calendar.windows(END)), keys
+        )
+        assert not exact.verified_months(session, {native: 99}, list(calendar.windows(END)), keys)
+        events.extend([(MID, 100, "confirmed"), (MID, -100, "confirmed")])
+        assert not months()
+        events.clear()
+        inputs.append(inputs[0])
+        assert not months()
+        inputs.pop()
+        doc["endpoint_blockers"].append("basis")
+        assert not months()
+        doc["endpoint_blockers"].clear()
+        doc["rub_money"][0]["ending_amount"] = "102"
+        assert not months()
+        doc["rub_money"][0]["ending_amount"] = "101"
+        label["classification"] = "external_deposit"
+        assert not months()
+        keys = [exact.evidence_key(native, aid, [view])]
+        assert not months()
+        label["classification"] = "unknown"
+        keys = [exact.evidence_key(native, aid, [view])]
+        evidence = []
+        monkeypatch.setattr(exact, "_redemptions", lambda *a: evidence)
+        assert not months()
+        evidence.append((date(2030, 1, 10), "issue", -1, 100))
+        assert months()
+        evidence.append(evidence[0])
+        assert not months()
+        label["origin"] = "user_choice"
+        keys = [exact.evidence_key(native, aid, [view])]
+        assert not months()
+
+
+def test_exact_chain_rechecks_contiguity_actual_boundaries_and_zero():
+    from hermes_finance.services.statement_exact import exact_return
+
+    last = date(2030, 2, 28)
+    a = (100, {}, 100)
+    b = (125, {}, 125)
+    chain = {(START, END): (a, b), (END, last): (b, a)}
+    assert exact_return(chain, START, last, {}) == dict(
+        basis="statement_no_external_flows", value="0"
+    )
+    assert exact_return(chain, START, last, {"closing_kopecks": "101"}) is None
+    assert exact_return(chain, START, last, {"flow_dates": [str(MID)]}) is None
+    assert exact_return(chain, START, last, {"gifts_kopecks": "10"}) is None
+    assert exact_return(chain, START, last, {"reason": "missing_price"}) is not None
+    chain[END, last] = ((120, {"stock": 1}, 125), a)
+    assert exact_return(chain, START, last, {}) is None
+    chain.pop((END, last))
+    assert exact_return(chain, START, last, {}) is None
+
+
 def test_calendar_and_explicit_missing_quote_request(database, monkeypatch, tmp_path):
     from hermes_finance.api import market_data
     from hermes_finance.services import statement_calendar as calendar
