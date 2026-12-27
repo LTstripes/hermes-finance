@@ -8,8 +8,7 @@ from hermes_finance.services.broker_statement_money import (
     effective_internal_funding,
     ignored_statement_reason,
 )
-from hermes_finance.services.broker_trade_money import exact_minor
-from hermes_finance.statement_import.broker_intake_evidence import CONTRACT as INTAKE_CONTRACT
+from hermes_finance.services.broker_statement_recheck import confirmed_line_history
 from hermes_finance.statement_import.mybroker import digest
 
 
@@ -38,62 +37,6 @@ def excluded_role(session, source, row):
     )
 
 
-def _confirmed_fee(history, account_id, source, row, target):
-    """Reacceptance may repeat a claim, never a cash row or a revision."""
-    if (
-        target != f"{source}:{row['ordinal']}"
-        or row["currency"] != "RUB"
-        or row["kind"] != "unsupported"
-    ):
-        return False
-    expected = dict(
-        ordinal=row["ordinal"],
-        amount_minor=exact_minor(row["amount"]),
-        date=row["date"],
-        currency="RUB",
-        row_fingerprint=digest(row),
-    )
-    if expected["amount_minor"] is None or expected["amount_minor"] >= 0:
-        return False
-    revisions = set()
-    for receipt, proof in history:
-        matches = [
-            t for t in proof["targets"] if broker_money.target_key(t) == ("account_fee", target)
-        ]
-        refs = [
-            ref
-            for ref in proof["occurrences"]
-            if ref["role"] == "account_fee" and ref["target_id"] == target
-        ]
-        if not (matches or refs):
-            continue
-        revision = proof.get("journal_revision")
-        statement = proof["statement_evidence"]
-        typed = statement["typed_evidence"]
-        if (
-            type(revision) is not int
-            or revision <= 0
-            or revision in revisions
-            or proof["contract_version"] != broker_money.CONTRACT_V3
-            or receipt.import_id != source
-            or receipt.account_id != account_id
-            or len(matches) != 1
-            or len(refs) != 1
-            or refs[0]["import_id"] != source
-            or refs[0]["section"] != "money"
-            or refs[0]["ordinal"] != row["ordinal"]
-            or refs[0]["row_fingerprint"] != expected["row_fingerprint"]
-            or matches[0]["facts"] != row
-            or typed["contract_version"] != INTAKE_CONTRACT
-            or typed["issues"]
-            or typed["document_sha256"] != statement["source_sha256"]
-            or typed["account_fees"].count(expected) != 1
-        ):
-            return False
-        revisions.add(revision)
-    return bool(revisions)
-
-
 def extra_authority(session, account_id, scoped):
     latest = broker_money.latest_proofs(session)
     by_key = {}
@@ -109,16 +52,18 @@ def extra_authority(session, account_id, scoped):
         if not found or found[0]["row_fingerprint"] != digest(row):
             continue
         role = found[0]["role"]
-        if len(found) != 1 and (role != "account_fee" or any(o != found[0] for o in found)):
+        if len(found) != 1 and (
+            role not in {"account_fee", "broker_bonus"} or any(o != found[0] for o in found)
+        ):
             continue
         if role not in {"dividend", "broker_bonus", "account_fee"}:
             continue
         target = found[0]["target_id"]
-        if role == "account_fee":
+        if role == "account_fee" or (role == "broker_bonus" and len(found) > 1):
             if history is None:
                 history = broker_money.receipts(session)
             try:
-                if not _confirmed_fee(history, account_id, source, row, target):
+                if not confirmed_line_history(history, account_id, source, row, target, role=role):
                     continue
             except (KeyError, TypeError, ValueError, AttributeError, DecimalException):
                 continue
