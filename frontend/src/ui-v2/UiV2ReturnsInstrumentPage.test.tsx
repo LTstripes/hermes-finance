@@ -1544,6 +1544,86 @@ test("late card response cannot paint another instrument page", async () => {
   expect(screen.queryByRole("heading", { name: "Учебная акция" })).toBeNull();
 });
 
+test.each([
+  ["excluded_snapshots_only", "исключённых из расчёта доходности"],
+  ["no_history", "В выписках пока недостаточно данных"],
+])(
+  "a direct link explains %s and restores portfolio filters without another request",
+  async (reason, text) => {
+    const get = vi.fn(async () =>
+      response({
+        contract_version: "returns_instrument_gap_v1",
+        isin: "RU000A000002",
+        name: "Учебная бумага",
+        reason,
+      }),
+    );
+    vi.stubGlobal("fetch", get);
+    const back = "/v2/capital?tab=assets&query=test#positions";
+    setup(`/v2/returns/instrument/RU000A000002?back=${encodeURIComponent(back)}`);
+    expect(await screen.findByRole("heading", { name: "Учебная бумага" })).toBeVisible();
+    expect(screen.getByText(text, { exact: false })).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Повторить" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Разложение результата" })).toBeNull();
+    expect(get).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "К портфелю" }));
+    await screen.findByText("Вернулись к списку");
+    expect(screen.getByTestId("location")).toHaveTextContent("/v2/capital?tab=assets&query=test");
+  },
+);
+
+test("statement-only card keeps financial history and skips the unavailable reference lookup", async () => {
+  const getReference = vi.fn(() => referenceCardFixture);
+  const card = { ...instrumentCardFixture(), has_reference: false };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => response(card)),
+  );
+  setup("/v2/returns/instrument/RU000A000002", undefined, getReference);
+  expect(await screen.findByRole("heading", { name: "Учебная акция" })).toBeVisible();
+  expect(screen.getByRole("region", { name: "Позиции и результат по счетам" })).toBeVisible();
+  expect(getReference).not.toHaveBeenCalled();
+});
+
+test("validation failure is not an excluded account or a network retry", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            error: { code: "unprocessable", message: "returns_selection_invalid" },
+          }),
+          { status: 422 },
+        ),
+    ),
+  );
+  setup("/v2/returns/instrument/RU000A000002");
+  expect(await screen.findByRole("alert")).toHaveTextContent("с такими параметрами");
+  expect(screen.queryByText(/исключённых из расчёта/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Повторить" })).toBeNull();
+});
+
+test("a generic 422 from a failed reader does not imply exclusion or invalid parameters", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            error: { code: "unprocessable", message: "returns_selection_unavailable" },
+          }),
+          { status: 422 },
+        ),
+    ),
+  );
+  setup("/v2/returns/instrument/RU000A000002");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Не удалось получить результат");
+  expect(screen.queryByRole("button", { name: "Повторить" })).toBeNull();
+  expect(screen.queryByText(/исключённых из расчёта/)).toBeNull();
+});
+
 test.each(["wrong-version", "wrong-isin", "wrong-account", "wrong-analysis-period"])(
   "standalone rejects mismatched server context: %s",
   async (kind) => {

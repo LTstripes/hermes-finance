@@ -924,6 +924,13 @@ On the instrument page, the short name stays in the heading, the full name stays
 with its type and ISIN, and an entirely unavailable annual column is omitted.
 Default payout classification is explained through the result information control.
 
+При отсутствии истории по выпискам страница показывает название, если оно
+известно, и ISIN. Если все снимки относятся к счетам, исключённым из расчёта
+доходности, страница поясняет это. В остальных случаях она сообщает о нехватке
+истории. Из карточки можно вернуться к прежним фильтрам. Для бумаги из выписки
+без записи в справочнике доступны операции и результат. Повторная загрузка
+предлагается при техническом сбое.
+
 Performance separates capability from data readiness and separates portfolio, account, class and instrument scopes. XIRR is annualized; TWRR is period return; statement S3 and WHAT-IF use nonannualized `rate_fraction`. Readiness explains each metric independently with its required evidence and supported next action. PERF04 is a money bridge, not a percentage return or automatic profit/loss. The instrument readers show known net payouts, comparable EOD observations and executions with partial coverage; they do not promise a complete stock/bond economic result.
 
 Exact historical performance uses historical membership, dated cash/in-kind coverage, exact endpoints and required PRE/POST observations. Current holdings, empty XML or matching totals cannot establish missing flows. Hard reasons remain visible in hypothetical results; solver failure is distinct from missing evidence. Preparation forms protect unsaved edits, use exact identity/currentness and independently reread saved evidence. See C6–C7 for the complete metric contracts.

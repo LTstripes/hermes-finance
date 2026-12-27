@@ -1158,6 +1158,98 @@ def test_real_synthetic_card_and_income_get_are_exact_read_only(db, monkeypatch)
     assert snapshot(db) == before
 
 
+def _snapshot_accounts(db, isin, included):
+    with db.session_factory() as session:
+        instrument = Instrument(name="Synthetic snapshot", instrument_type="stock", isin=isin)
+        session.add(instrument)
+        month = create_reporting_month(session, year=2030, month=4, snapshot_date=END)
+        for flag in included:
+            account = Account(
+                name=f"Synthetic account {flag}", account_type="brokerage", include_in_returns=flag
+            )
+            session.add(account)
+            session.flush()
+            session.add(
+                PositionSnapshot(
+                    reporting_month_id=month.id,
+                    account_id=account.id,
+                    instrument_id=instrument.id,
+                    quantity=Decimal("10"),
+                    average_cost_per_unit_kopecks=100,
+                    market_price_per_unit_kopecks=125,
+                    market_value_kopecks=1250,
+                    cost_basis_kopecks=1000,
+                    unrealized_result_kopecks=250,
+                    price_date=END,
+                    manual_adjustment=False,
+                )
+            )
+        month.status = "closed"
+        session.commit()
+
+
+@pytest.mark.parametrize(
+    ("included", "reason"),
+    [
+        ((False,), "excluded_snapshots_only"),
+        ((True,), "no_history"),
+        ((True, False), "no_history"),
+        ((), "no_history"),
+    ],
+)
+def test_instrument_page_identifies_missing_history_without_a_fictitious_result(
+    db, included, reason
+):
+    from hermes_finance.main import create_app
+
+    _snapshot_accounts(db, ISIN, included)
+    before = snapshot(db)
+    with TestClient(create_app(db)) as client:
+        path = "/api/returns/instrument-card"
+        response = client.get(path, params={"isin": ISIN})
+        assert response.status_code == 200, response.text
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json() == {
+            "contract_version": "returns_instrument_gap_v1",
+            "name": "Synthetic snapshot",
+            "short_name": "Synthetic snapshot",
+            "isin": ISIN,
+            "reason": reason,
+        }
+        assert client.get(path, params={"isin": ISIN, "basis": "legacy"}).status_code == 422
+        assert client.get(path, params={"isin": [ISIN, ISIN]}).status_code == 422
+        assert client.get(path, params={"isin": "wrong"}).status_code == 422
+    assert snapshot(db) == before
+
+
+def test_snapshot_membership_never_overrides_source_history_or_hides_reader_errors(db, monkeypatch):
+    from test_source_instrument_returns_service import ISIN as stock_isin
+    from test_source_instrument_returns_service import save
+
+    from hermes_finance.main import create_app
+
+    save(db, stock=("0", "1", "0", "120"), bond=None, trades=((stock_isin, "1", "100", "0", "3"),))
+    path = "/api/returns/instrument-card"
+    with TestClient(create_app(db)) as client:
+        statement = client.get(path, params={"isin": stock_isin}).json()
+        assert statement["has_reference"] is False
+        assert statement["aggregate"]["pnl"]["value"] == "2000"
+        _snapshot_accounts(db, stock_isin, (True, False))
+        before = snapshot(db)
+        combined = client.get(path, params={"isin": stock_isin}).json()
+        assert combined["has_reference"] is True
+        assert combined["aggregate"]["pnl"] == statement["aggregate"]["pnl"]
+        assert len(combined["accounts"]) == len(statement["accounts"]) == 1
+        assert snapshot(db) == before
+
+    def broken(*args, **kwargs):
+        raise LookupError("unrelated_failure")
+
+    monkeypatch.setattr(overall, "read_clean_instrument_card", broken)
+    with db.session_factory() as session, pytest.raises(LookupError, match="unrelated_failure"):
+        overall.read_instrument_page(session, stock_isin)
+
+
 def test_clean_card_returns_no_sale_purchase_contributions_from_same_source(db):
     from test_source_instrument_returns_service import save
 

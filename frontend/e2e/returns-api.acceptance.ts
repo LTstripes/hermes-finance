@@ -1,5 +1,32 @@
 import { expect, test, type Page } from "@playwright/test";
 
+test("excluded snapshot on a direct link stays outside returns across reload and Back", async ({
+  page,
+}) => {
+  const back = "/v2/returns/account?scope=source%3A1234567-000&start=2030-03-31&end=2030-04-30";
+  const requests: string[] = [];
+  page.on("request", (request) => {
+    if (request.url().includes("/api/instruments/reference/")) requests.push(request.url());
+  });
+  await page.goto(`/v2/returns/instrument/RU000A000088?back=${encodeURIComponent(back)}`);
+  for (const width of [1440, 1280]) {
+    await page.setViewportSize({ width, height: 960 });
+    if (width === 1280) await page.reload();
+    await expect(page.getByRole("heading", { name: "Архивная акция" })).toBeVisible();
+    await expect(page.getByText(/исключённых из расчёта доходности/)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Повторить" })).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      width,
+    );
+  }
+  expect(requests).toHaveLength(0);
+  const button = page.getByRole("button", { name: "К доходности", exact: true });
+  await button.focus();
+  await expect(button).toBeFocused();
+  await button.press("Enter");
+  await expect(page).toHaveURL(back);
+});
+
 test("instrument check keeps two synthetic statements separate on reload and retry", async ({
   page,
 }, testInfo) => {

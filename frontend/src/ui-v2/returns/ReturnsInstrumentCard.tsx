@@ -2,6 +2,7 @@ import { Segmented } from "../SelectionIndicator";
 import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
 import { Link } from "react-router";
+import { ApiClientError } from "../../api/client";
 import { formatQuantity } from "../../lib/format";
 import { reasonCopy } from "../../lib/reasonCopy";
 import { BondReference } from "../BondReference";
@@ -139,10 +140,18 @@ export function ReturnsInstrumentCard({
   const [expandedPurchases, setExpandedPurchases] = useState<string[]>([]);
   const options = instrumentCardQuery(isin, revision);
   const query = useQuery(options);
-  const selection = query.data
-    ? selectCardScope(query.data, selectedScope, selectedStart, selectedEnd)
+  const requestError =
+    query.error instanceof ApiClientError && query.error.status === 422 ? query.error : null;
+  const fullCard =
+    query.data?.contract_version === "returns_instrument_card_v2" ? query.data : null;
+  const selection = fullCard
+    ? selectCardScope(fullCard, selectedScope, selectedStart, selectedEnd)
     : null;
   const invalidated = useReturnsInvalidated(options.queryKey);
+  const gap =
+    !query.isError && !invalidated && query.data?.contract_version === "returns_instrument_gap_v1"
+      ? query.data
+      : null;
   const card = !query.isError && !invalidated ? selection?.card : undefined;
   const accountCount = selectedScope ? 0 : (card?.isin_summary?.account_refs.length ?? 0);
   const multiple = accountCount > 1;
@@ -279,7 +288,27 @@ export function ReturnsInstrumentCard({
         <span aria-hidden="true">← </span>
         {backLabel}
       </button>
-      {query.isError ? (
+      {gap ? (
+        <header className={styles.header}>
+          <p className={sheet.eyebrow}>{isin}</p>
+          <Heading>{gap.short_name ?? gap.name ?? "История бумаги"}</Heading>
+          <p className={styles.notice}>
+            {gap.reason === "excluded_snapshots_only"
+              ? "В снимках эта бумага есть только на счетах, исключённых из расчёта доходности."
+              : "В выписках пока недостаточно данных для расчёта результата по этой бумаге."}
+          </p>
+        </header>
+      ) : requestError?.message === "returns_selection_unavailable" ? (
+        <p role="alert">
+          Не удалось получить результат по этой бумаге. Вернись к списку инструментов.
+        </p>
+      ) : requestError &&
+        (requestError.message === "returns_selection_invalid" ||
+          requestError.details.length > 0) ? (
+        <p role="alert">
+          Не удалось открыть карточку с такими параметрами. Вернись к списку и выбери бумагу снова.
+        </p>
+      ) : query.isError ? (
         <p role="alert">
           Не удалось загрузить инструмент.{" "}
           <button type="button" onClick={() => void query.refetch()}>
@@ -292,7 +321,7 @@ export function ReturnsInstrumentCard({
           <UiV2Skeleton label="Загружаем инструмент…" expectedTime />
         </>
       ) : null}
-      {selection?.mismatch && !query.isFetching && (
+      {selection?.mismatch && !query.isFetching && !query.isError && (
         <p role="alert">
           Счёт или период изменились с момента открытия списка. Вернись к доходности и выбери их
           снова.
@@ -657,7 +686,7 @@ export function ReturnsInstrumentCard({
                   </tbody>
                 </table>
               </div>
-              {query.data && <IsinOverview card={query.data} />}
+              {fullCard && <IsinOverview card={fullCard} />}
               {data.accounts.some((a) => a.reconciliation) && (
                 <details className={styles.details}>
                   <summary>Сверить исполнения и остаток за месяц</summary>
@@ -1124,7 +1153,7 @@ export function ReturnsInstrumentCard({
       )}
       {/* Keep the same ISIN's editor mounted for the ACK and error recovery.
           Hide it with the old figures until the separate card GET succeeds. */}
-      {selection?.card && (
+      {selection?.card && selection.card.has_reference !== false && (
         <div key={isin} hidden={!data}>
           {selection.card.kind === "bond" && <BondReference isin={isin} />}
           <InstrumentReferencePanel isin={isin} />

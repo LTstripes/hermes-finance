@@ -7730,6 +7730,16 @@ deducted again. Conditional estimates are not promoted to supported summary
 addends. The nested existing Detail preserves event prices, quantities, costs,
 settlement dates, source authority and diagnostics.
 
+For the default clean instrument page, `returns_instrument_card_v2.has_reference`
+indicates whether a unique matching catalogue row exists. A false value skips optional
+catalogue reads and leaves the statement history intact. Only an absent exact
+ISIN in the statement index produces the separate HTTP 200
+`returns_instrument_gap_v1` projection with identity and a reason, without amounts
+or rates. `excluded_snapshots_only` requires at least one reporting-month snapshot
+and every matching account excluded from returns. Other gaps use `no_history`.
+Snapshot membership has no effect on a statement result. The legacy basis,
+request validation and calculation errors keep their existing contracts.
+
 `mixed_result` is distinct from the older source-only basket subtotal. Each
 component carries selected/available/included state, amount, interval and/or
 valuation date, coverage, method, authority and exclusion reason. The known RUB

@@ -1,8 +1,9 @@
-"""Disposable two-account HTTP fixture for Returns. Only GET /api/returns is exposed."""
+"""Disposable fixture for Returns and its read-only catalogue lookup."""
 
 import os
 import sys
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
@@ -15,7 +16,12 @@ def main():
     root = Path(__file__).resolve().parents[2]
     sys.path.insert(0, str(root / "backend/tests"))
     from hermes_finance.main import create_app
-    from hermes_finance.persistence import Account, DepositSnapshot, Instrument
+    from hermes_finance.persistence import (
+        Account,
+        DepositSnapshot,
+        Instrument,
+        PositionSnapshot,
+    )
     from hermes_finance.services.reporting_months import create_reporting_month
     from hermes_finance.services.source_intake import save_intake
     from hermes_finance.statement_import.mybroker import NS
@@ -38,7 +44,17 @@ def main():
                 )
             )
             deposit = Account(name="Учебный депозит", account_type="deposit")
-            session.add(deposit)
+            archive = Account(
+                name="Учебный архив",
+                # Keep the separate category-basket scenario at two broker accounts.
+                account_type="other",
+                include_in_capital=False,
+                include_in_returns=False,
+            )
+            archived = Instrument(
+                isin="RU000A000088", name="Архивная акция", instrument_type="stock"
+            )
+            session.add_all([deposit, archive, archived])
             session.flush()
             closed = create_reporting_month(
                 session, year=2030, month=4, snapshot_date=date(2030, 4, 30)
@@ -53,6 +69,21 @@ def main():
                     annual_rate_basis_points=1000,
                     expected_monthly_interest_kopecks=9999,
                     actual_interest_received_kopecks=300,
+                )
+            )
+            session.add(
+                PositionSnapshot(
+                    reporting_month_id=closed.id,
+                    account_id=archive.id,
+                    instrument_id=archived.id,
+                    quantity=Decimal(1),
+                    average_cost_per_unit_kopecks=100,
+                    market_price_per_unit_kopecks=125,
+                    market_value_kopecks=125,
+                    cost_basis_kopecks=100,
+                    unrealized_result_kopecks=25,
+                    price_date=closed.period_end,
+                    manual_adjustment=False,
                 )
             )
             closed.status = "closed"
@@ -110,7 +141,9 @@ def main():
         async def read_only(request, call_next):
             if request.method != "GET" or (
                 request.url.path.startswith("/api/")
-                and not request.url.path.startswith("/api/returns/")
+                and not request.url.path.startswith(
+                    ("/api/returns/", "/api/instruments/reference/by-isin/")
+                )
             ):
                 return JSONResponse({"error": "synthetic_read_only"}, status_code=403)
             response = await call_next(request)
