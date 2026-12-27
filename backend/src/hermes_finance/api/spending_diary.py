@@ -61,10 +61,14 @@ def diary_analysis(session: SessionDep, month: str, previous: str | None = None)
         if previous is not None:
             month_bounds(previous)
         history = DiaryHistory(session)
+        data = history.analysis(month, previous, financial=True, local=True)
+        comparison = data["comparison"]
+        if comparison["previous"] is not None:
+            comparison["previous"] = AnalysisId(comparison["previous"])
         return dict(
-            month=month,
-            months=sorted(set(history.months) | history.month_ids.keys()),
-            **history.analysis(month, previous, financial=True, local=True),
+            month=AnalysisId(month),
+            months=sorted(map(AnalysisId, set(history.months) | history.month_ids.keys())),
+            **data,
         )
 
     return _call(session, build)

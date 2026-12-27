@@ -457,7 +457,11 @@ def test_coverage_zero_refunds_and_competing_purchases_keep_their_dates(db):
         save(client, ref="e1", cadence="regular")
         save(client, ref="e2", cadence="regular", event="Поездка")
         assert get(client, COVERAGE)["totals"]["unknown"] == "-199.00"
-        editor = get(client)["editor"]
+        details = get(client)
+        assert details["month"] == MONTH
+        assert details["months"] == [MONTH, "2030-11"]
+        assert details["comparison"]["previous"] == "2030-09"
+        editor = details["editor"]
         assert editor["purchases"][0]["date"] == "2030-10-01"
         assert editor["purchases"][0]["ref"] == MONTH + ":e2"
         choices = editor["rows"][2]
