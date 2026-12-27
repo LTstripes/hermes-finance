@@ -530,7 +530,12 @@ def test_redemption_offsets_the_purchase_once_and_is_never_a_coupon():
         evidence,
         payments=[
             {"kind": "redemption", "cash_status": "principal", "amount_kopecks": "100000"},
-            {"kind": "coupon", "cash_status": "booked", "amount_kopecks": "15000"},
+            {
+                "kind": "coupon",
+                "cash_status": "booked",
+                "amount_kopecks": "15000",
+                "date": evidence.closing_date,
+            },
         ],
     )
     inputs = SimpleNamespace(
@@ -540,6 +545,7 @@ def test_redemption_offsets_the_purchase_once_and_is_never_a_coupon():
     position = _security(row, source, inputs, *row.period, set())
     assert _known(position, "price_change") == "-2000"
     assert _known(position, "payouts") == "15000"
+    assert [p["kind"] for p in position["credits"]] == ["coupon"]
     assert _known(position) == "13000"
 
 
@@ -1437,6 +1443,76 @@ def test_unaccepted_addition_with_missing_nkd_is_not_zero_or_an_invented_settlem
         )
 
 
+def test_partial_first_month_keeps_cash_date_without_claiming_full_valuation(database):
+    root = ET.fromstring(_xml([], beginning=("1", "100"), closing=("1", "110")))
+    _add_money(root, "Дивиденды", ISIN, "1.23")
+    with database.session_factory() as session:
+        save_intake(
+            session,
+            document=ET.tostring(root, encoding="utf-8"),
+            filename=FILENAME_APRIL.replace("01.04.30", "10.04.30"),
+            request_id="mid-month-start",
+        )
+        _month(session).status = "closed"
+        session.commit()
+    with TestClient(create_app(database)) as client:
+        (w,) = _read(client, months=1)
+        assert _known(w, "price_change") is None
+        assert _known(w) == "123"
+        assert w["income_sources"]["statement"] == {
+            "first": "2030-04-15",
+            "last": "2030-04-15",
+            "months": 1,
+            "count": 1,
+            "known_kopecks": "123",
+        }
+
+
+def test_statement_dates_are_independent_of_later_income_history_and_deposits(database):
+    def remove_opening(root):
+        del root.find(".//m:Details[@ISIN1]", NS).attrib["income_volume"]
+
+    for n in range(1, 13):
+        save(
+            database,
+            n,
+            stock=("1", "1", "100", "100"),
+            bond=None,
+            trades=(),
+            extra=(("Дивиденды", ISIN, "10"),),
+            mutate=remove_opening if n == 1 else None,
+        )
+    with database.session_factory() as session:
+        bank = Account(name="Savings", account_type="savings")
+        session.add(bank)
+        session.flush()
+        for n in range(5, 13):
+            month = _month(session, n)
+            _placement(session, bank, month, 123)
+            month.status = "closed"
+        session.commit()
+
+    with TestClient(create_app(database)) as client:
+        windows = _read(client, 8, months=[1, 3, 12])
+        bars = _read(client, 8, months=[1, 3, 12], view="summary")
+        for w, bar in zip(windows, bars, strict=True):
+            n = w["months"]
+            sources = w["income_sources"]
+            assert sources == bar["income_sources"]
+            assert sources["statement"]["count"] == sources["statement"]["months"] == n
+            assert sources["statement"]["first"] == f"2030-{13 - n:02d}-15"
+            assert sources["statement"]["last"] == "2030-12-15"
+            assert sources["statement"]["known_kopecks"] == str(1000 * n)
+            assert sources["deposit"]["months"] == min(n, 8)
+            assert sources["deposit"]["known_kopecks"] == str(123 * min(n, 8))
+            assert _known(w) == str(1000 * n + 123 * min(n, 8))
+            _check_sums(w)
+        year = windows[-1]
+        assert year["income_sources"]["deposit"]["first"] == "2030-05-31"
+        assert _known(year, "price_change") is None
+        assert _known(year, "payouts") == "984"
+
+
 def test_missing_opening_keeps_actual_receipts_without_shortening_the_price_period(db):
     _booked_payout_fixture(db)
     with TestClient(create_app(db)) as client:
@@ -1483,6 +1559,14 @@ def test_observed_income_and_unique_net_bookings_remain_independent(db, fault):
         assert _known(stock, "payouts") == summary["payouts"]["known_kopecks"]
         assert _known(stock, "payouts") == ("8701" if fault else "17402")
         assert _known(period, "payouts") == ("11230" if fault else "19931")
+        sources = period["income_sources"]
+        assert sources["statement"]["known_kopecks"] == "19931"
+        assert sources["statement"]["count"] == 3
+        assert sources["booked"]["known_kopecks"] == _known(period, "payouts")
+        credits = [c for p in period["positions"] for c in p.get("credits", [])]
+        assert (
+            sum(c["booked"] for c in credits) == sources["booked"]["count"] == (2 if fault else 3)
+        )
         if fault:
             assert stock["totals"]["payouts"]["coverage"] == "partial"
             assert "booked_income_incomplete" in stock["totals"]["payouts"]["reason_codes"]

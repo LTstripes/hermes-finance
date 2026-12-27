@@ -31,10 +31,10 @@ from hermes_finance.services import benchmark
 from hermes_finance.services.investment_types import HoldingReconciliation, IsinTotals
 from hermes_finance.services.returns_overall import (
     read_clean_income,
-    read_clean_instrument_card,
     read_clean_overall,
     read_income,
     read_instrument_card,
+    read_instrument_page,
     read_overall,
 )
 
@@ -430,6 +430,7 @@ class CardAccount(DTO):
 
 
 class InstrumentCard(DTO):
+    has_reference: bool | None = None
     isin_summary: IsinTotals | None = None
     aggregate: InstrumentAggregate | None = None
     contract_version: Literal["returns_instrument_card_v1", "returns_instrument_card_v2"]
@@ -457,7 +458,19 @@ def income(
     return read(read_clean_income if basis == "clean" else read_income, session, kind=kind)
 
 
-@router.get("/instrument-card", response_model=InstrumentCard, response_model_exclude_unset=True)
+class InstrumentHistoryGap(DTO):
+    contract_version: Literal["returns_instrument_gap_v1"]
+    isin: str
+    name: str | None
+    short_name: str | None = None
+    reason: Literal["excluded_snapshots_only", "no_history"]
+
+
+@router.get(
+    "/instrument-card",
+    response_model=InstrumentCard | InstrumentHistoryGap,
+    response_model_exclude_unset=True,
+)
 @cached_read_endpoint
 def instrument_card(
     request: Request,
@@ -469,7 +482,7 @@ def instrument_card(
     no_store(response)
     if len(request.query_params.getlist("isin")) != 1:
         raise HTTPException(422, "returns_selection_invalid", headers={"Cache-Control": "no-store"})
-    reader = read_clean_instrument_card if basis == "clean" else read_instrument_card
+    reader = read_instrument_page if basis == "clean" else read_instrument_card
     return read(reader, session, isin=isin)
 
 

@@ -1,18 +1,18 @@
 import { useQuery } from "@tanstack/react-query";
-import type { ReportingMonth } from "../../api/types";
 import {
-  monthlyResultsQuery,
   type InvestmentSelection,
   type InvestmentWindow,
+  monthlyResultsQuery,
 } from "../../api/investmentResults";
+import type { ReportingMonth } from "../../api/types";
 import { ChartSelection } from "../../components/charts/ChartSelection";
 import { formatMonth, shortMonthLabel } from "../../lib/format";
 import { reportIndex } from "../monthSelection";
-import { useReturnsInvalidated } from "../returns/useReturnsInvalidated";
-import { UiV2Loading, UiV2WidgetState } from "../UiV2StateBlocks";
-import { rubleAxisTick } from "../rubleAxis";
 import sheet from "../ReportSheet.module.css";
-import { amountText, amountNote } from "./investmentPresentation";
+import { useReturnsInvalidated } from "../returns/useReturnsInvalidated";
+import { rubleAxisTick } from "../rubleAxis";
+import { UiV2Loading, UiV2WidgetState } from "../UiV2StateBlocks";
+import { amountNote, amountText, resultLabel } from "./investmentPresentation";
 import styles from "./Portfolio.module.css";
 import { ResultComparison } from "./ResultComparison";
 
@@ -101,7 +101,9 @@ export function ResultChart({
           detail: (
             <div className={styles.lines}>
               <strong>{label}</strong>
-              <p>Результат {caption}</p>
+              <p>
+                {item ? resultLabel(item.totals, "Результат") : "Результат"} {caption}
+              </p>
               {item && (
                 <>
                   <p>Выплаты {amountText(item.totals.payouts, false, true)}</p>

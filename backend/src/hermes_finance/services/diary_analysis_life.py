@@ -75,7 +75,7 @@ def _receipt(month, item, op, frequencies):
 
 
 class AnalysisId(str):
-    """A server-generated revision or one-use identifier, never a source string."""
+    """A generated identifier or normalized ISO date, never a source string."""
 
 
 class AnalysisRubles(str):
@@ -92,7 +92,7 @@ def _sum(rows):
 
 
 def _ref(row):
-    return row["month"] + ":" + row["ref"]
+    return AnalysisId(row["month"] + ":" + row["ref"])
 
 
 def _refund_problem(purchase, claims):
@@ -378,7 +378,7 @@ class LifeLedger:
                 source=item["source"],
                 operation_id=None if report else item["id"],
                 entry_id=item["id"] if report else None,
-                date=item["date"].isoformat() if item["date"] else None,
+                date=AnalysisId(item["date"].isoformat()) if item["date"] else None,
                 value=value,
                 description=title,
                 base_category=item["category_name"],
@@ -559,6 +559,39 @@ class LifeLedger:
             percent=percent,
         )
 
+    def _refund_candidates(self, row):
+        """Rank hints only. The owner selects a purchase and _check_refund revalidates it."""
+        if row["pending"] or row["refund_receipt"]:
+            return []
+        merchant = row["peer"][3]
+        candidates = []
+        for purchase in reversed(self.receipts.values()):
+            if purchase["value"] <= 0 or purchase["month"] > row["month"] or purchase["pending"]:
+                continue
+            same_merchant = merchant and purchase["peer"][3] == merchant
+            if not same_merchant and row["category"] != purchase["category"]:
+                continue
+            claims = self.refund_claims.get(purchase["receipt"], ())
+            available = purchase["value"] + _sum(claims)
+            exact = available == -row["value"]
+            same_day = bool(row["date"] and row["date"] == purchase["date"])
+            if same_merchant:
+                reason = "merchant"
+            elif exact or same_day:
+                reason = "category_amount" if exact else "category_date"
+            else:
+                continue
+            if _refund_problem(purchase, [*claims, row]):
+                continue
+            hint = dict(
+                ref=_ref(purchase),
+                reason=reason,
+                available=AnalysisRubles(available),
+                after=AnalysisRubles(available + row["value"]),
+            )
+            candidates.append(((not same_merchant, not exact, not same_day), hint))
+        return [hint for _, hint in sorted(candidates, key=lambda item: item[0])[:3]]
+
     def editor(self, key):
         rows = self.rows[key]
         # Two or more distinct earlier months with the same observed amount.
@@ -614,6 +647,8 @@ class LifeLedger:
             )
             large = value >= self.threshold
             impact = self.impact(row) if unknown else 0
+            if value < 0:
+                item["refund_candidates"] = self._refund_candidates(row)
             if large or jump or unknown:
                 priority = (
                     0
@@ -672,7 +707,7 @@ class LifeLedger:
                     date=r["date"],
                     group=r["group"],
                     category=r["category"],
-                    amount=rub(r["value"]),
+                    amount=AnalysisRubles(r["value"]),
                 )
                 for r in reversed(list(self.receipts.values()))
                 if r["value"] > 0 and not r["pending"] and r["month"] <= key

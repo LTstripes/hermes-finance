@@ -808,6 +808,8 @@ identity, исходную позицию и все revisions. Новую исп
 
 The optional local `hermes_finance.alfa_review` command reads a single committed SQLite snapshot in read-only mode. The diary uses operation dates and the existing replacement preview. Statement period detection also accepts the exact `Statement1 DD.MM.YYYY - DD.MM.YYYY (N).CSV` form with an optional numeric copy suffix. A period in the filename does not assert completeness for deposit calculations. Temporary row references and bindings are valid only for the supplied bytes and snapshot. The command emits no Apply receipt.
 
+Local `account_movements` groups observations by full account number and emits only file-local line references. Known RUB turnover uses credits positive and debits negative. Posting turnover excludes operations posted outside the month and adds observed postings from other operation months on the same account. The file replaces same-month input for this check. Unverified rows are listed separately. Transfer and principal-repayment figures are subsets, never incremental income or spending. Neither an empty crossing set nor a zero subtotal proves continuity or a balance. A balance comparison still requires independent dated endpoints and the correct contract.
+
 For one confirmed allocation in a complete file, `--confirmed-rollover-json` reads a single object from stdin. It accepts the same seven inputs as `--confirmed-rollover`, with explicit line and kopeck fields listed in the [deposit guide](../skills/finance-statements/references/deposits.md). Each key must occur once. Only whole numbers are valid, with JSON null for an unknown optional input. The opening line must match an explicitly selected opening. Both input formats feed the same reconciliation and are mutually exclusive.
 
 For deposit review use posted movements, whole kopecks and rates in basis points. Flag type conflicts and retain unknowns. A verified new term can start from zero only with one opening and no earlier or simultaneous postings. A split of one opening uses distinct confirmed credits for returned principal and paid interest, plus separately confirmed existing savings and new money. It explains the opening without changing balances. Unallocated amounts remain unexplained. Match transfers by date and amount only to present candidates. Preserve multiplicity and keep effective Money, earlier owner flows and Returns evidence separate. Never sum these views or infer new money from the budget allocations.
@@ -1498,6 +1500,32 @@ passive_income_minus_mandatory_expenses =
     forecast_monthly_net_passive_income - mandatory_expenses
 ```
 
+#### Покрытие фактических расходов дневника
+
+`GET /api/spending/life-coverage` читает чистый пассивный доход C02 из окна
+C03 и текущую аналитику дневника в одном снимке. Месяцы без полной выписки,
+с незавершёнными операциями или вопросами дневника исключаются из обеих сумм.
+Ответ перечисляет учтённые месяцы, число счетов, пропуски и причины. Изменение
+набора счетов или ручных дополнений помечается отдельно. Отсутствие пригодных
+месяцев даёт `totals: null`.
+
+Числитель обеих долей — сумма фактических выплат. Знаменатель — сумма
+расходов за те же месяцы, для обычной жизни только регулярные траты и подписки
+вне событий. Тип расхода не определяет регулярность. Возврат уменьшает расходы
+в месяце зачисления, подтверждённая связь передаёт ему разметку покупки.
+Неположительный знаменатель даёт `null`. Суммы в рублях и проценты передаются
+строками с двумя знаками после запятой, округление HALF_UP.
+
+При неполной разметке доля обычной жизни относится лишь к размеченной части.
+`unknown` сохраняет знаки операций. `remaining` и `impact` соответствуют
+неразобранной и общей сумме по модулю в редакторе с учётом связанных возвратов
+в том же месяце. Проверка не меняет утверждённые расходы и условия закрытия.
+
+Только локальный редактор дневника добавляет к возврату `refund_candidates`.
+Для подсказки нужен общий ключ получателя или одна категория с совпадением
+даты либо доступного остатка. Правила дат, статуса и суммы для всей группы
+те же, что при записи `refund_of`. Остаток до и после подсказки вычисляется
+по уже связанным возвратам. Другие предложения его не уменьшают.
 
 <a id="c2-master_spec-668-109-остаток-денежного-потока-месяца"></a>
 #### 10.9. Остаток денежного потока месяца
@@ -7728,6 +7756,16 @@ deducted again. Conditional estimates are not promoted to supported summary
 addends. The nested existing Detail preserves event prices, quantities, costs,
 settlement dates, source authority and diagnostics.
 
+For the default clean instrument page, `returns_instrument_card_v2.has_reference`
+indicates whether a unique matching catalogue row exists. A false value skips optional
+catalogue reads and leaves the statement history intact. Only an absent exact
+ISIN in the statement index produces the separate HTTP 200
+`returns_instrument_gap_v1` projection with identity and a reason, without amounts
+or rates. `excluded_snapshots_only` requires at least one reporting-month snapshot
+and every matching account excluded from returns. Other gaps use `no_history`.
+Snapshot membership has no effect on a statement result. The legacy basis,
+request validation and calculation errors keep their existing contracts.
+
 `mixed_result` is distinct from the older source-only basket subtotal. Each
 component carries selected/available/included state, amount, interval and/or
 valuation date, coverage, method, authority and exclusion reason. The known RUB
@@ -8009,6 +8047,25 @@ purchase or percentage histories.
   signed offsets. `count` counts those known contributions and
   `unranked_count` identifies how many lacked comparable coverage. No
   remainder gives null. The leaders plus known remainder reproduce result.
+
+##### Reconciling payout windows (#1585)
+
+Both views expose `income_sources` for the selected window and filters.
+`statement` groups observed coupons and dividends included in known results,
+`booked` groups verified security credits in payouts, and `deposit` groups
+actual interest in both. Only sources with included amounts appear. Do not
+add the first two groups. Each carries `known_kopecks`, `count`, first and
+last dates (`first`, `last`) and distinct calendar `months` with entries.
+Dates are cash dates for securities and period ends for deposit snapshots.
+An explicit zero interest entry counts as a snapshot. Months with records
+do not guarantee continuous coverage. If a security subtotal cannot be tied
+to its lines, its source retains the amount with null count and dates.
+
+Detail positions expose `credits` for eligible security rows. Each uses
+the card's dated cash leg with a position-local line number, kind, signed
+kopecks and booking status. Equal payments stay separate. Redemptions do
+not qualify. These projections, and the guidance in both AI review modes,
+do not change any amount, confirmation, calendar return or export schema.
 
 ##### Comparing period and monthly results (#1543)
 

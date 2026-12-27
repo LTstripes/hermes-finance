@@ -81,6 +81,10 @@ def test_review_pair_is_one_consistent_snapshot_and_two_readable_files(db):
             )
         assert first["pair_scope"]["mode"] == "full"
         assert compact["pair_scope"]["mode"] == "overview"
+        for report in (first, compact):
+            guide = report["reading_notes"]["guide"]
+            assert "Без переоценки видны лишь доступные выплаты" in guide
+            assert "Не складывайте их с результатом счёта" in guide
         month = first["sections"]["returns_summary"]["data"]["statement_month"]
         assert compact["sections"]["returns_summary"]["data"]["statement_month"] == month
         for key in ("statement_calendar", "monthly_class_prices"):

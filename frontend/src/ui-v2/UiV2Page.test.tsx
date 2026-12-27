@@ -267,7 +267,7 @@ it("does not substitute a portfolio total for an instrument missing after a refr
   expect(dialog.queryByText("+12 600 ₽")).toBeNull();
 });
 
-it.each(["leaders", "classes", "counts", "archive"])(
+it.each(["leaders", "classes", "counts", "archive", "sources"])(
   "rejects changed %s even when the later detail still has the same total",
   async (field) => {
     const { mount, state } = setup();
@@ -276,6 +276,16 @@ it.each(["leaders", "classes", "counts", "archive"])(
     const opener = await panel.findByText("Север");
     const month = state.investments.windows[0];
     if (field === "leaders") month.leaders.reverse();
+    if (field === "sources")
+      month.income_sources = {
+        booked: {
+          known_kopecks: "3120000",
+          count: 2,
+          months: 1,
+          first: "2031-07-09",
+          last: "2031-07-14",
+        },
+      };
     if (field === "classes") delete month.class_results.stock;
     if (field === "archive")
       month.archived_counts = { positive: 0, negative: 0, zero: 0, unknown: 1 };

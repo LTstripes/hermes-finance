@@ -14,15 +14,16 @@ import sheet from "../ReportSheet.module.css";
 import { executionCheckNote, positionRateMetric, positionRatePeriod } from "../returns/cards";
 import { displayCompactRate, displayMetric, displayWhole, periodLabel } from "../returns/model";
 import { validIsin } from "../returns/navigation";
-import { overviewQuery, type Overall } from "../returns/overall";
+import { type Overall, overviewQuery } from "../returns/overall";
 import { useReturnsInvalidated } from "../returns/useReturnsInvalidated";
 import { sectionEntry } from "../sectionEntry";
 import { UiV2Loading } from "../UiV2StateBlocks";
 import { moneyText } from "../valueFormat";
 import { wholeMoneyText } from "../wholeMoney";
-import { classNames, colors, kopecks } from "./investmentPresentation";
-import styles from "./Portfolio.module.css";
+import { CreditRows } from "./IncomeSources";
 import { InvestmentStatus } from "./InvestmentStatus";
+import { classNames, colors, kopecks, resultLabel } from "./investmentPresentation";
+import styles from "./Portfolio.module.css";
 import { ResultControls } from "./ResultControls";
 import { priceExplanation, ResultValue, shortPeriodWarning } from "./ResultFigures";
 import { orderParams, type ResultOrder, selectResults } from "./resultTable";
@@ -184,12 +185,13 @@ function HoldingDetail({
           </div>
         )}
         <div>
-          <dt>{partial ? "Известная часть результата" : "Результат"}</dt>
+          <dt>{resultLabel(p.totals, "Результат")}</dt>
           <dd>
             <ResultValue amount={p.totals.result} signed={!partial} />
           </dd>
         </div>
       </dl>
+      <CreditRows position={p} />
       {check && <p>{check}</p>}
       {p.excluded_result && (
         <p>
@@ -599,7 +601,7 @@ export function ResultInstruments({
                     </dd>
                   </div>
                   <div>
-                    <dt>Результат</dt>
+                    <dt>{resultLabel(current.group.totals, "Результат")}</dt>
                     <dd>
                       <ResultValue amount={current.group.totals.result} />
                     </dd>

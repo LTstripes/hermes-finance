@@ -71,6 +71,7 @@ def bank_receipts(rows, operations=()):
             and not row.get("needs_review")
             and row.get("decision") in (None, "not_spending")
             and row.get("kind") not in ("transfer", "refund", "duplicate")
+            and row.get("reason") != "transfer_decision"
             and _possible_reward(row)
         ):
             result.append(_credit("reward_candidate", row))

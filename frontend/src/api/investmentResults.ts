@@ -16,6 +16,13 @@ export type InvestmentTotals = {
   payouts: InvestmentAmount;
   price_change: InvestmentAmount;
 };
+export type InvestmentIncomeSource = {
+  known_kopecks: string | null;
+  count: number | null;
+  first: string | null;
+  last: string | null;
+  months: number | null;
+};
 export type InvestmentPosition = {
   id: string;
   label: string;
@@ -32,6 +39,15 @@ export type InvestmentPosition = {
   price_date: string | null;
   method: "clean_instrument_return_v1" | "deposit_received_interest" | "clean_gold_history";
   totals: InvestmentTotals;
+  credits?:
+    | {
+        line: number;
+        date: string;
+        kind: "coupon" | "dividend";
+        amount_kopecks: string;
+        booked: boolean;
+      }[]
+    | null;
   excluded_result?: { amount_kopecks: string; included: false; reason_codes: string[] } | null;
   components: Partial<
     Record<
@@ -86,6 +102,7 @@ export type InvestmentWindow = {
   months: InvestmentMonths;
   period: ReturnPeriod;
   missing_closed_months: string[];
+  income_sources?: Partial<Record<"statement" | "booked" | "deposit", InvestmentIncomeSource>>;
   reason_codes: string[];
   totals: InvestmentTotals;
   class_results: Partial<Record<InvestmentAssetClass, InvestmentAmount>>;

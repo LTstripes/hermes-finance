@@ -50,6 +50,7 @@ import sheet from "./ReportSheet.module.css";
 import { TotalIncomeSection } from "./TotalIncome";
 import { AverageCard, IncomeOverview } from "./IncomeOverview";
 import { CoverageCard, coverageView } from "./IncomeCoverage";
+import { LifeCoverage } from "./LifeCoverage";
 import incomeStyles from "./UiV2Income.module.css";
 import { UiV2Shell } from "./UiV2Shell";
 import { isQueryReady, UiV2Loading, UiV2Notice, UiV2WidgetState } from "./UiV2StateBlocks";
@@ -940,6 +941,7 @@ export default function UiV2IncomePage() {
           ladderLoading={ladderQuery.isFetching}
           retry={() => void total.refetch()}
         />
+        <LifeCoverage key={`life-${latestClosed.id}`} monthId={latestClosed.id} />
         <div className={incomeStyles.columns}>
           {calendar ? (
             <LadderSection

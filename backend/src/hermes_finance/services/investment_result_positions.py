@@ -370,6 +370,19 @@ def _security(row, source, inputs, start, end, transfers):
         "price_date": row.snapshot.price_date if row.snapshot else None,
         "method": "clean_instrument_return_v1",
         "totals": {"result": result, "payouts": payouts, "price_change": price},
+        # Reuse the card's credited cash legs, including distinct equal
+        # receipts. A redemption is principal even if it arrived on the same day.
+        "credits": [
+            {
+                "line": line,
+                "date": payment["date"],
+                "kind": payment["kind"],
+                "amount_kopecks": payment["amount_kopecks"],
+                "booked": payment["cash_status"] == "booked",
+            }
+            for line, payment in enumerate(row.payments, 1)
+            if not row.reasons and payment["kind"] in {"coupon", "dividend"}
+        ],
         "components": {
             **{
                 f"observed_{key}": item[key]["value"] if item and not row.reasons else None

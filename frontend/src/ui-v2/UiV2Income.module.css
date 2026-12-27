@@ -600,6 +600,11 @@
   min-width: 0;
 }
 
+.coverageMonths {
+  overflow-x: auto;
+  font-variant-numeric: tabular-nums;
+}
+
 @media (max-width: 1000px) {
   .columns {
     grid-template-columns: minmax(0, 1fr);

@@ -1355,10 +1355,56 @@ test("missing NKD and mismatched credited amounts prevent an affirmative check",
   detail.credited_payouts[0].net_payout_kopecks = "124";
   const check = await open();
   expect(check).toHaveTextContent("Не во всех сделках указан НКД");
+  expect(screen.getByText(/^Выплаты · 1 ·/)).toHaveTextContent("1,24 ₽");
   expect(check).toHaveTextContent(
     "Зачисления в списке (1,24 ₽) расходятся с выплатами в расчёте (1,25 ₽)",
   );
   expect(check).not.toHaveTextContent("сходятся до копейки");
+});
+
+test("unconfirmed payout aggregate keeps both statement rows without summing possible duplicates", async () => {
+  const card = instrumentCardFixture();
+  card.summary.payouts.value = null;
+  for (const account of card.accounts) {
+    if (!account.detail) throw new Error("missing detail");
+    account.detail.credited_payouts = [
+      {
+        event_key: "coupon/0",
+        kind: "COUPON",
+        event_date: "2030-04-30",
+        net_payout_kopecks: "125",
+      },
+    ];
+  }
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => response(card)),
+  );
+  setup("/v2/returns/instrument/RU000A000002");
+  const title = await screen.findByText(/^Выплаты ·/);
+  expect(title).toHaveTextContent(/^Выплаты · 2$/);
+  fireEvent.click(title);
+  expect(screen.getByText(/Общая сумма выплат не подтверждена/)).toBeVisible();
+  const table = within(screen.getByRole("table", { name: "Выплаты инструмента" }));
+  expect(table.getAllByText("1,25 ₽")).toHaveLength(2);
+});
+
+test("single-account coupon without price evidence is labelled as a payout", async () => {
+  const card = instrumentCardFixture();
+  const clean = card.accounts[0].clean;
+  if (!clean) throw new Error("missing clean");
+  clean.valuation_and_trades.value = clean.pnl.value = null;
+  clean.known_result.status = "partial";
+  clean.coupons.value = clean.payouts.value = clean.known_result.value = "12000";
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => response(card)),
+  );
+  setup("/v2/returns/instrument/RU000A000002?detail_scope=source%3ASYNTH-A");
+  const heading = await screen.findByRole("heading", { name: "Выплаты за доступные даты" });
+  expect(heading.closest("section")).toHaveTextContent("+120 ₽");
+  expect(heading.closest("section")).toHaveTextContent("Переоценка недоступна");
+  expect(screen.queryByRole("heading", { name: "Результат за всю историю" })).toBeNull();
 });
 
 test("unknown and genuine zero payout are not confused", async () => {
@@ -1542,6 +1588,86 @@ test("late card response cannot paint another instrument page", async () => {
   await screen.findByRole("heading", { level: 1, name: "Проданная облигация" });
   await act(async () => finish(response(instrumentCardFixture())));
   expect(screen.queryByRole("heading", { name: "Учебная акция" })).toBeNull();
+});
+
+test.each([
+  ["excluded_snapshots_only", "исключённых из расчёта доходности"],
+  ["no_history", "В выписках пока недостаточно данных"],
+])(
+  "a direct link explains %s and restores portfolio filters without another request",
+  async (reason, text) => {
+    const get = vi.fn(async () =>
+      response({
+        contract_version: "returns_instrument_gap_v1",
+        isin: "RU000A000002",
+        name: "Учебная бумага",
+        reason,
+      }),
+    );
+    vi.stubGlobal("fetch", get);
+    const back = "/v2/capital?tab=assets&query=test#positions";
+    setup(`/v2/returns/instrument/RU000A000002?back=${encodeURIComponent(back)}`);
+    expect(await screen.findByRole("heading", { name: "Учебная бумага" })).toBeVisible();
+    expect(screen.getByText(text, { exact: false })).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Повторить" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Разложение результата" })).toBeNull();
+    expect(get).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "К портфелю" }));
+    await screen.findByText("Вернулись к списку");
+    expect(screen.getByTestId("location")).toHaveTextContent("/v2/capital?tab=assets&query=test");
+  },
+);
+
+test("statement-only card keeps financial history and skips the unavailable reference lookup", async () => {
+  const getReference = vi.fn(() => referenceCardFixture);
+  const card = { ...instrumentCardFixture(), has_reference: false };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => response(card)),
+  );
+  setup("/v2/returns/instrument/RU000A000002", undefined, getReference);
+  expect(await screen.findByRole("heading", { name: "Учебная акция" })).toBeVisible();
+  expect(screen.getByRole("region", { name: "Позиции и результат по счетам" })).toBeVisible();
+  expect(getReference).not.toHaveBeenCalled();
+});
+
+test("validation failure is not an excluded account or a network retry", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            error: { code: "unprocessable", message: "returns_selection_invalid" },
+          }),
+          { status: 422 },
+        ),
+    ),
+  );
+  setup("/v2/returns/instrument/RU000A000002");
+  expect(await screen.findByRole("alert")).toHaveTextContent("с такими параметрами");
+  expect(screen.queryByText(/исключённых из расчёта/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Повторить" })).toBeNull();
+});
+
+test("a generic 422 from a failed reader does not imply exclusion or invalid parameters", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            error: { code: "unprocessable", message: "returns_selection_unavailable" },
+          }),
+          { status: 422 },
+        ),
+    ),
+  );
+  setup("/v2/returns/instrument/RU000A000002");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Не удалось получить результат");
+  expect(screen.queryByRole("button", { name: "Повторить" })).toBeNull();
+  expect(screen.queryByText(/исключённых из расчёта/)).toBeNull();
 });
 
 test.each(["wrong-version", "wrong-isin", "wrong-account", "wrong-analysis-period"])(

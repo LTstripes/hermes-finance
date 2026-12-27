@@ -10,7 +10,7 @@ from datetime import date, timedelta
 from decimal import Decimal, localcontext
 from types import SimpleNamespace
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from hermes_finance.persistence import (
     Account,
@@ -1161,6 +1161,44 @@ def _component_metric(item, *, current_source=False):
     )
 
 
+class _MissingInstrumentHistory(LookupError):
+    """The source index contains no row for this exact ISIN."""
+
+
+def read_instrument_page(session, isin):
+    """Use catalogue and snapshot membership only for presentation, never for P&L."""
+    with source_read_snapshot(session):
+        references = session.scalars(
+            select(Instrument).where(func.upper(func.trim(Instrument.isin)) == isin)
+        ).all()
+        reference = references[0] if len(references) == 1 else None
+        try:
+            card = read_clean_instrument_card(session, isin)
+        except _MissingInstrumentHistory:
+            # Only an explicit absence in the source index has this meaning.
+            # A failed calculation or a bad request must remain an error.
+            membership = set()
+            if reference is not None:
+                membership = set(
+                    session.scalars(
+                        select(Account.include_in_returns)
+                        .join(PositionSnapshot, PositionSnapshot.account_id == Account.id)
+                        .where(
+                            PositionSnapshot.instrument_id == reference.id,
+                            PositionSnapshot.reporting_month_id.is_not(None),
+                        )
+                        .distinct()
+                    )
+                )
+            return {
+                "contract_version": "returns_instrument_gap_v1",
+                "isin": isin,
+                "name": reference.name if reference else None,
+                "reason": "excluded_snapshots_only" if membership == {False} else "no_history",
+            }
+        return {**card, "has_reference": reference is not None}
+
+
 def read_instrument_card(session, isin, *, overview=None):
     """Compose one lazy exact-ISIN card from the ordinary, guarded detail reader."""
     with source_read_snapshot(session):
@@ -1181,7 +1219,7 @@ def read_instrument_card(session, isin, *, overview=None):
             overview = {"source_accounts": accounts, "instruments": instruments}
         instrument = next((row for row in overview["instruments"] if row["isin"] == isin), None)
         if instrument is None:
-            raise LookupError("returns_instrument_missing")
+            raise _MissingInstrumentHistory("returns_instrument_missing")
         sources = {row["scope"]: row for row in overview["source_accounts"]}
         canonical = returns_view._source_scopes(session)
         mappings, reverse = _account_mappings(session, canonical)

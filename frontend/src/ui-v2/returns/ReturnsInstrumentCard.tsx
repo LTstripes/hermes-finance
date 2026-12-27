@@ -2,6 +2,7 @@ import { Segmented } from "../SelectionIndicator";
 import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
 import { Link } from "react-router";
+import { ApiClientError } from "../../api/client";
 import { formatQuantity } from "../../lib/format";
 import { reasonCopy } from "../../lib/reasonCopy";
 import { BondReference } from "../BondReference";
@@ -139,10 +140,18 @@ export function ReturnsInstrumentCard({
   const [expandedPurchases, setExpandedPurchases] = useState<string[]>([]);
   const options = instrumentCardQuery(isin, revision);
   const query = useQuery(options);
-  const selection = query.data
-    ? selectCardScope(query.data, selectedScope, selectedStart, selectedEnd)
+  const requestError =
+    query.error instanceof ApiClientError && query.error.status === 422 ? query.error : null;
+  const fullCard =
+    query.data?.contract_version === "returns_instrument_card_v2" ? query.data : null;
+  const selection = fullCard
+    ? selectCardScope(fullCard, selectedScope, selectedStart, selectedEnd)
     : null;
   const invalidated = useReturnsInvalidated(options.queryKey);
+  const gap =
+    !query.isError && !invalidated && query.data?.contract_version === "returns_instrument_gap_v1"
+      ? query.data
+      : null;
   const card = !query.isError && !invalidated ? selection?.card : undefined;
   const accountCount = selectedScope ? 0 : (card?.isin_summary?.account_refs.length ?? 0);
   const multiple = accountCount > 1;
@@ -223,6 +232,22 @@ export function ReturnsInstrumentCard({
         ).map((event) => ({ account: account.label, scope: account.scope, event })),
       )
       .sort((a, b) => (b.event.event_date ?? "").localeCompare(a.event.event_date ?? "")) ?? [];
+  // The producer must permit a total before we can compare it with these legs.
+  const calculated = data ? exactKopecks(data.summary.payouts) : null;
+  const listed = payouts.reduce<bigint | null>(
+    (sum, { event }) => {
+      const value = event.net_payout_kopecks;
+      if (
+        sum === null ||
+        value === null ||
+        (typeof value === "number" && !Number.isSafeInteger(value)) ||
+        !/^-?\d+$/.test(String(value))
+      )
+        return null;
+      return sum + BigInt(value);
+    },
+    calculated === null ? null : 0n,
+  );
   // Caveats of the shown total are explained once beside it; rows below do not repeat them.
   const shownCaveats = new Set(data?.summary.pnl.reason_codes ?? []);
   const partialTotal = data
@@ -272,6 +297,14 @@ export function ReturnsInstrumentCard({
   const singleClean = data?.accounts.length === 1 ? data.accounts[0].clean : null;
   const history = singleClean?.historical_result;
   const historyLead = history && singleClean.pnl.value === null ? history : null;
+  const payoutsOnly =
+    !historyLead &&
+    data?.aggregate?.pnl.value == null &&
+    singleClean?.pnl.value === null &&
+    singleClean.valuation_and_trades.value === null &&
+    singleClean.known_result.value !== null &&
+    singleClean.known_result.value === singleClean.payouts.value &&
+    data?.summary.pnl.value === singleClean.known_result.value;
   const Heading = standalone ? "h1" : "h2";
   return (
     <section className={styles.page} aria-label={`Карточка инструмента ${isin}`}>
@@ -279,7 +312,27 @@ export function ReturnsInstrumentCard({
         <span aria-hidden="true">← </span>
         {backLabel}
       </button>
-      {query.isError ? (
+      {gap ? (
+        <header className={styles.header}>
+          <p className={sheet.eyebrow}>{isin}</p>
+          <Heading>{gap.short_name ?? gap.name ?? "История бумаги"}</Heading>
+          <p className={styles.notice}>
+            {gap.reason === "excluded_snapshots_only"
+              ? "В снимках эта бумага есть только на счетах, исключённых из расчёта доходности."
+              : "В выписках пока недостаточно данных для расчёта результата по этой бумаге."}
+          </p>
+        </header>
+      ) : requestError?.message === "returns_selection_unavailable" ? (
+        <p role="alert">
+          Не удалось получить результат по этой бумаге. Вернись к списку инструментов.
+        </p>
+      ) : requestError &&
+        (requestError.message === "returns_selection_invalid" ||
+          requestError.details.length > 0) ? (
+        <p role="alert">
+          Не удалось открыть карточку с такими параметрами. Вернись к списку и выбери бумагу снова.
+        </p>
+      ) : query.isError ? (
         <p role="alert">
           Не удалось загрузить инструмент.{" "}
           <button type="button" onClick={() => void query.refetch()}>
@@ -292,7 +345,7 @@ export function ReturnsInstrumentCard({
           <UiV2Skeleton label="Загружаем инструмент…" expectedTime />
         </>
       ) : null}
-      {selection?.mismatch && !query.isFetching && (
+      {selection?.mismatch && !query.isFetching && !query.isError && (
         <p role="alert">
           Счёт или период изменились с момента открытия списка. Вернись к доходности и выбери их
           снова.
@@ -343,7 +396,9 @@ export function ReturnsInstrumentCard({
                   <h2 className={sheet.eyebrow}>
                     {historyLead
                       ? "Закрытая позиция · известный результат"
-                      : "Результат за всю историю"}
+                      : payoutsOnly
+                        ? "Выплаты за доступные даты"
+                        : "Результат за всю историю"}
                   </h2>
                   {historyLead ? (
                     <strong className={sheet.hero}>
@@ -438,10 +493,17 @@ export function ReturnsInstrumentCard({
                         </small>
                       )}
                   </div>
-                  {partialTotal && !primaryCaveats.length && (
+                  {payoutsOnly ? (
                     <p className={styles.caveat}>
-                      В сумму входят только рассчитанные составляющие. Это не полный итог.
+                      Переоценка недоступна. Прибыль или убыток за период неизвестны.
                     </p>
+                  ) : (
+                    partialTotal &&
+                    !primaryCaveats.length && (
+                      <p className={styles.caveat}>
+                        В сумму входят только рассчитанные составляющие. Это не полный итог.
+                      </p>
+                    )
                   )}
                   <div className={styles.caveatGroup}>
                     {data.summary.pnl.value === null && (
@@ -657,7 +719,7 @@ export function ReturnsInstrumentCard({
                   </tbody>
                 </table>
               </div>
-              {query.data && <IsinOverview card={query.data} />}
+              {fullCard && <IsinOverview card={fullCard} />}
               {data.accounts.some((a) => a.reconciliation) && (
                 <details className={styles.details}>
                   <summary>Сверить исполнения и остаток за месяц</summary>
@@ -1071,8 +1133,25 @@ export function ReturnsInstrumentCard({
             <details className={`${styles.section} ${styles.details}`}>
               <summary>
                 Выплаты · {payouts.length}
-                {data.summary.payouts.value !== null && ` · ${displayWhole(data.summary.payouts)}`}
+                {listed !== null && ` · ${money(listed.toString())}`}
               </summary>
+              {calculated === null ? (
+                <p>
+                  Общая сумма выплат не подтверждена. Строки выписок могут пересекаться или
+                  относиться к разным периодам.
+                </p>
+              ) : (
+                <p>
+                  Выплаты по выпискам за показанную историю владения. За выбранный период и по
+                  подтверждённым зачислениям суммы могут отличаться.
+                </p>
+              )}
+              {listed !== null && calculated !== null && listed !== calculated && (
+                <p>
+                  В расчёте выплат {money(calculated.toString())}. Разница с суммой строк{" "}
+                  {money((calculated - listed).toString())}.
+                </p>
+              )}
               <div className={styles.scroll}>
                 <table
                   aria-label="Выплаты инструмента"
@@ -1124,7 +1203,7 @@ export function ReturnsInstrumentCard({
       )}
       {/* Keep the same ISIN's editor mounted for the ACK and error recovery.
           Hide it with the old figures until the separate card GET succeeds. */}
-      {selection?.card && (
+      {selection?.card && selection.card.has_reference !== false && (
         <div key={isin} hidden={!data}>
           {selection.card.kind === "bond" && <BondReference isin={isin} />}
           <InstrumentReferencePanel isin={isin} />

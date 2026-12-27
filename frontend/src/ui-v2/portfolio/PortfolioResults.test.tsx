@@ -308,6 +308,46 @@ it("keeps the new screen on a bare entry and uses server totals with opposite pe
   expect(screen.queryByText("Результат по месяцам")).toBeNull();
   expect(reads.every((r) => r.startsWith("GET "))).toBe(true);
 });
+it("separates observed, booked and deposit dates if only payouts survive", async () => {
+  setup("/v2/returns?view=results&month=11&months=12", (w) => {
+    if (w.months !== 12) return;
+    w.totals.result.coverage = "partial";
+    w.totals.result.known_kopecks = "109841";
+    w.totals.payouts.known_kopecks = "89841";
+    w.totals.price_change.coverage = "unavailable";
+    w.totals.price_change.known_kopecks = null;
+    w.income_sources = {
+      statement: {
+        known_kopecks: "100000",
+        count: 13,
+        months: 12,
+        first: "2030-12-15",
+        last: "2031-11-15",
+      },
+      booked: {
+        known_kopecks: "80000",
+        count: 9,
+        months: 8,
+        first: "2031-04-15",
+        last: "2031-11-15",
+      },
+      deposit: {
+        known_kopecks: "9841",
+        count: 8,
+        months: 8,
+        first: "2031-04-30",
+        last: "2031-11-30",
+      },
+    };
+  });
+  fireEvent.click(await screen.findByRole("button", { name: /Выплаты за доступные даты/ }));
+  const detail = await screen.findByRole("dialog", { name: "Выплаты за доступные даты" });
+  expect(detail).toHaveTextContent("13 выплат · 12 мес. · 15.12.2030 – 15.11.2031");
+  expect(detail).toHaveTextContent("9 выплат · 8 мес. · 15.04.2031 – 15.11.2031");
+  expect(detail).toHaveTextContent("8 записей · 8 мес. · 30.04.2031 – 30.11.2031");
+  expect(detail).toHaveTextContent(/Разница по бумагам.*\+200/);
+  expect(detail).toHaveTextContent("1 098,41 ₽");
+});
 it("keeps both accounts under one ISIN without aggregating their rates", async () => {
   setup("/v2/returns?view=results&month=11&months=1");
   const table = await screen.findByRole("table", { name: "Результат по инструментам" });

@@ -1,12 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
 import {
-  investmentResultsQuery,
   type InvestmentAmount,
   type InvestmentAssetClass,
-  type InvestmentWindow,
-  type InvestmentTotals,
   type InvestmentBreakdown,
+  type InvestmentTotals,
+  type InvestmentWindow,
+  investmentResultsQuery,
 } from "../api/investmentResults";
 import type { ReportingMonth } from "../api/types";
 import { SidePanel } from "../components/ui/SidePanel";
@@ -14,7 +14,13 @@ import { formatDate, formatMonth, pluralRu } from "../lib/format";
 import { fromKopecks, rub } from "../lib/money";
 import { DataStatus } from "./DataStatus";
 import { rememberInstrumentScroll } from "./instrumentScroll";
-import { amountNote, classNames, resultHref } from "./portfolio/investmentPresentation";
+import { CreditRows, IncomeSources, sameSources } from "./portfolio/IncomeSources";
+import {
+  amountNote,
+  classNames,
+  resultHref,
+  resultLabel,
+} from "./portfolio/investmentPresentation";
 import { filters, resultTableLink } from "./portfolio/resultTable";
 import sheet from "./ReportSheet.module.css";
 import { useReturnsInvalidated } from "./returns/useReturnsInvalidated";
@@ -156,13 +162,14 @@ function AccountDetails({
           ) : (
             measures.map(([key, label]) => (
               <div className={styles.pair} key={key}>
-                {label}
+                {key === "result" ? resultLabel(position.totals, label) : label}
                 <span>
                   <Amount amount={position.totals[key]} exact />
                 </span>
               </div>
             ))
           )}
+          <CreditRows position={position} />
         </div>
       ))}
     </>
@@ -193,6 +200,7 @@ function InvestmentDetails({
   if (
     window.period.start !== summary.period.start ||
     window.period.end !== summary.period.end ||
+    !sameSources(window, summary) ||
     window.others.amount_kopecks !== summary.others.amount_kopecks ||
     window.others.count !== summary.others.count ||
     window.others.unranked_count !== summary.others.unranked_count ||
@@ -241,6 +249,9 @@ function InvestmentDetails({
           Переоценка остатка и прибыль или убыток от продаж. Выручка от продажи целиком в доход не
           входит.
         </p>
+      ) : (detail === "payouts" || detail === "result") &&
+        Object.keys(window.income_sources ?? {}).length ? (
+        <IncomeSources window={window} />
       ) : detail === "payouts" ? (
         <p>
           Зачисленные купоны, дивиденды и проценты без возврата основной суммы. В результате могут
@@ -381,13 +392,18 @@ function Contributions({
             data-testid={key === "result" ? "v2-home-returns-total" : undefined}
           >
             <span>
-              {label}
+              {key === "result" ? resultLabel(totals, label) : label}
               {key === "price_change" && <span aria-hidden="true"> ⓘ</span>}
             </span>
             <Amount amount={totals[key]} marked />
           </button>
         ))}
       </div>
+      {totals.result.known_kopecks !== null && totals.price_change.coverage === "unavailable" && (
+        <p className={styles.note}>
+          Переоценка недоступна. Прибыль или убыток за период неизвестны.
+        </p>
+      )}
       <ResultBreakdown window={window} />
       <div className={styles.chartHead}>
         <h3>Вклад инструментов</h3>
@@ -547,7 +563,10 @@ export function HomeInvestmentResults({
         open={!!selected}
         fallbackFocusId={opener ? `home-contribution-${encodeURIComponent(opener)}` : undefined}
         title={
-          measure?.[1] ?? (selected === "instrument" ? "Вклад инструмента" : "Другие инструменты")
+          selected === "result" && window
+            ? resultLabel(window.totals, "Итого")
+            : (measure?.[1] ??
+              (selected === "instrument" ? "Вклад инструмента" : "Другие инструменты"))
         }
         onClose={() => show(null)}
       >

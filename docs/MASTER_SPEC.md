@@ -883,6 +883,16 @@ Statement dates alone do not establish complete expense classification.
 When diary expenses include other items, coverage refers only to those marked
 mandatory. Detail lists the reporting months, categories, matching monthly
 sources and annual forecast components as of the snapshot.
+The separate **Какую часть расходов покрыл пассивный доход** disclosure loads on
+request. It compares net receipts with ordinary spending and all diary
+spending over the same eligible closed months, independently of the chart
+range. It shows the months, account counts, skipped periods, changes in
+scope and the largest month's share of payouts. Partial classification
+limits the ordinary figure to marked spending. It shows the remaining review
+volume, signed effect of refunds and up to three links to unclassified rows.
+The figures describe observed months only. An unusual month is never projected
+forward and review is optional.
+
 The passive-income history retains its average and goal lines, month selection
 and sources. The selected payout total separates dated income from estimates included
 by the backend. Principal stays separate. The monthly forecast uses the ladder's
@@ -923,6 +933,13 @@ Missing annual rates share one explanation from their most frequent reason code.
 On the instrument page, the short name stays in the heading, the full name stays
 with its type and ISIN, and an entirely unavailable annual column is omitted.
 Default payout classification is explained through the result information control.
+
+При отсутствии истории по выпискам страница показывает название, если оно
+известно, и ISIN. Если все снимки относятся к счетам, исключённым из расчёта
+доходности, страница поясняет это. В остальных случаях она сообщает о нехватке
+истории. Из карточки можно вернуться к прежним фильтрам. Для бумаги из выписки
+без записи в справочнике доступны операции и результат. Повторная загрузка
+предлагается при техническом сбое.
 
 Performance separates capability from data readiness and separates portfolio, account, class and instrument scopes. XIRR is annualized; TWRR is period return; statement S3 and WHAT-IF use nonannualized `rate_fraction`. Readiness explains each metric independently with its required evidence and supported next action. PERF04 is a money bridge, not a percentage return or automatic profit/loss. The instrument readers show known net payouts, comparable EOD observations and executions with partial coverage; they do not promise a complete stock/bond economic result.
 
@@ -1959,6 +1976,15 @@ Every read has explicit loading/error/empty/partial states. Failed or stale refr
 по бумагам, процентам по вкладам и золоту с точностью до копейки. Выплаты уже
 учтены. Признаки неполноты, оценки и пропусков объясняются вместе.
 
+Если изменение цены недоступно, «Обзор» и «Портфель» называют известную
+сумму выплатами за доступные даты. Частичный итог с известной переоценкой
+помечается отдельно. В разборе видны суммы купонов и дивидендов по выпискам,
+подтверждённые зачисления и проценты из закрытых отчётов по вкладам.
+Для каждого источника указаны границы записей и число месяцев с записями.
+У одной бумаги доступны даты, суммы и подтверждения по счетам. В карточке
+за историю владения счётчик и сумма выплат соответствуют показанным строкам.
+Разница с расчётом за историю видна до копейки.
+
 Счётчики над рейтингом открывают в «Портфеле» строки за тот же отчёт и период
 по знаку известной суммы, включая ноль, либо строки без оценки. Единица
 подсчёта совпадает с таблицей «Доходность». Для одной бумаги доступны её
@@ -2178,6 +2204,10 @@ Desktop acceptance for these rules: readable at 1366/1024, a clean 760 fallback,
 в разных месяцах. Связанный возврат следует разметке покупки и уменьшает
 факт в месяце получения. Показатель обычных расходов сравнивается лишь
 после разбора всех строк сопоставимых месяцев.
+
+Для возврата без связи редактор предлагает до трёх покупок, показывает
+причину совпадения и доступный остаток. Можно выбрать другую покупку
+вручную. До сохранения виден остаток после возврата. Автоматической связи нет.
 
 У крупной покупки видны дата, исходная сумма, связанные возвраты и итоговая стоимость.
 Начальный порог до возврата — 25 000 ₽. Его можно изменить для всей

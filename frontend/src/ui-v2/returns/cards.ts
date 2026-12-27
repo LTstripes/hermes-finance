@@ -162,7 +162,16 @@ export type HoldingReconciliation = {
   }[];
 };
 
+type InstrumentHistoryGap = {
+  contract_version: "returns_instrument_gap_v1";
+  isin: string;
+  name: string | null;
+  short_name?: string | null;
+  reason: "excluded_snapshots_only" | "no_history";
+};
+
 export type InstrumentCard = {
+  has_reference?: boolean;
   isin_summary?: IsinSummary | null;
   aggregate?: InstrumentAggregate;
   contract_version: "returns_instrument_card_v2";
@@ -345,13 +354,18 @@ export function instrumentCardQuery(isin: string, revision = 0) {
 
 export async function getInstrumentCard(isin: string, signal: AbortSignal) {
   if (!validIsin(isin)) throw new Error("Invalid instrument identity");
-  const value = await apiRequest<InstrumentCard>(
+  const value = await apiRequest<InstrumentCard | InstrumentHistoryGap>(
     `/api/returns/instrument-card?${new URLSearchParams({ isin })}`,
     { signal },
   );
+  if (value.isin !== isin) throw new Error("Return card context mismatch");
+  if (value.contract_version === "returns_instrument_gap_v1") {
+    if (value.reason !== "excluded_snapshots_only" && value.reason !== "no_history")
+      throw new Error("Unknown instrument history state");
+    return value;
+  }
   if (
     value.contract_version !== "returns_instrument_card_v2" ||
-    value.isin !== isin ||
     value.accounts.some(
       (account) =>
         (account.clean &&

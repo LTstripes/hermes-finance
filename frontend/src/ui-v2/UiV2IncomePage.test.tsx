@@ -194,6 +194,7 @@ function setup(path = "/v2/income") {
     ladderError: boolean;
     goalsError: boolean;
     budgetError: boolean;
+    coverageReport: number;
     savingsError: boolean;
   } = {
     months: uiV2Months,
@@ -210,6 +211,7 @@ function setup(path = "/v2/income") {
     ladderError: false,
     goalsError: false,
     budgetError: false,
+    coverageReport: 91,
     savingsError: false,
   };
 
@@ -237,6 +239,41 @@ function setup(path = "/v2/income") {
         failed = state.summaryError;
       } else if (url.pathname === "/api/analytics/total-income") {
         data = state.total;
+      } else if (url.pathname === "/api/spending/life-coverage") {
+        const figures = {
+          passive: "70.00",
+          expenses: "200.00",
+          ordinary: "100.00",
+          expenses_pct: "35.00",
+          ordinary_pct: "70.00",
+        };
+        data = {
+          latest_closed_report_id: state.coverageReport,
+          history_start: "2031-05",
+          totals: {
+            ...figures,
+            remaining: "80.00",
+            impact: "220.00",
+            remaining_pct: "36.36",
+            unknown: "60.00",
+          },
+          months: [
+            { ...figures, month: "2031-05", accounts: 2 },
+            {
+              month: "2031-06",
+              accounts: 3,
+              passive: "0.00",
+              expenses: "0.00",
+              ordinary: "0.00",
+              expenses_pct: null,
+              ordinary_pct: null,
+            },
+          ],
+          scope_changed: true,
+          peak: { month: "2031-05", share: "100.00" },
+          excluded: [{ month: "2031-07", reasons: ["partial_statement"] }],
+          groups: [{ month: "2031-05", category: "Транспорт", amount: "80.00" }],
+        };
       } else if (url.pathname === "/api/analytics/passive-income") {
         const monthId = Number(url.searchParams.get("reporting_month_id"));
         data = selectedHistory(monthId, state.history);
@@ -296,6 +333,32 @@ afterEach(() => {
 });
 
 describe("UI v2 Income and plans", () => {
+  it("keeps same-month diary ratios separate from mandatory coverage and rejects a stale scope", async () => {
+    const { mount, state, reads } = setup();
+    state.coverageReport = 89;
+    mount();
+    const open = await screen.findByText(/Какую часть расходов покрыл/);
+    expect(reads.some((read) => read.includes("life-coverage"))).toBe(false);
+    await userEvent.click(open);
+    expect(await screen.findByText(/Не удалось сопоставить/)).toBeVisible();
+    expect(screen.queryByText("Размеченная часть обычной жизни")).toBeNull();
+    state.coverageReport = 91;
+    await userEvent.click(screen.getByRole("button", { name: "Повторить" }));
+    const table = await screen.findByRole("table", { name: "Покрытие расходов по месяцам" });
+    expect(table).toHaveTextContent("70,00%");
+    expect(table).toHaveTextContent("35,00%");
+    expect(table).toHaveTextContent(/0\s₽ · —/);
+    expect(screen.getByText("Размеченная часть обычной жизни")).toBeVisible();
+    expect(screen.getByText(/Сравнимость месяцев/)).toHaveTextContent("100,00%");
+    expect(screen.getByText(/выписки за часть месяца/)).toBeVisible();
+    expect(screen.getByText(/Осталось разобрать/)).toHaveTextContent(/80\s₽.*36,36%.*60\s₽/);
+    expect(screen.getByRole("link", { name: /Транспорт/ })).toHaveAttribute(
+      "href",
+      "/v2/spending/analysis?month=2031-05&bucket=unknown",
+    );
+    expect(screen.getByTestId("income-coverage")).toBeVisible();
+  });
+
   it("replaces an absent plan with month navigation and hides only confirmed zero savings", async () => {
     const { mount, state } = setup();
     state.budget = state.budget.map((row) => ({ ...row, planned: null }));

@@ -186,9 +186,11 @@ SEMANTIC_MODULES = (
 # investment proofs, external flows or valuation operands.
 # #1582–1584 reconcile account movements, compare dated gold values and
 # project proven disposals. V40 proof operands and acceptance remain unchanged.
+# #1585 projects existing credited rows and dates. #1589 distinguishes missing
+# history at the page boundary. Both leave operands, proofs and returns intact.
 SEMANTICS_PIN = (
     "source_investment_semantics_v40",
-    "e2352de550bbcb2e207d4f7ed7dc7efe6448a9b1de1dd1f0aec18597b4acb00e",
+    "b0c5b260084e99ec713039e46fd54ffe5a12e53b8dfaf18dfb4bede4b2c4ce0e",
 )
 
 
