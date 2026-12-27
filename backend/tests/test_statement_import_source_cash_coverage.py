@@ -3260,6 +3260,93 @@ def test_paid_nkd_v4_opaque_money_does_not_inherit_disposition(database):
         )
 
 
+@pytest.mark.parametrize(
+    "change",
+    ["reaccepted", "retired", "fork", "duplicate", "partial", "fee_mismatch", "orphan"],
+)
+def test_v5_anonymous_nkd_and_repeated_account_fee_need_current_complete_claims(database, change):
+    import json
+    from copy import deepcopy
+    from datetime import UTC, datetime
+
+    from test_broker_statement_evidence import accept_bookkeeping, existing_statement
+    from test_october_returns_service import _accept_money
+    from test_statement_import_mybroker_endpoints import _all_month_tables
+
+    from hermes_finance.persistence import BrokerMonthApply
+    from hermes_finance.services.source_cash_coverage import inventory
+    from hermes_finance.statement_import.mybroker import canonical
+
+    client, scope, raw, source_row = existing_statement(database)
+    account_id = scope["account_id"]
+    with database.session_factory() as session:
+        continuous_membership(session, account_id)
+    accept_bookkeeping(client, scope, raw, source_row)
+    _accept_money(client, source_row, raw, confirmed=False)
+    opening, closing = date(2029, 12, 31), date(2030, 1, 31)
+    with database.session_factory() as session:
+        old = session.get(BrokerMonthApply, "returns-money")
+        proof = json.loads(old.projection_json)
+
+        def append(payload, request):
+            session.add(
+                BrokerMonthApply(
+                    request_id=request,
+                    request_fingerprint="a" * 64,
+                    confirmation_digest="b" * 64,
+                    account_id=account_id,
+                    reporting_month_id=old.reporting_month_id,
+                    import_id=old.import_id,
+                    projection_json=canonical(payload),
+                    accepted_at=datetime.now(UTC),
+                )
+            )
+            session.commit()
+
+        retired = deepcopy(proof)
+        retired.update(operation="retire", previous_request_id=old.request_id)
+        retired["journal_revision"] += 1
+        # Only trade confirmations were retired. The fee has identical
+        # immutable claims on both accepted versions of this same document.
+        for field in ("targets", "occurrences"):
+            retired[field] = [t for t in retired[field] if t["role"] == "trade"]
+        append(retired, "retirement")
+        if change != "retired":
+            proof["journal_revision"] += 2
+            group = proof["statement_groups"][0]
+            if change == "fork":
+                proof["journal_revision"] -= 2
+            elif change == "duplicate":
+                group["occurrences"][1] = group["occurrences"][0]
+            elif change == "partial":
+                group["occurrences"].pop()
+            elif change == "fee_mismatch":
+                proof["statement_evidence"]["typed_evidence"]["account_fees"][0][
+                    "amount_minor"
+                ] -= 1
+            elif change == "orphan":
+                proof["targets"] = [t for t in proof["targets"] if t["role"] != "account_fee"]
+            append(proof, "reaccepted")
+        before = _all_month_tables(database)
+        result = inventory(session, account_id, opening, closing)
+        assert before == _all_month_tables(database)
+        dispositions = [o["disposition"] for o in result["money_dispositions"]]
+        if change != "reaccepted":
+            assert "money_disposition_unresolved" in result["blockers"]
+            if change in {"fork", "fee_mismatch", "orphan"}:
+                assert "accepted_account_fee" not in dispositions
+            else:
+                assert "accepted_non_owner_grouped_nkd" not in dispositions
+            return
+        assert not result["blockers"]
+        assert dispositions.count("accepted_non_owner_grouped_nkd") == 2
+        assert dispositions.count("accepted_account_fee") == 1
+        assert not result["effective_flow_ids"]
+        intent = SourceCashIntent(account_id=account_id, opening_date=opening, closing_date=closing)
+        coverage = certify(session, claims(session, intent, zero=True))["readback"]
+        assert coverage["evidence"]["dependencies"] == result
+
+
 @pytest.mark.parametrize("version", ["broker_money_v2", "broker_money_v3"])
 @pytest.mark.parametrize(
     "damage", ["orphan", "wrong_owner", "duplicate_target", "string_id", "cross_month"]

@@ -1,4 +1,4 @@
-"""Query-only H2-A2 v4 adapter over independently reviewed trade Money authority.
+"""Query-only H2-A2 v4/v5 adapter over independently reviewed trade Money authority.
 
 The canonical Money proof owns financial meaning. This adapter only proves the
 role of one exact source occurrence and freezes its complete current dependency
@@ -6,6 +6,7 @@ set; it neither infers linkage nor creates economic facts.
 """
 
 import json
+from collections import defaultdict
 from decimal import DecimalException
 
 from sqlalchemy import select
@@ -23,7 +24,9 @@ from hermes_finance.services import broker_trade_money as cash
 from hermes_finance.services import executed_trades as trades
 from hermes_finance.services.broker_money_ownership import key, owners
 from hermes_finance.services.broker_proof_scopes import retained_instrument
+from hermes_finance.services.broker_statement_money import BOND
 from hermes_finance.services.historical_owner_flows import _rows
+from hermes_finance.statement_import.broker_intake_evidence import CONTRACT as INTAKE_CONTRACT
 from hermes_finance.statement_import.mybroker import MyBrokerError, digest
 
 
@@ -55,15 +58,65 @@ def _typed_trade_links_match(proof, by_key):
     return trade_ids == set(targets)
 
 
-def authority(session, account_id, a, b, scoped_money, *, retained=None):
-    scoped_keys = {(sid, "money", row["ordinal"]) for sid, row in scoped_money}
+def _checked_group(receipt, proof, cp, rows, claims):
+    """Only a complete typed set can stand in for the anonymous cash legs."""
+    group = cp["cohort"]
+    group_id = group["group_id"]
+    typed = proof["statement_evidence"]["typed_evidence"]
+    refs = group["occurrences"]
+    if (
+        typed["contract_version"] != INTAKE_CONTRACT
+        or typed["issues"]
+        or typed["explicit_bond_basis"] is not True
+        or typed["document_sha256"] != cp["source_sha256"]
+        or cp["source_sha256"] != proof["statement_evidence"]["source_sha256"]
+        or cp["claims"]["native_total_basis"] != "includes_paid_nkd"
+        or cp["nkd_leg"]["equivalent_cohort"] != group_id
+        or group["import_id"] != receipt.import_id
+        or group_id != digest([receipt.import_id, group["cohort_digest"]])
+        or [g for g in proof["statement_groups"] if g["group_id"] == group_id] != [group]
+        or len(refs) != len({key(ref) for ref in refs})
+        or len(refs) != len(set(group["trade_identities"]))
+        or type(group["signed_nkd_minor"]) is not int
+        or group["direction"] != ("buy" if group["signed_nkd_minor"] < 0 else "sell")
+    ):
+        return False
+    original = {k: v for k, v in group.items() if k not in ("group_id", "import_id")}
+    original["occurrences"] = [
+        {"ordinal": ref["ordinal"], "row_fingerprint": ref["row_fingerprint"]} for ref in refs
+    ]
+    if typed["nkd_cohorts"].count(original) != 1 or group["cohort_digest"] != digest(
+        {k: v for k, v in original.items() if k != "cohort_digest"}
+    ):
+        return False
+    for ref in refs:
+        row = rows.get(key(ref))
+        if (
+            not row
+            or ref["import_id"] != receipt.import_id
+            or type(ref["ordinal"]) is not int
+            or row["kind"] != "unsupported"
+            or row["source_account"] != group["source_account"]
+            or row["date"] != group["date"]
+            or row["currency"] != "RUB"
+            or cash.exact_minor(row["amount"]) != group["signed_nkd_minor"]
+            or digest(row) != ref["row_fingerprint"]
+            or claims[key(ref)] != {("trade_group", group_id, ref["row_fingerprint"])}
+        ):
+            return False
+    return True
+
+
+def authority(session, account_id, a, b, scoped_money, *, retained=None, allow_groups=False):
+    rows_by_key = {(sid, "money", row["ordinal"]): row for sid, row in scoped_money}
+    scoped_keys = set(rows_by_key)
     permanent = _rows(session, ExecutedTradeOccurrence)
     by_key = {key(o): o for o in permanent if o.section == "money"}
     relevant = [o for o in permanent if key(o) in scoped_keys]
     target_ids = {o.trade_id for o in relevant} | {
         t["target_id"] for t in (retained or {}).get("targets", [])
     }
-    targets, accepted = [], {}
+    targets, accepted, grouped = [], {}, {}
     result = {
         "targets": targets,
         "owners": [money.material(o) for o in relevant],
@@ -77,7 +130,13 @@ def authority(session, account_id, a, b, scoped_money, *, retained=None):
         "journal": [],
         "blockers": [],
     }
+    claims, group_members = defaultdict(set), defaultdict(list)
     try:
+        if allow_groups:
+            for claim in result["scoped_owners"]:
+                claims[tuple(claim["key"])].add(
+                    (claim["role"], claim["target_id"], claim["row_fingerprint"])
+                )
         # The canonical journal intentionally ignores unknown envelope kinds.
         # A relevant malformed/newer typed receipt must not expose an older
         # good proof through that filtering. Freeze the raw scoped journal too.
@@ -110,6 +169,12 @@ def authority(session, account_id, a, b, scoped_money, *, retained=None):
                         for t in payload.get("targets", [])
                     )
                     or any(key(o) in scoped_keys for o in payload.get("occurrences", []))
+                    or allow_groups
+                    and any(
+                        key(o) in scoped_keys
+                        for group in payload.get("statement_groups", [])
+                        for o in group["occurrences"]
+                    )
                     or scoped
                     and kind == "invalid"
                 )
@@ -120,8 +185,13 @@ def authority(session, account_id, a, b, scoped_money, *, retained=None):
                         continue
                 # Use the same typed envelopes as the canonical Money reader.
                 # A known version still needs the full target and occurrence proof below.
-                if kind not in money.MONEY_CONTRACTS or (
-                    kind != money.CONTRACT and not _typed_trade_links_match(payload, by_key)
+                if (
+                    kind not in money.MONEY_CONTRACTS
+                    or kind != money.CONTRACT
+                    and not _typed_trade_links_match(payload, by_key)
+                    or allow_groups
+                    and payload.get("statement_groups")
+                    and (kind != money.CONTRACT_V3 or not payload["targets"])
                 ):
                     invalid_journal = True
                 raw_journal.append(money.material(receipt))
@@ -132,7 +202,7 @@ def authority(session, account_id, a, b, scoped_money, *, retained=None):
         result["raw_journal"] = raw_journal
         if invalid_journal or retained_requests - {r["request_id"] for r in raw_journal}:
             result["blockers"] = ["paid_nkd_money_journal_invalid"]
-            return result, accepted
+            return result, accepted, grouped
         journal = money.receipts(session)
         # Preserve relevant targets even if permanent ownership disappeared.
         for receipt, proof in journal:
@@ -151,7 +221,7 @@ def authority(session, account_id, a, b, scoped_money, *, retained=None):
         context = trades._context(session) if target_ids else None
     except (ValueError, TypeError, KeyError, MyBrokerError, DecimalException):
         result["blockers"] = ["paid_nkd_money_journal_invalid"]
-        return result, accepted
+        return result, accepted, grouped
     for target_id in sorted(target_ids):
         item = {"target_id": target_id}
         targets.append(item)
@@ -237,6 +307,14 @@ def authority(session, account_id, a, b, scoped_money, *, retained=None):
                     else None
                 )
                 cp = frozen.get("cash_proof")
+                is_group = (
+                    allow_groups
+                    and proof["contract_version"] == money.CONTRACT_V3
+                    and cp is not None
+                    and cp.get("proof_variant") == BOND
+                )
+                if is_group and not _checked_group(receipt, proof, cp, rows_by_key, claims):
+                    blockers.add("paid_nkd_group_conflict")
                 if (
                     not cp
                     or cash.is_stock_proof(cp)
@@ -268,10 +346,12 @@ def authority(session, account_id, a, b, scoped_money, *, retained=None):
                 ]
                 keys = [key(o) for o in cohort]
                 if (
-                    len(keys) != 3
-                    or len(set(keys)) != 3
+                    len(keys) != (2 if is_group else 3)
+                    or len(set(keys)) != len(keys)
                     or set(keys) != {key(o) for o in target_owners if o.section == "money"}
                     or len({o["import_id"] for o in cohort}) != 1
+                    or is_group
+                    and cohort[0]["import_id"] != receipt.import_id
                 ):
                     blockers.add("paid_nkd_occurrence_set_conflict")
                 groups, leg_refs = {}, {}
@@ -288,7 +368,8 @@ def authority(session, account_id, a, b, scoped_money, *, retained=None):
                         }
                     )
                     refs = leg["occurrences"]
-                    if len(refs) != 1 or leg["observed_multiplicity"] != 1:
+                    count = 0 if is_group and role == "paid_nkd" else 1
+                    if len(refs) != count or leg["observed_multiplicity"] != 1:
                         blockers.add("paid_nkd_overlapping_sources")
                     for ref in refs:
                         k = (ref["import_id"], "money", ref["ordinal"])
@@ -306,7 +387,7 @@ def authority(session, account_id, a, b, scoped_money, *, retained=None):
                         or cp["source_identity"] != trade.source_identity
                         or cp["claims"]["native_total_basis"]
                         not in ("includes_paid_nkd", "excludes_paid_nkd")
-                        or not cp["claims"].get("review_context_digest")
+                        or (not is_group and not cp["claims"].get("review_context_digest"))
                         or cp.get("nkd_leg") not in view["evidence"]["cash_legs"]
                     ):
                         blockers.add("paid_nkd_native_proof_conflict")
@@ -354,7 +435,9 @@ def authority(session, account_id, a, b, scoped_money, *, retained=None):
                             or not money.effective_occurrence(session, original.id, row)
                         ):
                             blockers.add("paid_nkd_source_facts_conflict")
-                if not blockers:
+                if is_group and not blockers:
+                    group_members[receipt.request_id, cp["cohort"]["group_id"]].append(cp)
+                elif not blockers:
                     accepted.update(
                         (k, target_id)
                         for k, (role, _) in leg_refs.items()
@@ -364,4 +447,14 @@ def authority(session, account_id, a, b, scoped_money, *, retained=None):
             blockers.add("paid_nkd_evidence_invalid")
         item["cohort_owners"] = owners(session, cohort)
         item["blockers"] = sorted(blockers)
-    return result, accepted
+    # A valid subset of targets never proves even one anonymous row. Use
+    # the group identity in v5, leaving v4's one-to-one trade IDs untouched.
+    for (request, group_id), members in group_members.items():
+        group = members[0]["cohort"]
+        if sorted(cp["source_identity"] for cp in members) != group["trade_identities"]:
+            continue
+        for ref in group["occurrences"]:
+            grouped[key(ref)] = dict(
+                role="non_owner_grouped_nkd", target=group_id, receipt=request, proof=digest(group)
+            )
+    return result, accepted, grouped

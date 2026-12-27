@@ -264,7 +264,12 @@ def inventory(session, account_id, a, b, *, retained=None, contract=CONTRACT):
                     from hermes_finance.services.broker_sections import coverage_disposition
 
                     item["section_authority"] = coverage_disposition(
-                        session, source, account_id, document["syntax_blockers"]
+                        session,
+                        source,
+                        account_id,
+                        document["syntax_blockers"],
+                        include_bookkeeping=contract == REVIEWED_CONTRACT
+                        and "unparsed_source_rows" in document["syntax_blockers"],
                     )
                     if contract in (PAID_NKD_CONTRACT, REVIEWED_CONTRACT):
                         # Canonical section discovery sees month IDs from Money,
@@ -420,13 +425,14 @@ def inventory(session, account_id, a, b, *, retained=None, contract=CONTRACT):
     if contract in (PAID_NKD_CONTRACT, REVIEWED_CONTRACT):
         from hermes_finance.services.source_cash_trade_money import authority
 
-        paid_nkd_authority, paid_nkd_keys = authority(
+        paid_nkd_authority, paid_nkd_keys, grouped_nkd = authority(
             session,
             account_id,
             a,
             b,
             scoped_money,
             retained=retained.get("paid_nkd_authority"),
+            allow_groups=contract == REVIEWED_CONTRACT,
         )
         blockers.update(paid_nkd_authority["blockers"])
     extra = {}
@@ -434,6 +440,11 @@ def inventory(session, account_id, a, b, *, retained=None, contract=CONTRACT):
         from hermes_finance.services.flow_partition import extra_authority
 
         extra = extra_authority(session, account_id, scoped_money)
+        # The same unsupported row cannot also serve as internal funding.
+        conflicts = extra.keys() & grouped_nkd.keys()
+        extra.update(grouped_nkd)
+        for key in conflicts:
+            del extra[key]
     dividend_ids = {r["target"] for r in extra.values() if r["role"] == "dividend"}
     internal_ids = {r["target"] for r in extra.values() if r["role"] == "internal_transfer"}
     dispositions = []

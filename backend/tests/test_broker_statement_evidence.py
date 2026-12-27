@@ -113,7 +113,7 @@ def test_typed_statement_money_reuses_trade_writer_and_complete_group_readback(
     from hermes_finance.persistence import BrokerMonthApply, Instrument
     from hermes_finance.services import broker_money
     from hermes_finance.services.broker_statement_money import plan_statement_money
-    from hermes_finance.services.source_cash_coverage import inventory
+    from hermes_finance.services.source_cash_coverage import PAID_NKD_CONTRACT, inventory
     from hermes_finance.services.source_instrument_returns import read_instrument_returns
     from hermes_finance.services.source_intake import save_intake
 
@@ -154,16 +154,28 @@ def test_typed_statement_money_reuses_trade_writer_and_complete_group_readback(
         proof = result["accepted"]
         assert len(proof["statement_groups"][0]["occurrences"]) == copies
         assert all(r["role"] == "trade" for r in proof["occurrences"])
-        # The typed v3 Money history must be inspected. A group of anonymous
-        # payments is still not an exact, individually owned paid-NKD leg.
-        inv = inventory(session, base.account_id, date(2029, 12, 31), date(2030, 1, 31))
+        # Only v5 can classify a cohort. V4 still requires individual ownership.
+        interval = (base.account_id, date(2029, 12, 31), date(2030, 1, 31))
+        legacy = inventory(session, *interval, contract=PAID_NKD_CONTRACT)
+        assert all(t["blockers"] for t in legacy["paid_nkd_authority"]["targets"])
+        assert sum(m["disposition"] == "unresolved" for m in legacy["money_dispositions"]) == copies
+        inv = inventory(session, *interval)
         authority = inv["paid_nkd_authority"]
         assert "paid_nkd_money_journal_invalid" not in inv["blockers"]
         assert len(authority["targets"]) == copies
         assert [r["request_id"] for r in authority["raw_journal"]] == ["typed-money"]
-        assert all(t["blockers"] for t in authority["targets"])
-        assert not any(
-            m["disposition"] == "accepted_non_owner_paid_nkd" for m in inv["money_dispositions"]
+        assert all(not t["blockers"] for t in authority["targets"])
+        assert "money_disposition_unresolved" not in inv["blockers"]
+        group = proof["statement_groups"][0]
+        grouped = [
+            m
+            for m in inv["money_dispositions"]
+            if m["disposition"] == "accepted_non_owner_grouped_nkd"
+        ]
+        assert len(grouped) == copies
+        assert all(
+            m["authority"]["target"] == group["group_id"] and "trade_target_id" not in m
+            for m in grouped
         )
         assert all(
             t["cash_proof"]["nkd_leg"]["direction"] == ("credit" if sell else "debit")
