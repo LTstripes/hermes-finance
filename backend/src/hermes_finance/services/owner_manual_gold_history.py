@@ -475,7 +475,7 @@ def _snapshot_review(rows, declaration, valuation, result, decomposition):
     return {
         "snapshot_date": latest[1].snapshot_date.isoformat() if latest else None,
         "price_date": latest[0].price_date.isoformat() if latest else None,
-        "can_extend": can_extend,
+        "can_extend": can_extend and not quantity_conflict,
         "quantity_conflict": quantity_conflict,
         "snapshot_cost_kopecks": str(manual) if manual is not None else None,
         "fifo_cost_kopecks": str(fifo) if fifo is not None else None,

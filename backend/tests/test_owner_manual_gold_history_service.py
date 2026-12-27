@@ -232,6 +232,15 @@ def test_review_only_offers_explicit_extension_for_current_quote_and_same_quanti
     assert old["result"]["as_of_date"] == "2033-03-29"
     assert old["declaration"]["covered_to"] == "2033-03-31"
     if offer:
+        _, _, rows = gold._scope(session, account_id, instrument_id)
+        conflict = gold._snapshot_review(
+            rows,
+            old["declaration"],
+            dict(old["valuation"], quantity="8", snapshot_date=old["result"]["as_of_date"]),
+            old["result"],
+            old["clean_decomposition"],
+        )
+        assert conflict["quantity_conflict"] and not conflict["can_extend"]
         extended = dict(
             payload,
             expected_revision=1,

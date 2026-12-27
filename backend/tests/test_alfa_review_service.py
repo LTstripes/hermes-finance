@@ -91,6 +91,20 @@ def test_certificate_is_corroboration_per_contract_not_another_credit(
             review_file(db.database_path, statement, full_month=True, certificate=[bad])
 
 
+@pytest.mark.parametrize("posted,status", [("", "incomplete"), ("01.11.2030", "matched")])
+def test_uncertain_reversal_does_not_certify_a_contract(tmp_path, db, posted, status):
+    statement = tmp_path / FILE
+    statement.write_bytes(
+        csv_file(
+            credit(PAID, "1.07", transactionDate="20.10.2030"),
+            credit("Сторно процентов", "1.07", type="Списание", transactionDate=posted),
+        )
+    )
+    proof = [dict(line=2, paid_on="2030-10-20", amount_kopecks=107)]
+    result = review_file(db.database_path, statement, full_month=True, certificate=proof)
+    assert result["deposits"][0]["contracts"][0]["status"] == status
+
+
 def test_diary_processing_counts_only_included_rows_even_when_amounts_offset(tmp_path, db):
     statement = tmp_path / FILE
     fields = dict(accountNumber=NUMBER, amount="123.45", status="В обработке")

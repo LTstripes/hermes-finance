@@ -854,6 +854,30 @@ describe("native month editor income leaf", () => {
     expect(store.filter((row) => row.income_type === "side_income")).toHaveLength(1);
   });
 
+  it("honours clearing a partially saved bonus before retrying cashback", async () => {
+    store = [];
+    const create = baseCreateMock();
+    vi.mocked(createIncome)
+      .mockImplementationOnce(create)
+      .mockRejectedValueOnce(new Error("cashback"));
+    renderSection();
+    const section = within(await readySection());
+    const user = userEvent.setup();
+    await user.type(section.getByLabelText("Премия"), "500");
+    await user.type(section.getByLabelText("Кэшбэк (не пассивный доход)"), "300");
+    const save = section.getByRole("button", { name: "Сохранить доходы" });
+    await user.click(save);
+    await section.findByText(
+      "Данные месяца перечитаны после сбоя. Проверь значения и сохрани ещё раз.",
+    );
+    expect(store.map((row) => row.income_type)).toEqual(["bonus"]);
+    await user.clear(section.getByLabelText("Премия"));
+    await user.click(save);
+    await section.findByText("Доходы сохранены и подтверждены.");
+    expect(store.map((row) => row.income_type)).toEqual(["cashback"]);
+    expect(store[0].net_amount.amount).toBe("300.00");
+  });
+
   it("reconciles a persisted-but-timeout create and never re-creates it on retry", async () => {
     store = [
       entry({

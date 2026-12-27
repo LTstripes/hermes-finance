@@ -18,10 +18,10 @@ def review_interest(rows, start, complete, certificate):
     payments = defaultdict(Counter)
     uncertain = set()
     for row in rows:
-        if not row.transaction_date or row.transaction_date.replace(day=1) != start:
+        if row.transaction_date and row.transaction_date.replace(day=1) != start:
             continue
         account = row.fields["accountNumber"].strip()
-        signal = classify_deposit_row(row)
+        signal = classify_deposit_row(row) if row.transaction_date else None
         if signal is None:
             description = (row.fields["merchant"] + " " + row.fields["comment"]).casefold()
             if "проц" in description or "сторно" in description:

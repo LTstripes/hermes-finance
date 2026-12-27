@@ -125,9 +125,17 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
    */
   const [recovery, setRecovery] = useState<"idle" | "pending" | "confirmed" | "failed">("idle");
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
+  const [attempted, setAttempted] = useState<(keyof IncomeForm)[]>([]);
   const [identity, setIdentity] = useState(month.id);
   const operation = useRef(0);
-  const dirty = !sameForm(form, baseline);
+  const incomes = incomesQuery.isSuccess ? incomesQuery.data : null;
+  const draft = useMemo(() => (incomes ? formFromIncomes(incomes) : null), [incomes]);
+  // After a partial write, reverting to the original value may itself require a write.
+  // Compare the reread only for attempted lines, never for an unrelated cloned row.
+  const changed = (key: keyof IncomeForm) =>
+    !sameMoney(form[key], baseline[key]) ||
+    (attempted.includes(key) && !!draft && !sameMoney(form[key], draft[key]));
+  const dirty = !sameForm(form, baseline) || attempted.some(changed);
   const retryBlocked = recovery === "pending" || recovery === "failed";
 
   // Never keep edits or a pending save from another month on this leaf.
@@ -140,6 +148,7 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
     setNotice(null);
     setRecovery("idle");
     setRecoveryError(null);
+    setAttempted([]);
     operation.current += 1;
   }
 
@@ -156,10 +165,8 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
     [setDirty],
   );
 
-  const incomes = incomesQuery.isSuccess ? incomesQuery.data : null;
   const needsConfirmation =
     incomes?.some((row) => row.actual_fact_origin === "clone_template_v1") ?? false;
-  const draft = useMemo(() => (incomes ? formFromIncomes(incomes) : null), [incomes]);
   useEffect(() => {
     if (dirty || !draft) return;
     setForm(draft);
@@ -202,6 +209,7 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
     setRecoveryError(null);
     const monthId = month.id;
     let writesStarted = false;
+    const sent = new Set(attempted);
     try {
       for (const [label, value] of [
         ["Зарплата до вычета налогов", form.salaryGross],
@@ -219,10 +227,8 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
       const salary = findIncome(loaded, "salary");
       // A refetch can change loaded rows while edits keep the original baseline.
       // Only edited lines belong to this save. Templates have a separate confirmation.
-      const saveSalary =
-        !sameMoney(form.salaryGross, baseline.salaryGross) ||
-        !sameMoney(form.salaryActualNet, baseline.salaryActualNet);
-      const editedLines = SIMPLE_LINES.filter(({ key }) => !sameMoney(form[key], baseline[key]));
+      const saveSalary = changed("salaryGross") || changed("salaryActualNet");
+      const editedLines = SIMPLE_LINES.filter(({ key }) => changed(key));
 
       if (bank) {
         // An imported file or a manual amount may have changed while the panel was open.
@@ -254,13 +260,17 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
           if (operation.current !== token) return;
         }
       } else {
-        if (saveSalary)
+        if (saveSalary) {
+          sent.add("salaryGross");
+          sent.add("salaryActualNet");
           await upsertSalaryLine(monthId, {
             gross: form.salaryGross,
             actualNet: form.salaryActualNet,
             existing: salary,
           });
+        }
         for (const line of editedLines) {
+          sent.add(line.key);
           await upsertSimpleIncomeLine(monthId, {
             type: line.type,
             name: line.name,
@@ -332,6 +342,7 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
       queryClient.setQueryData(["month-income-summary", monthId], freshSummary);
       setForm(confirmed);
       setBaseline(confirmed);
+      setAttempted([]);
       setNotice(
         freshIncomes.some((row) => row.actual_fact_origin === "clone_template_v1")
           ? "Изменения сохранены. Остались неподтверждённые доходы."
@@ -345,6 +356,7 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
       // create): re-read this month's canonical rows so the retry updates the
       // persisted identity instead of replaying a create with pre-write IDs.
       if (writesStarted) {
+        setAttempted([...sent]);
         setRecovery("pending");
         await reconcileAfterFailure(token, monthId);
       }
