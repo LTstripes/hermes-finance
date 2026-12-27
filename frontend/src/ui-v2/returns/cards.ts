@@ -231,6 +231,15 @@ export type InstrumentCard = {
           value_kopecks: string | null;
           price_result_kopecks: string | null;
           return_fraction: string | null;
+          total?: {
+            status: "supported" | "unavailable";
+            reason: "rights" | "commission" | "history" | "valuation" | null;
+            payout_kopecks: string | null;
+            buy_fee_kopecks: string | null;
+            sell_fee_kopecks: string | null;
+            result_kopecks: string | null;
+            return_fraction: string | null;
+          } | null;
           status: "supported" | "partial";
           reason_codes: string[];
         }[]

@@ -512,6 +512,189 @@ test("selected account shows supported purchase price changes and true zero", as
   expect(region.getByText(/самые ранние покупки \(FIFO\)/)).toBeVisible();
 });
 
+const purchaseFixture = {
+  id: "settled-buy",
+  date: "2030-05-01",
+  settlement_date: "2030-05-02",
+  quantity: "2",
+  remaining_quantity: "1",
+  cost_kopecks: "10000",
+  sale_proceeds_kopecks: "4900",
+  value_kopecks: "5000",
+  price_result_kopecks: "-100",
+  return_fraction: "-0.01",
+  status: "supported" as const,
+  reason_codes: [],
+  total: {
+    status: "supported" as const,
+    reason: null,
+    payout_kopecks: "525",
+    buy_fee_kopecks: "11",
+    sell_fee_kopecks: "12",
+    result_kopecks: "402",
+    return_fraction: "0.0401558",
+  },
+};
+
+test("purchase results compare price with total and open only the chosen account's details", async () => {
+  const card = instrumentCardFixture();
+  card.accounts[0].purchases = [purchaseFixture];
+  card.accounts[1].purchases = [
+    {
+      ...purchaseFixture,
+      date: "2030-04-12",
+      settlement_date: "2030-04-14",
+      total: {
+        ...purchaseFixture.total,
+        payout_kopecks: "123",
+        result_kopecks: "0",
+        return_fraction: "0",
+      },
+    },
+  ];
+  const fetchCard = vi.fn(async () => response(card));
+  vi.stubGlobal("fetch", fetchCard);
+  setup("/v2/returns/instrument/RU000A000002");
+  const region = within(
+    await screen.findByRole("region", { name: "Результат сохранённых покупок" }),
+  );
+  const [first, second] = region.getAllByRole("table").map((element) => within(element));
+  const expand = first.getByRole("button", { name: /Расчёт.*Учебный счёт А/ });
+  expect(first.getByText("−1,0%")).toBeVisible();
+  expect(expand).toHaveTextContent("+4 ₽");
+  expect(expand).toHaveTextContent("+4,0%");
+  expect(expand.closest("td")).toHaveAttribute("data-tone", "positive");
+  expect(second.getByRole("button")).toHaveTextContent("0 ₽");
+  expect(second.getByRole("button")).toHaveTextContent("0,0%");
+  expect(region.queryByText("Дивиденды")).toBeNull();
+  const count = fetchCard.mock.calls.length;
+  fireEvent.click(expand);
+  expect(expand).toHaveAttribute("aria-expanded", "true");
+  expect(first.getByText("Дивиденды").parentElement).toHaveTextContent("5,25 ₽");
+  expect(first.getByText("Комиссия покупки").parentElement).toHaveTextContent("0,11 ₽");
+  expect(first.getByText("Комиссия продажи").parentElement).toHaveTextContent("0,12 ₽");
+  expect(first.getByText(/4,02 ₽/)).toHaveTextContent("+4,02 ₽ · 4,02%");
+  expect(second.queryByText("Дивиденды")).toBeNull();
+  fireEvent.click(expand);
+  expect(first.queryByText("Дивиденды")).toBeNull();
+  expect(fetchCard).toHaveBeenCalledTimes(count);
+});
+
+test("bond purchases keep coupons and unavailable totals distinct from price moves", async () => {
+  const card = instrumentCardFixture("RU000A000003");
+  card.kind = "bond";
+  card.accounts[0].purchases = [
+    purchaseFixture,
+    ...(["rights", "commission", "history", "valuation"] as const).map((reason) => ({
+      ...purchaseFixture,
+      id: reason,
+      total: {
+        status: "unavailable" as const,
+        reason,
+        payout_kopecks: null,
+        buy_fee_kopecks: null,
+        sell_fee_kopecks: null,
+        result_kopecks: null,
+        return_fraction: null,
+      },
+    })),
+  ];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => response(card)),
+  );
+  setup("/v2/returns/instrument/RU000A000003");
+  const region = within(
+    await screen.findByRole("region", { name: "Результат сохранённых покупок" }),
+  );
+  expect(region.getAllByText("−1,0%")).toHaveLength(5);
+  fireEvent.click(region.getByRole("button", { name: /Расчёт/ }));
+  expect(region.getByText("Купоны").parentElement).toHaveTextContent("5,25 ₽");
+  const buttons = region.getAllByRole("button", { name: /Почему нет итога/ });
+  expect(buttons).toHaveLength(4);
+  for (const button of buttons) {
+    expect(button).toHaveTextContent("—");
+    expect(button).not.toHaveTextContent("0 ₽");
+    fireEvent.click(button);
+  }
+  for (const reason of [
+    /право на выплату/,
+    /комиссию по сделке/,
+    /истории операций/,
+    /оценки оставшихся/,
+  ])
+    expect(region.getByText(reason)).toBeVisible();
+});
+
+test("an amount without a rate retains its own meaning for a fund", async () => {
+  const card = instrumentCardFixture();
+  card.kind = "fund";
+  card.accounts[0].purchases = [
+    {
+      ...purchaseFixture,
+      remaining_quantity: "2",
+      cost_kopecks: "0",
+      sale_proceeds_kopecks: "0",
+      value_kopecks: "10000",
+      price_result_kopecks: "10000",
+      return_fraction: null,
+      total: {
+        status: "supported",
+        reason: null,
+        payout_kopecks: "0",
+        buy_fee_kopecks: "0",
+        sell_fee_kopecks: "0",
+        result_kopecks: "10000",
+        return_fraction: null,
+      },
+    },
+  ];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => response(card)),
+  );
+  setup("/v2/returns/instrument/RU000A000002");
+  const region = within(
+    await screen.findByRole("region", { name: "Результат сохранённых покупок" }),
+  );
+  const toggle = region.getByRole("button", { name: /Расчёт/ });
+  expect(toggle).toHaveTextContent("+100 ₽");
+  expect(toggle).not.toHaveTextContent("%");
+  fireEvent.click(toggle);
+  expect(region.getByText("Выплаты").parentElement).toHaveTextContent("0 ₽");
+  expect(region.getByText(/без процента/)).toBeVisible();
+});
+
+test("a shared gap explains the entire account once without repeating unavailable controls", async () => {
+  const card = instrumentCardFixture();
+  card.accounts[0].purchases = Array.from({ length: 8 }, (_, i) => ({
+    ...purchaseFixture,
+    id: `lot-${i}`,
+    total: {
+      status: "unavailable",
+      reason: "rights",
+      payout_kopecks: null,
+      buy_fee_kopecks: null,
+      sell_fee_kopecks: null,
+      result_kopecks: null,
+      return_fraction: null,
+    },
+  }));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => response(card)),
+  );
+  setup("/v2/returns/instrument/RU000A000002");
+  const region = within(
+    await screen.findByRole("region", { name: "Результат сохранённых покупок" }),
+  );
+  fireEvent.click(region.getByRole("button", { name: "Показать все 8" }));
+  expect(region.getByText(/право на выплату/)).toBeVisible();
+  expect(region.getAllByText("−1,0%")).toHaveLength(8);
+  expect(region.queryByRole("button", { name: /Почему нет итога/ })).toBeNull();
+  expect(region.queryByText(/Нажми на итог/)).toBeNull();
+});
+
 test("closed purchase remains visible when the open purchase has no valuation", async () => {
   const card = instrumentCardFixture();
   card.accounts[0].purchases = [

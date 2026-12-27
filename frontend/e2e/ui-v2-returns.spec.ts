@@ -1095,6 +1095,15 @@ test("ui-v2 instrument tables fit 720px and keep long purchase histories collaps
       return_fraction: "0.009",
       status: "supported",
       reason_codes: [],
+      total: {
+        status: "supported",
+        reason: null,
+        payout_kopecks: "123456789",
+        buy_fee_kopecks: "2000000",
+        sell_fee_kopecks: "1000000",
+        result_kopecks: "231567900",
+        return_fraction: "0.018754",
+      },
     }));
   await page.route(
     (url) => url.pathname.startsWith("/api/"),
@@ -1161,6 +1170,114 @@ test("ui-v2 instrument tables fit 720px and keep long purchase histories collaps
         fullPage: true,
       });
     }
+});
+
+test("instrument lot returns expand on demand and stay scoped after retry and reload @viewport-owned", async ({
+  page,
+}, info) => {
+  const card = instrumentCardFixture();
+  card.accounts[0].purchases = Array.from({ length: 7 }, (_, i) => ({
+    id: `purchase-${i}`,
+    date: `2030-05-0${i + 1}`,
+    settlement_date: `2030-05-0${i + 2}`,
+    quantity: "10",
+    remaining_quantity: "10",
+    cost_kopecks: "250000",
+    sale_proceeds_kopecks: "0",
+    value_kopecks: "245000",
+    price_result_kopecks: "-5000",
+    return_fraction: "-0.02",
+    status: "supported",
+    reason_codes: [],
+    total:
+      i === 1
+        ? {
+            status: "unavailable",
+            reason: "rights",
+            payout_kopecks: null,
+            buy_fee_kopecks: null,
+            sell_fee_kopecks: null,
+            result_kopecks: null,
+            return_fraction: null,
+          }
+        : {
+            status: "supported",
+            reason: null,
+            payout_kopecks: "22222",
+            buy_fee_kopecks: "122",
+            sell_fee_kopecks: "0",
+            result_kopecks: "17100",
+            return_fraction: "0.0683666",
+          },
+  }));
+  let fail = true;
+  let requests = 0;
+  await page.route(
+    (url) => url.pathname.startsWith("/api/"),
+    async (route) => {
+      if (await fulfillMonthPlate(route)) return;
+      expect(route.request().method()).toBe("GET");
+      const path = new URL(route.request().url()).pathname;
+      if (path === "/api/returns/instrument-card") {
+        requests++;
+        return route.fulfill(fail ? { status: 503, json: {} } : { json: card });
+      }
+      if (path.startsWith("/api/instruments/reference/by-isin/"))
+        return route.fulfill({ json: instrumentReferenceFixture(card.isin) });
+      if (path === "/api/returns/overall") return route.fulfill({ json: overallFixture() });
+      if (!(await fulfillReturnsNeighbour(route))) return route.fulfill({ status: 404, json: {} });
+    },
+  );
+  const back = "/v2/returns?view=overview&sort=pnl-desc";
+  const path = `/v2/returns/instrument/RU000A000002?detail_scope=source%3ASYNTH-A&detail_start=2030-04-30&detail_end=2030-05-31&back=${encodeURIComponent(back)}`;
+  await page.goto(path);
+  const region = page.getByRole("region", { name: "Результат сохранённых покупок" });
+  await expect(page.getByText(/Не удалось загрузить инструмент/)).toBeVisible();
+  await expect(region).toHaveCount(0);
+  fail = false;
+  await page.getByRole("button", { name: "Повторить" }).click();
+  const toggle = region.getByRole("button", { name: /Расчёт.*01\.05\.2030/ });
+  for (const [width, theme] of [
+    [1280, "light"],
+    [1440, "dark"],
+  ] as const) {
+    await page.setViewportSize({ width, height: 900 });
+    const themeButton = page.getByRole("button", {
+      name: theme === "dark" ? "Тёмная тема" : "Светлая тема",
+    });
+    if (await themeButton.isVisible()) await themeButton.click();
+    await expect(region.getByRole("table")).toHaveCount(1);
+    await expect(region).toContainText("30.04.2030 – 31.05.2030");
+    await expect(region.getByRole("row")).toHaveCount(6);
+    const reads = requests;
+    await region.getByRole("button", { name: "Показать все 7" }).click();
+    await toggle.focus();
+    await toggle.press("Enter");
+    await expect(toggle).toBeFocused();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect(region).toContainText("222,22");
+    await expect(region).toContainText("6,84%");
+    await region.getByRole("button", { name: /Почему нет итога/ }).click();
+    await expect(region).toContainText("право на выплату");
+    await expect(region.getByRole("row")).toHaveCount(10);
+    await region.screenshot({ path: info.outputPath(`purchase-${width}-${theme}.png`) });
+    expect(
+      await region.getByRole("table").evaluate((table) => {
+        const parent = table.parentElement;
+        if (!parent) throw new Error("No table container");
+        parent.style.maxWidth = "720px";
+        return [parent, ...table.querySelectorAll("td, th, button")]
+          .filter((e) => e.scrollWidth > e.clientWidth + 1)
+          .map((e) => e.textContent);
+      }),
+    ).toEqual([]);
+    expect(requests).toBe(reads);
+    await page.reload();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  }
+  await page.getByRole("button", { name: /К доходности/ }).click();
+  await expect(page).toHaveURL(back);
+  await expect(page.getByRole("table", { name: "Все бумаги" })).toBeVisible();
 });
 
 test("canonical security name and gold FIFO parts remain visible with exact tooltips", async ({
