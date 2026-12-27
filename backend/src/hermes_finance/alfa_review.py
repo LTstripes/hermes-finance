@@ -19,6 +19,7 @@ from hermes_finance.persistence import (
     ReportingMonth,
     SavingAllocation,
 )
+from hermes_finance.services.alfa_boundaries import account_movements
 from hermes_finance.services.alfa_deposit_review import (
     classify_deposit_row,
     reconcile_deposit,
@@ -281,9 +282,8 @@ def review(
     p = PreviewStore().create(session, month, files)
     if not p["applicable"] or p["file_errors"]:
         raise ValueError("invalid spending preview")
-    lines = {
-        (r["fingerprint"], r["ordinal"]): r["line"] for r in alfa_operations(content, month)["rows"]
-    }
+    operations = alfa_operations(content, month)["rows"]
+    lines = {(r["fingerprint"], r["ordinal"]): r["line"] for r in operations}
     # A retained row from a different file has no line in this CSV.
     operation_lines = {
         row["id"]: lines.get((row["fingerprint"], row["ordinal"]))
@@ -333,6 +333,7 @@ def review(
             if not r.transaction_date or r.transaction_date.replace(day=1) != start
         ],
         full_month_confirmed=full_month,
+        account_movements=account_movements(session, operations, start, end),
         diary={
             **{
                 k: p[k]

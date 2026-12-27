@@ -33,6 +33,63 @@ def credit(merchant, amount, **fields):
     return bank_row(**(defaults | fields))
 
 
+def test_local_turnover_separates_posting_dates_and_both_sides_of_card_repayment(tmp_path, db):
+    def debit(amount, **kw):
+        return bank_row(accountNumber=NUMBER, amount=amount, **kw)
+
+    outgoing = debit("36.75", operationDate="31.10.2030", transactionDate="01.11.2030")
+    repayment = debit("10", merchant="Погашение ОД по договору", category="Кредиты")
+    incoming = credit("Перевод", "10", category="Между своими счетами")
+    content = csv_file(outgoing, repayment, incoming)
+    prior = csv_file(
+        debit("2", operationDate="30.09.2030", transactionDate="01.10.2030"),
+        bank_row(
+            accountNumber="2" * 16 + NUMBER[-4:],
+            operationDate="30.09.2030",
+            transactionDate="01.10.2030",
+        ),
+    )
+    with db.session_factory() as s:
+        for _ in range(2):
+            upload(s, prior, month="2030-09")
+            upload(s, content)
+        s.commit()
+    path = tmp_path / FILE
+    path.write_bytes(content)
+    report = review_file(db.database_path, path, full_month=True)
+    (row,) = report["account_movements"]
+    assert NUMBER not in json.dumps(row)
+    assert row["operation_known_kopecks"] == -3675
+    assert row["adjacent_posting_count"] == 1
+    assert row["outside_posting_lines"] == [2]
+    assert row["posted_known_kopecks"] == -200
+    assert row["posted_transfer_kopecks"] == 1000
+    assert row["posted_repayment_kopecks"] == -1000
+    nov = tmp_path / "Statement 01.11.2030 - 30.11.2030.CSV"
+    nov.write_bytes(csv_file(debit("1", operationDate="03.11.2030", transactionDate="04.11.2030")))
+    (next_row,) = review_file(db.database_path, nov)["account_movements"]
+    assert next_row["adjacent_posting_kopecks"] == row["outside_posting_kopecks"] == -3675
+    assert next_row["posted_known_kopecks"] == -3775
+
+
+def test_partial_turnover_lists_unknown_rows_and_cannot_infer_a_balance(tmp_path, db):
+    path = tmp_path / FILE
+    path.write_bytes(
+        csv_file(
+            credit("private", "100"),
+            bank_row(accountNumber=NUMBER, status="В обработке"),
+            bank_row(accountNumber=NUMBER, currency="USD"),
+            bank_row(accountNumber=NUMBER, transactionDate=""),
+        )
+    )
+    result = review_file(db.database_path, path)
+    assert not result["full_month_confirmed"]
+    (row,) = result["account_movements"]
+    assert row["posted_known_kopecks"] == 10000
+    assert row["unverified_lines"] == [3, 4, 5]
+    assert not any("balance" in key for key in row)
+
+
 def test_certificate_is_corroboration_per_contract_not_another_credit(
     tmp_path, db, capsys, monkeypatch
 ):
