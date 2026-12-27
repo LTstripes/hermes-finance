@@ -201,6 +201,7 @@ def reconcile(
         end_kopecks=flow.end.kopecks,
         change_kopecks=actual,
         partial="capital_endpoint_coverage_partial" in change.reason_codes,
+        needs_review=flow.reconciliation.needs_review,
         classes=classes,
         accounts=accounts,
         steps=steps,

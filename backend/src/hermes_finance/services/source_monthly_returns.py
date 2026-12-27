@@ -659,7 +659,7 @@ def read_monthly_for_card_history(session, *, source_account):
 
 
 @coherent_read_operation
-def read_monthly_result(session, *, source_account, opening_date, closing_date):
+def read_monthly_result(session, *, source_account, opening_date, closing_date, capital_rows=None):
     """The ordinary month's operands, without unrelated periods or XIRR.
 
     Source selection, classifications and exact-month proof precedence use the
@@ -670,13 +670,22 @@ def read_monthly_result(session, *, source_account, opening_date, closing_date):
     ) or closing_date != _month_end(closing_date):
         raise ValueError("a complete calendar month is required")
     return read_monthly_results(
-        session, source_account=source_account, opening_date=opening_date, closing_date=closing_date
+        session,
+        source_account=source_account,
+        opening_date=opening_date,
+        closing_date=closing_date,
+        capital_rows=capital_rows,
     ).get(closing_date)
 
 
 @coherent_read_operation
 def read_monthly_results(
-    session, *, source_account: str, opening_date: date, closing_date: date
+    session,
+    *,
+    source_account: str,
+    opening_date: date,
+    closing_date: date,
+    capital_rows: dict[date, list[SourceReturnFlow] | None] | None = None,
 ) -> dict[date, MonthlyReturnRow]:
     """Independent month-end rows with one source selection and Money classification.
 
@@ -694,6 +703,7 @@ def read_monthly_results(
             session,
             source_account=source_account,
             bounds=(opening_date + timedelta(days=1), closing_date),
+            capital_rows=capital_rows,
         )
 
 
@@ -705,6 +715,7 @@ def _read_monthly_returns(
     assumptions=None,
     bounds=None,
     include_proof_xirr=True,
+    capital_rows=None,
 ):
     """Read persisted classifications; isolate bad originals/months and retain gaps."""
     from hermes_finance.services.returns_account_link import account_link
@@ -887,6 +898,19 @@ def _read_monthly_returns(
             continue
         flow = selected[0]
         refs = tuple(ref for item in observations for ref in item.source_references)
+        # Optional evidence for the capital bridge only. Reuse this exact
+        # overlap choice, with its status, instead of reclassifying Money.
+        if (
+            capital_rows is not None
+            and bounds[0] <= flow.event_date <= bounds[1]
+            and (
+                flow.included
+                or (flow.classification == "unknown" and key not in internal_keys)
+                or flow.classification
+                in {"fee", "broker_fee_excluded", "broker_promo_gift_excluded"}
+            )
+        ):
+            capital_rows.setdefault(_month_end(flow.event_date), []).append(flow)
         if flow.classification == "unknown" and key not in internal_keys:
             gaps.extend(
                 SourceReturnGap(
@@ -1134,6 +1158,9 @@ def _read_monthly_returns(
             # month's operands. Its omitted flow schedule is needed only
             # when constructing the full history below. Preserve the full
             # reader's fold across every matching proof scope/alias.
+            if capital_rows is not None:
+                # Never combine a proof's endpoints with the displaced journal.
+                capital_rows[row.result.closing_date] = None
             continue
         lower, upper = row.result.opening_date, row.result.closing_date
         schedule = [(d, a, status) for d, a, status in schedule if not lower < d <= upper]

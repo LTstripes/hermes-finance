@@ -1387,9 +1387,119 @@ it("keeps a known gold balance change when the revaluation is unavailable", asyn
   const summary = screen.getByText(/Личные накопления.*От активов/, { selector: "summary" });
   expect(summary).toHaveTextContent("От активов (частично) +10 ₽");
   fireEvent.click(summary);
-  expect(screen.getByText("Переоценка золота").nextElementSibling).toHaveTextContent("—");
+  expect(screen.getByText("Результат золота").nextElementSibling).toHaveTextContent("—");
   expect(screen.getByText("Прочие поступления").nextElementSibling).toHaveTextContent("4,01 ₽");
   expect(screen.queryByText("Суммы сходятся.")).toBeNull();
+});
+
+it("keeps opposing unconfirmed movements visible at zero and explains the gold period", async () => {
+  const { state, mount } = setup("/v2/capital#capital-change-title");
+  const zero = rub("0");
+  const metal = rub("-55");
+  const item = { account_id: 1, instrument_id: null, amount: null, reason_codes: [] };
+  const missing = { amount: null, known_subtotal: zero, items: [item], reason_codes: [] };
+  state.comparison.capital_change = {
+    reporting_month_id: uiV2CapitalMonthId,
+    previous_reporting_month_id: uiV2CapitalPreviousMonthId,
+    period_start: "2031-07-01",
+    period_end: "2031-07-31",
+    component_basis: "known_subtotals",
+    breakdown: null,
+    reason_codes: [],
+    flow_breakdown: {
+      basis: "monthly_flow_v1",
+      start: rub("2000"),
+      end: rub("1945"),
+      monthly_flow: zero,
+      investment_market_change: missing,
+      investment_valuation_difference: missing,
+      physical_gold_revaluation: {
+        amount: metal,
+        known_subtotal: metal,
+        reason_codes: [],
+        items: [{ ...item, account_id: 2, instrument_id: 5, amount: metal }],
+      },
+      unexplained: zero,
+      reconciliation: {
+        assets_change: metal,
+        debt_effect: zero,
+        needs_review: true,
+        debts: [],
+        excluded_debts: [
+          {
+            name: "Прочие обязательства",
+            opening: rub("1000"),
+            closing: null,
+            change: null,
+            broker: null,
+          },
+        ],
+        accounts: [
+          {
+            name: "Первый",
+            opening: rub("1000"),
+            closing: rub("1000"),
+            change: zero,
+            broker: {
+              statement_opening: rub("1000"),
+              statement_closing: rub("1000"),
+              statement_growth: zero,
+              payouts_in_flow: zero,
+              contributions: rub("77"),
+              withdrawals: rub("77"),
+              adjustment: zero,
+              fees: rub("-2"),
+              gifts: null,
+              transfers: [],
+              movements: ["77", "-77"].map((value) => ({
+                day: "2031-07-02",
+                kind: "unknown",
+                confirmed: false,
+                amount: rub(value),
+              })),
+              incoming_difference: null,
+              outgoing_difference: null,
+              market: null,
+              valuation_difference: null,
+              residual: zero,
+              hint: "Проверь назначение переводов.",
+            },
+          },
+        ],
+        broker_residual: zero,
+        remaining_residual: zero,
+        gold: [
+          {
+            name: "Слиток",
+            opening_price_date: "2031-06-30",
+            closing_price_date: "2031-07-31",
+            covered_from: "2031-01-01",
+            covered_to: "2031-07-31",
+            opening: rub("1000"),
+            closing: rub("630"),
+            purchases: zero,
+            sales: rub("315"),
+            separate_fees: null,
+            result: metal,
+            hint: null,
+          },
+        ],
+      },
+    },
+  };
+  mount();
+  const check = await screen.findByText(/Сверка по отчёту/, { selector: "summary" });
+  expect(check).toHaveTextContent("есть что проверить");
+  fireEvent.click(check);
+  const rows = screen.getAllByText(/Назначение не подтверждено/);
+  expect(rows[0].nextElementSibling).toHaveTextContent("+77 ₽");
+  expect(rows[1].nextElementSibling).toHaveTextContent("−77 ₽");
+  expect(screen.getByText(/Освобождение резерва/)).toBeVisible();
+  expect(screen.getByText("Плюс продажи").nextElementSibling).toHaveTextContent("315 ₽");
+  expect(screen.getByText(/Отдельные комиссии/).nextElementSibling).toHaveTextContent("неизвестны");
+  expect(screen.getByText("За месяц до отдельных комиссий").nextElementSibling).toHaveTextContent(
+    "−55 ₽",
+  );
 });
 
 it("shows the unexplained residual separately from other capital changes", async () => {
@@ -1492,9 +1602,9 @@ it("explains the month through income minus expenses and flags unrecorded card s
   const residual = await screen.findByTestId("capital-unexplained");
   expect(residual).toHaveTextContent("−248 ₽");
   expect(screen.getByText("Доходы минус расходы")).toBeVisible();
-  expect(screen.getByText("Переоценка золота (известная часть)")).toBeVisible();
+  expect(screen.getByText("Золото за месяц (известная часть)")).toBeVisible();
   expect(screen.queryByText("Прочие изменения")).toBeNull();
-  expect(screen.queryByText("Рынок: брокерский и ИИС")).toBeNull();
+  expect(screen.queryByText("Брокерские и ИИС без выплат")).toBeNull();
   expect(
     screen.getByText(/не подтверждено и входит в необъяснённый остаток: изменение стоимости/),
   ).toBeVisible();
@@ -1657,7 +1767,7 @@ it.each([
     expect(screen.getAllByText(hint)).toHaveLength(1);
     if (difference === null) {
       expect(screen.queryByText("Разница оценки капитала и выписок")).toBeNull();
-      expect(screen.queryByText("Рынок: брокерский и ИИС")).toBeNull();
+      expect(screen.queryByText("Брокерские и ИИС без выплат")).toBeNull();
       expect(screen.getByText(/Пока не подтверждено/)).toHaveTextContent(
         "разница оценки капитала и выписок",
       );
@@ -1669,7 +1779,7 @@ it.each([
         difference === "0.00" ? "0 ₽" : "−11,11 ₽",
       );
       expect(
-        screen.getByText(`Рынок: брокерский и ИИС${partial ? " (известная часть)" : ""}`),
+        screen.getByText(`Брокерские и ИИС без выплат${partial ? " (известная часть)" : ""}`),
       ).toBeVisible();
       fireEvent.click(screen.getByRole("button", { name: "Как читать изменение капитала" }));
       expect(screen.getByRole("tooltip")).toHaveTextContent(

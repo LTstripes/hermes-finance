@@ -738,6 +738,59 @@ export type CapitalChangeComponent = {
   reason_codes: string[];
 };
 
+export type BrokerCheck = {
+  statement_opening: MoneyValue | null;
+  statement_closing: MoneyValue | null;
+  statement_growth: MoneyValue | null;
+  payouts_in_flow: MoneyValue;
+  contributions: MoneyValue | null;
+  withdrawals: MoneyValue | null;
+  adjustment: MoneyValue | null;
+  fees: MoneyValue | null;
+  gifts: MoneyValue | null;
+  movements: { day: string; amount: MoneyValue; kind: string; confirmed: boolean }[];
+  transfers: { day: string; amount: MoneyValue | null; bank_matched: boolean; internal: boolean }[];
+  incoming_difference: MoneyValue | null;
+  outgoing_difference: MoneyValue | null;
+  market: MoneyValue | null;
+  valuation_difference: MoneyValue | null;
+  residual: MoneyValue | null;
+  hint: string | null;
+};
+
+export type BalanceCheck = {
+  name: string;
+  opening: MoneyValue | null;
+  closing: MoneyValue | null;
+  change: MoneyValue | null;
+  broker: BrokerCheck | null;
+};
+
+export type CapitalCheck = {
+  needs_review: boolean;
+  assets_change: MoneyValue;
+  debt_effect: MoneyValue;
+  accounts: BalanceCheck[];
+  debts: BalanceCheck[];
+  excluded_debts: BalanceCheck[];
+  gold: {
+    name: string;
+    opening_price_date: string | null;
+    closing_price_date: string | null;
+    covered_from: string | null;
+    covered_to: string | null;
+    opening: MoneyValue | null;
+    closing: MoneyValue | null;
+    purchases: MoneyValue | null;
+    sales: MoneyValue | null;
+    separate_fees: MoneyValue | null;
+    result: MoneyValue | null;
+    hint: string | null;
+  }[];
+  broker_residual: MoneyValue | null;
+  remaining_residual: MoneyValue | null;
+};
+
 export type CapitalFlowBreakdown = {
   basis: "monthly_flow_v1";
   start: MoneyValue;
@@ -748,6 +801,7 @@ export type CapitalFlowBreakdown = {
   unexplained: MoneyValue;
   unexplained_hint?: string | null;
   end: MoneyValue;
+  reconciliation?: CapitalCheck | null;
 };
 
 export type CapitalChangeHint = {

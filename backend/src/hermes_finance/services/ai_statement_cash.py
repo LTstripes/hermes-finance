@@ -133,6 +133,9 @@ def _account_cash(session, plan, interval, ref, funding):
     for row, saved in zip(money, view["money_classifications"], strict=True):
         if adjustments.get(row["ref"]) == "broker_promo_gift_excluded":
             kind = "excluded_promo"
+        elif adjustments.get(row["ref"]) == "broker_fee_excluded":
+            # A verified fee can still have an unclassified source label.
+            kind = _posting_kind(row, repo_refs) if row["classification"] == "fee" else "other_fee"
         elif row["classification"] in {"external_deposit", "external_withdrawal", "external_gift"}:
             kind, basis, status = _flow(row, saved, personal)
             movements.append(

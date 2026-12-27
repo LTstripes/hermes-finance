@@ -9,7 +9,7 @@ from datetime import date, timedelta
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from hermes_finance.domain.monthly_summary import CapitalChangeComponent
+from hermes_finance.domain.monthly_summary import CapitalChangeComponent, CapitalCheck
 from hermes_finance.persistence import (
     APP_SETTINGS_ID,
     Account,
@@ -76,6 +76,7 @@ class History:
     points: list[Period]
     windows: list[Period]
     comparable_months: int
+    latest_reconciliation: CapitalCheck | None = None
 
 
 def _sum_known(values) -> int | None:
@@ -227,6 +228,21 @@ def _periods(session: Session, months, coverage):
             gaps.add("market_estimate")
         if flow.physical_gold_revaluation.amount is None:
             gaps.add("gold")
+        if "capital_gold_amount_derived" in flow.physical_gold_revaluation.reason_codes:
+            gaps.add("gold_estimate")
+        check = flow.reconciliation
+        if any(row.change is None for row in check.debts):
+            gaps.add("debt_scope")
+        if not flow.unexplained.kopecks and any(
+            row.broker
+            and (
+                row.broker.residual
+                or row.broker.incoming_difference
+                or row.broker.outgoing_difference
+            )
+            for row in check.accounts
+        ):
+            gaps.add("offsetting_balances")
         actual = comparisons[key]
         report_gaps = gaps.copy()
         prior = window.receipts.get(previous.id)
@@ -260,17 +276,20 @@ def _periods(session: Session, months, coverage):
                 diary_gaps,
                 key,
             )
-        yield Period(
-            previous.snapshot_date,
-            current.snapshot_date,
-            flow.start.kopecks,
-            flow.end.kopecks,
-            flow.end.kopecks - flow.start.kopecks,
-            1,
-            report,
-            diary,
-            seen_only_at_start=_sum_known(opening[k] for k in opening.keys() - closing.keys()),
-            seen_only_at_end=_sum_known(closing[k] for k in closing.keys() - opening.keys()),
+        yield (
+            Period(
+                previous.snapshot_date,
+                current.snapshot_date,
+                flow.start.kopecks,
+                flow.end.kopecks,
+                flow.end.kopecks - flow.start.kopecks,
+                1,
+                report,
+                diary,
+                seen_only_at_start=_sum_known(opening[k] for k in opening.keys() - closing.keys()),
+                seen_only_at_end=_sum_known(closing[k] for k in closing.keys() - opening.keys()),
+            ),
+            check,
         )
 
 
@@ -306,7 +325,8 @@ def capital_growth_history(session: Session, reporting_month_id: int) -> History
             chain.append(row)
         if len(chain) < 2:
             return History(reporting_month_id, boundary, [], [], 0)
-        points = list(_periods(session, list(reversed(chain)), coverage))
+        periods = list(_periods(session, list(reversed(chain)), coverage))
+        points = [p for p, _ in periods]
         comparable = 0
         for p in reversed(points):
             if {"capital_scope", "partial_capital"} & set(p.report.limitations):
@@ -314,5 +334,10 @@ def capital_growth_history(session: Session, reporting_month_id: int) -> History
             comparable += 1
         sizes = sorted({n for n in (6, 12, comparable, len(points)) if 0 < n <= len(points)})
         return History(
-            reporting_month_id, boundary, points, [_window(points[-n:]) for n in sizes], comparable
+            reporting_month_id,
+            boundary,
+            points,
+            [_window(points[-n:]) for n in sizes],
+            comparable,
+            periods[-1][1],
         )

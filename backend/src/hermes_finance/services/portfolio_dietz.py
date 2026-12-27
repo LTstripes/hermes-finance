@@ -174,6 +174,24 @@ def _rate(value):
     return format(value, "f") if value is not None else None
 
 
+def verified_statement_month(session, reports, start, month_end):
+    """Joint statement controls shared with Capital. No rates or writes."""
+    plans = _batch(session, reports)
+    by_name = {p["source_account"]: p["native_account"] for p in plans}
+    warnings, movements, daily = set(), [], Counter()
+    opening = closing = adjustment = 0
+    for report in reports:
+        a, b, delta, schedule = _account(report["interval"], start, month_end, warnings)
+        opening += a
+        closing += b
+        adjustment += delta
+        for day, amount in schedule:
+            movements.append((by_name[report["source_account"]], day, amount))
+            daily[day] += amount
+    external_dates = _check_transfers(session, plans, movements, warnings)
+    return plans, warnings, opening, closing, adjustment, daily, external_dates
+
+
 def build_portfolio_dietz(
     session, *, month_end: date, statement_refs: dict[str, str] | None = None
 ) -> dict:
@@ -209,19 +227,9 @@ def build_portfolio_dietz(
         )
         result["account_count"] = len(reports)
         try:
-            plans = _batch(session, reports)
-            by_name = {p["source_account"]: p["native_account"] for p in plans}
-            warnings, movements, daily = set(), [], Counter()
-            opening = closing = adjustment = 0
-            for report in reports:
-                a, b, delta, schedule = _account(report["interval"], start, month_end, warnings)
-                opening += a
-                closing += b
-                adjustment += delta
-                for day, amount in schedule:
-                    movements.append((by_name[report["source_account"]], day, amount))
-                    daily[day] += amount
-            external_dates = _check_transfers(session, plans, movements, warnings)
+            plans, warnings, opening, closing, adjustment, daily, external_dates = (
+                verified_statement_month(session, reports, start, month_end)
+            )
         except _Incomplete as error:
             return {**result, "reason_codes": [str(error)]}
 

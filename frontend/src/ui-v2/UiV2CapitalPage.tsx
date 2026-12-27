@@ -49,6 +49,7 @@ import { queryKeys } from "../queryClient";
 import { CLASS_COLORS } from "./assetClasses";
 
 import { type BridgeStep, CapitalBridgeChart } from "./CapitalBridgeChart";
+import { CapitalFlowCheck } from "./CapitalFlowCheck";
 import { CapitalDraftValuation } from "./CapitalDraftValuation";
 
 import type { useDiaryBasis } from "./DiaryBasis";
@@ -383,11 +384,11 @@ function CapitalFlowChange({
     flow.investment_market_change,
     isQueryReady(query) ? query.data : undefined,
   );
-  const market = componentStep("Рынок: брокерский и ИИС", flow.investment_market_change);
+  const market = componentStep("Брокерские и ИИС без выплат", flow.investment_market_change);
   const valuation = flow.investment_valuation_difference
     ? componentStep("Разница оценки капитала и выписок", flow.investment_valuation_difference)
     : null;
-  const gold = componentStep("Переоценка золота", flow.physical_gold_revaluation);
+  const gold = componentStep("Золото за месяц", flow.physical_gold_revaluation);
   const unknown = [
     flow.investment_market_change.amount ? null : "изменение стоимости брокерского счёта и ИИС",
     flow.investment_valuation_difference && !flow.investment_valuation_difference.amount
@@ -395,7 +396,7 @@ function CapitalFlowChange({
       : null,
     flow.physical_gold_revaluation.amount || flow.physical_gold_revaluation.items.length === 0
       ? null
-      : "переоценка золота",
+      : "результат золота за месяц",
   ].filter((text): text is string => text !== null);
   // One line per distinct next step; the same advice for two accounts is shown once.
   const unavailableHints = [
@@ -492,6 +493,7 @@ function CapitalFlowChange({
           retry={() => void query.refetch()}
         />
       )}
+      {flow.reconciliation && <CapitalFlowCheck check={flow.reconciliation} />}
       <Link to={`/v2/close?month=${monthId}&panel=close#diary-close`}>
         Сверить расходы, остаток и движение по счетам →
       </Link>

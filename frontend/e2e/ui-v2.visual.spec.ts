@@ -3197,7 +3197,7 @@ test("ui-v2 Capital prices partition only a confirmed step @viewport-owned", asy
   const chart = page.locator("ol").filter({ hasText: "Начало месяца" });
   await expect(chart).toContainText("Акции");
   await expect(chart).toContainText("Облигации");
-  await expect(chart).not.toContainText("Рынок");
+  await expect(chart).not.toContainText("Брокерские и ИИС без выплат");
   await assertBounded(page);
   await capture(page, testInfo, "capital-confirmed-classes");
   // A one-kopeck mismatch on each account must not cancel across accounts.
@@ -3207,7 +3207,7 @@ test("ui-v2 Capital prices partition only a confirmed step @viewport-owned", asy
   const prices = page.getByRole("complementary", { name: "Изменение цены по бумагам" });
   await expect(prices).toContainText("Акции");
   await expect(prices).toContainText("Облигации");
-  await expect(chart).toContainText("Рынок");
+  await expect(chart).toContainText("Брокерские и ИИС без выплат");
   await expect(chart).not.toContainText("Акции");
   await assertBounded(page);
   await capture(page, testInfo, "capital-separate-classes");

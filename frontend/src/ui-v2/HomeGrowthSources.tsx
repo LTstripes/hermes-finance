@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { CapitalFlowCheck } from "./CapitalFlowCheck";
 import { HomeCapitalStrip } from "./HomeCapitalStrip";
 import { CapitalScope, HomeSavingsInputs } from "./CapitalContributions";
 import { Link } from "react-router";
@@ -53,6 +54,20 @@ export function useHomeGrowthSources(comparison: ClosedReportComparison | undefi
   return comparable ? { query, adjacent, painted } : null;
 }
 
+function InvestmentLinks({ month }: { month: { year: number; month: number } }) {
+  return (
+    <>
+      <Link to={monthReturnsPath(month)} className={styles.link}>
+        Доходность за этот месяц →
+      </Link>
+      {" · "}
+      <Link to={monthReturnsPath(month, true)} className={styles.link}>
+        Брокерские счета по выпискам →
+      </Link>
+    </>
+  );
+}
+
 function InvestmentDetails({
   rows,
   month,
@@ -92,13 +107,7 @@ function InvestmentDetails({
               </p>
             );
           })}
-          <Link to={monthReturnsPath(month)} className={styles.link}>
-            Доходность за этот месяц →
-          </Link>
-          {" · "}
-          <Link to={monthReturnsPath(month, true)} className={styles.link}>
-            Брокерские счета по выпискам →
-          </Link>
+          <InvestmentLinks month={month} />
         </>
       )}
     </details>
@@ -238,7 +247,7 @@ export function HomeGrowthSources({
               <dt className={styles.growthPart}>Учтённый пассивный доход</dt>
               <dd data-tone={moneyTone(passive)}>{delta(passive)}</dd>
               {[
-                { label: "Переоценка золота", component: gold },
+                { label: "Золото за месяц", component: gold },
                 { label: "Брокерские счета без выплат", component: market },
               ].map(({ label, component }) => {
                 const value = valuation(component);
@@ -320,7 +329,13 @@ export function HomeGrowthSources({
             )}
           </p>
         ) : null}
-        {rows.length > 0 && full.current && <InvestmentDetails rows={rows} month={full.current} />}
+        {flow.reconciliation ? (
+          <CapitalFlowCheck check={flow.reconciliation}>
+            {rows.length > 0 && full.current && <InvestmentLinks month={full.current} />}
+          </CapitalFlowCheck>
+        ) : (
+          rows.length > 0 && full.current && <InvestmentDetails rows={rows} month={full.current} />
+        )}
       </div>
     </HomeCapitalStrip>
   );

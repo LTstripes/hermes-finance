@@ -3091,6 +3091,36 @@ def test_unrecognized_money_nulls_income_subtotals_only_in_affected_month(db, in
     assert snapshot(db) == before
 
 
+def test_bounded_capital_movements_preserve_unknown_offsets_and_overlap(db):
+    from hermes_finance.services.capital_broker import journal_cash
+    from hermes_finance.services.source_monthly_returns import read_monthly_result
+
+    for marker in ("first", "overlap"):
+        save_month(
+            db,
+            5,
+            candidate_count=0,
+            marker=marker,
+            extra=(
+                ("Перевод", "Synthetic unrecognized payment", "17"),
+                ("Перевод", "Synthetic unrecognized payment", "-17"),
+            ),
+        )
+    with db.session_factory() as session:
+        evidence = {}
+        row = read_monthly_result(
+            session,
+            source_account=ACCOUNT,
+            opening_date=date(2030, 4, 30),
+            closing_date=date(2030, 5, 31),
+            capital_rows=evidence,
+        )
+    assert row.growth_kopecks is None
+    cash = journal_cash(evidence[date(2030, 5, 31)])
+    assert not cash.verified
+    assert sorted(m.amount for m in cash.movements if not m.confirmed) == [-1700, 1700]
+
+
 @pytest.mark.parametrize("variant", ["ordinary", "missing", "foreign_currency", "overlap"])
 def test_bounded_month_result_matches_full_history_without_period_xirr(db, monkeypatch, variant):
     from hermes_finance.domain import monthly_return_chain

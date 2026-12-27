@@ -16,6 +16,7 @@ import { formatDate, formatMonth } from "../../lib/format";
 import { queryKeys } from "../../queryClient";
 import { classMeta } from "../assetClasses";
 import { CapitalBridgeChart, type BridgeStep } from "../CapitalBridgeChart";
+import { CapitalFlowCheck } from "../CapitalFlowCheck";
 import { CapitalScope } from "../CapitalContributions";
 import { assetPartial, GrowthBars, HistoryDetail, reasons } from "../CapitalGrowthHistory";
 import { capitalClassLabel, CapitalReconciliation } from "../CapitalReconciliation";
@@ -136,7 +137,7 @@ function AccountDetails({
             if (!item) return null;
             const parts = flow
               ? [
-                  { name: "Рынок без выплат", data: flow.investment_market_change },
+                  { name: "Вклад счёта без выплат", data: flow.investment_market_change },
                   { name: "Разница оценки", data: flow.investment_valuation_difference },
                   { name: "Золото", data: flow.physical_gold_revaluation },
                 ]
@@ -348,6 +349,9 @@ export function PortfolioChange({
         <p className={sheet.gapNote}>Данные месяца изменились. Обнови отчёт.</p>
       )}
       {(period || monthlyReport) && <CapitalScope />}
+      {!monthlyReport && months === 1 && period && data?.latest_reconciliation && (
+        <CapitalFlowCheck check={data.latest_reconciliation} />
+      )}
       {classes.length > 0 && (
         <section className={sheet.section}>
           <div className={sheet.sectionHead}>

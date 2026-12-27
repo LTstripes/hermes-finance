@@ -981,7 +981,8 @@ def test_monthly_capital_bridge_api_keeps_unexplained_separate(client, end, resi
     assert export.status_code == 200, export.text
     bridge = export.json()["sections"]["monthly_capital_bridge"]["data"]
     assert bridge["breakdown"] == amounts
-    assert bridge["flow_breakdown"] == flow
+    assert flow["reconciliation"]["accounts"]
+    assert bridge["flow_breakdown"] == {k: v for k, v in flow.items() if k != "reconciliation"}
     assert bridge["residual_paths"] == {
         "primary": "flow_breakdown.unexplained",
         "legacy": "breakdown.unexplained",
@@ -1071,7 +1072,8 @@ def test_capital_spending_reconciles_only_confirmed_links_without_changing_repor
     assert export.status_code == 200 and "spending_context" not in export.text
     report = export.json()
     bridge = report["sections"]["monthly_capital_bridge"]["data"]
-    assert bridge["flow_breakdown"] == flow
+    assert flow["reconciliation"]["accounts"]
+    assert bridge["flow_breakdown"] == {k: v for k, v in flow.items() if k != "reconciliation"}
     assert bridge["breakdown"]["unexplained"] == _rub("-400.00")
     assert bridge["flow_breakdown"]["unexplained"] == _rub("-249.99")
     change = report["expense_reconciliation"]["latest_capital_change"]
@@ -1962,6 +1964,162 @@ def test_growth_history_shares_account_and_cash_reads_for_longer_windows(client)
     market = [p["report"]["amounts"]["market"] for p in short["points"]]
     assert [m is not None for m in market] == [True, True, False, True, False, False]
     assert long["windows"][-1]["report"]["first_ahead"] is None
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "sale",
+        "round_trip",
+        "incomplete",
+        "short",
+        "stale",
+        "untyped",
+        "other_account",
+        "wrong_opening",
+        "broker",
+        "unknown_fee",
+    ],
+)
+def test_gold_bridge_uses_only_attested_calendar_movements(client, case):
+    from datetime import date
+
+    from test_ai_spending_review_api import _read_zip
+    from test_owner_manual_gold_history_service import confirm
+
+    from hermes_finance.services.accounts import create_account
+    from hermes_finance.services.instruments import create_instrument
+    from hermes_finance.services.positions import create_position_snapshot
+
+    jan = _create_month(client, year=2031, month=1, snapshot_date="2031-01-31")
+    feb = _create_month(client, year=2031, month=2, snapshot_date="2031-02-28")
+    round_trip = case == "round_trip"
+    with client.app.state.database.session_factory() as session:
+        account = create_account(
+            session,
+            name="Synthetic vault",
+            account_type="brokerage" if case == "broker" else "other",
+        )
+        metal = create_instrument(session, name="Synthetic metal", instrument_type="gold")
+        account_id = account.id
+        instrument_id = metal.id
+        for mid, quantity, price, day in (
+            (jan, "11" if case == "wrong_opening" else "10", "100", date(2031, 1, 31)),
+            (feb, "10" if round_trip else "7", "90", date(2031, 2, 27 if case == "stale" else 28)),
+        ):
+            position = create_position_snapshot(
+                session,
+                reporting_month_id=mid,
+                account_id=account.id,
+                instrument_id=metal.id,
+                quantity=quantity,
+                average_cost_per_unit="50",
+                market_price_per_unit=price,
+                price_date=day,
+            )
+            if case == "untyped" and mid == jan:
+                position.historical_instrument_type = None
+                session.commit()
+        if case == "other_account":
+            account_id = create_account(session, name="Another vault", account_type="other").id
+    _create_cash(client, jan, "0")
+    _create_cash(client, feb, "51" if round_trip else "315")
+    for mid in (jan, feb):
+        result = close_fixture_month_http(client, mid)
+        assert result.status_code == 200, result.text
+    with client.app.state.database.session_factory() as session:
+        end = "2031-02-27" if case == "short" else "2031-02-28"
+        events = [
+            dict(
+                event_id="opening",
+                event_date="2031-01-31",
+                side="BUY",
+                grams="10",
+                amount_basis="actual",
+                amount_rub="800",
+                fee_state="known",
+                fee_rub="1",
+            )
+        ]
+        if round_trip:
+            events.append(
+                dict(
+                    event_id="buy",
+                    event_date="2031-02-01",
+                    side="BUY",
+                    grams="3",
+                    amount_basis="actual",
+                    amount_rub="264",
+                    fee_state="known_zero",
+                )
+            )
+        events.append(
+            dict(
+                event_id="sale",
+                event_date=end,
+                side="SELL",
+                grams="3",
+                amount_basis="actual",
+                amount_rub="315",
+                fee_state="unknown" if case == "unknown_fee" else "known",
+                fee_rub=None if case == "unknown_fee" else "2",
+            )
+        )
+        confirm(
+            session,
+            dict(
+                account_id=account_id,
+                instrument_id=instrument_id,
+                expected_revision=0,
+                covered_from="2031-01-01",
+                covered_to=end,
+                current_quantity_date=end,
+                current_quantity="10" if round_trip else "7",
+                complete=case != "incomplete",
+                zero_start=True,
+                provenance_reference="Private attestation",
+                events=events,
+            ),
+        )
+    change = _comparison(client)["capital_change"]
+    flow = change["flow_breakdown"]
+    gold = flow["physical_gold_revaluation"]
+    if case == "broker":
+        assert gold["items"] == [] and not flow["reconciliation"]["gold"]
+        return
+    check = flow["reconciliation"]["gold"][0]
+    assert check["closing_price_date"] == ("2031-02-27" if case == "stale" else "2031-02-28")
+    if case not in {"sale", "round_trip", "unknown_fee"}:
+        assert gold["amount"] is check["result"] is None
+        assert check["hint"] and gold["items"][0]["unavailable_hint"] == check["hint"]
+        assert flow["unexplained"] == _rub("-155.00" if case == "wrong_opening" else "-55.00")
+        return
+    expected = "-49.00" if round_trip else "-55.00"
+    assert check["purchases"] == _rub("264.00" if round_trip else "0.00")
+    assert check["sales"] == _rub("315.00")
+    assert check["separate_fees"] == (None if case == "unknown_fee" else _rub("2.00"))
+    assert gold["amount"] == check["result"] == _rub(expected)
+    assert flow["unexplained"] == _rub("0.00")
+    history = _growth_history(client, feb)
+    assert history["latest_reconciliation"] == flow["reconciliation"]
+    assert history["points"][-1]["report"]["amounts"]["gold"] == _rub(expected)
+    assert client.get(f"/api/months/{feb}/summary").json()["capital_change"] == change
+    assert client.get(f"/api/months/{feb}/dashboard").json()["summary"]["capital_change"] == change
+    asset = client.get("/api/returns/asset-result?asset_class=gold&start=2031-01-31&end=2031-02-28")
+    assert asset.status_code == 200, asset.text
+    assert asset.json()["amount_kopecks"] == str(RubleAmount.from_api(expected).kopecks)
+    if case == "sale":
+        with client.app.state.database.session_factory() as session:
+            upload(session, md_file(month="2031-02"), month="2031-02", source="manual_md")
+            session.commit()
+        for params in ({"include_purchases": True}, {"overview": True}):
+            report, _ = _read_zip(client.get("/api/export/ai-reviews/zip", params=params))
+            bridge = report["sections"]["monthly_capital_bridge"]["data"]
+            assert (bridge["period_start"], bridge["period_end"]) == ("2031-02-01", "2031-02-28")
+            exported = bridge["flow_breakdown"]
+            assert exported["physical_gold_revaluation"]["amount"] == _rub(expected)
+            assert exported["unexplained"] == _rub("0.00") and "reconciliation" not in exported
+            assert "Private attestation" not in str(report)
 
 
 def test_growth_history_gold_perimeter_and_missing_month_end(client):

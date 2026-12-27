@@ -4,6 +4,7 @@ import type { PositionSnapshot } from "./types";
 
 export type ExpenseBasis = "manual" | "diary";
 export type CapitalReconciliation = {
+  needs_review?: boolean;
   start_date: string;
   end_date: string;
   start_kopecks: number;

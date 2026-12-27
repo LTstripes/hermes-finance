@@ -798,7 +798,7 @@ it("separates positive payouts from negative gold and an unknown broker revaluat
   expect(
     (await screen.findByText("Учтённый пассивный доход")).nextElementSibling,
   ).toHaveTextContent("+4 000 ₽");
-  expect(screen.getByText("Переоценка золота").nextElementSibling).toHaveTextContent("−10 000 ₽");
+  expect(screen.getByText("Золото за месяц").nextElementSibling).toHaveTextContent("−10 000 ₽");
   expect(screen.getByText("Брокерские счета без выплат").nextElementSibling).toHaveTextContent("—");
   expect(screen.queryByText(investmentLabel)).toBeNull();
 });
