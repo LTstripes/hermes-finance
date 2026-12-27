@@ -72,6 +72,7 @@ BROWSER_TEST_PREFIXES = (
     "test_close_readiness",
     "test_historical_",
     "test_instrument_",
+    "test_october_returns_service",
     "test_payout_",
     "test_r08_",
     "test_scratch_",
