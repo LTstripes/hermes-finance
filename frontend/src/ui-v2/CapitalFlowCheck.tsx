@@ -59,11 +59,13 @@ function Broker({ check: b }: { check: BrokerCheck }) {
           <div key={key}>
             <dt>
               {day(t.day)} ·{" "}
-              {t.bank_matched
-                ? "Сверено с банком"
-                : t.internal
-                  ? "Внутренний перевод"
-                  : "Нет привязки к операции банка"}
+              {t.pending
+                ? "Проверь назначение и привязку перевода"
+                : t.bank_matched
+                  ? "Сверено с банком"
+                  : t.internal
+                    ? "Внутренний перевод"
+                    : "Нет привязки к операции банка"}
             </dt>
             <dd>{delta(t.amount)}</dd>
           </div>
@@ -216,8 +218,18 @@ export function CapitalFlowCheck({
           <div key={key}>
             <h4>Золото · {g.name}</h4>
             <p>
-              Цены на {day(g.opening_price_date)} и {day(g.closing_price_date)}.
-              {g.result && <> Итог на {day(g.closing_price_date)}.</>}
+              {g.opening_price_date && g.closing_price_date ? (
+                <>
+                  Цены на {day(g.opening_price_date)} и {day(g.closing_price_date)}.
+                </>
+              ) : (
+                <>
+                  {g.opening_price_date && <>Цена на начало · {day(g.opening_price_date)}.</>}
+                  {g.closing_price_date && <>Цена на конец · {day(g.closing_price_date)}.</>}
+                  {g.result && <> Нулевой остаток подтверждён историей сделок.</>}
+                </>
+              )}
+              {g.result && g.closing_price_date && <> Итог на {day(g.closing_price_date)}.</>}
               {g.covered_from && g.covered_to && (
                 <>
                   {" "}

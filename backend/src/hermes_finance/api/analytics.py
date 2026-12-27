@@ -188,6 +188,7 @@ class TransferCheckOut(BaseModel):
     amount: GrowthMoney | None
     bank_matched: bool
     internal: bool
+    pending: bool
 
 
 class BrokerCheckOut(BaseModel):

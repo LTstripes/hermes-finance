@@ -1450,7 +1450,15 @@ it("keeps opposing unconfirmed movements visible at zero and explains the gold p
               adjustment: zero,
               fees: rub("-2"),
               gifts: null,
-              transfers: [],
+              transfers: [
+                {
+                  day: "2031-07-02",
+                  amount: rub("77"),
+                  bank_matched: false,
+                  internal: false,
+                  pending: true,
+                },
+              ],
               movements: ["77", "-77"].map((value) => ({
                 day: "2031-07-02",
                 kind: "unknown",
@@ -1494,6 +1502,9 @@ it("keeps opposing unconfirmed movements visible at zero and explains the gold p
   const rows = screen.getAllByText(/Назначение не подтверждено/);
   expect(rows[0].nextElementSibling).toHaveTextContent("+77 ₽");
   expect(rows[1].nextElementSibling).toHaveTextContent("−77 ₽");
+  expect(
+    screen.getByText(/Проверь назначение и привязку перевода/).nextElementSibling,
+  ).toHaveTextContent("+77 ₽");
   expect(screen.getByText(/Освобождение резерва/)).toBeVisible();
   expect(screen.getByText("Плюс продажи").nextElementSibling).toHaveTextContent("315 ₽");
   expect(screen.getByText(/Отдельные комиссии/).nextElementSibling).toHaveTextContent("неизвестны");

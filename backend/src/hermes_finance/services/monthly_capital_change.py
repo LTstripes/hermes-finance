@@ -413,12 +413,12 @@ def _investment_market_change(
     )
 
 
-def _non_broker_positions(session, accounts, month_ids):
-    account_ids = [
+def _gold_sources(session, accounts, month_ids):
+    account_ids = {
         account.id
         for account in accounts
         if account.include_in_capital and account.account_type not in {"brokerage", "iis"}
-    ]
+    }
     endpoints = {mid: {} for mid in month_ids}
     for position, instrument in session.execute(
         select(PositionSnapshot, Instrument)
@@ -430,7 +430,25 @@ def _non_broker_positions(session, accounts, month_ids):
     ):
         key = (position.account_id, position.instrument_id)
         endpoints[position.reporting_month_id][key] = (position, instrument)
-    return endpoints
+    # A purchase followed by a full sale can leave neither snapshot with a position.
+    histories = (
+        {
+            (h["account_id"], h["instrument_id"]): h
+            for h in read_gold_histories(session)
+            if h["account_id"] in account_ids
+        }
+        if account_ids
+        else {}
+    )
+    names = {}
+    if histories:
+        ids = {instrument_id for _, instrument_id in histories}
+        names = dict(
+            session.execute(
+                select(Instrument.id, Instrument.name).where(Instrument.id.in_(ids))
+            ).all()
+        )
+    return endpoints, histories, names
 
 
 def _balance(name, opening, closing, broker=None):
@@ -497,12 +515,7 @@ def _reconciliation(before, after, opening, closing, brokers, debts, gold, names
 
 def capital_flows_for_months(session, accounts, months, liquid, balances, passive, scope):
     """Share matched positions and verified sources across consecutive month ends only."""
-    positions = _non_broker_positions(session, accounts, [m.id for m in months])
-    histories = (
-        {(h["account_id"], h["instrument_id"]): h for h in read_gold_histories(session)}
-        if any(positions.values())
-        else {}
-    )
+    positions, histories, metals = _gold_sources(session, accounts, [m.id for m in months])
     names = {a.id: a.name for a in accounts}
     debts = defaultdict(list)
     for row in session.scalars(
@@ -533,7 +546,7 @@ def capital_flows_for_months(session, accounts, months, liquid, balances, passiv
             postings[current.snapshot_date],
             transfers,
         )
-        gold, gold_checks = gold_revaluation(positions, current, previous, histories, names)
+        gold, gold_checks = gold_revaluation(positions, current, previous, histories, names, metals)
         cash = balances[mid]
         flow = explain_capital_flow(
             start=liquid[previous.id].liquid_capital_net,

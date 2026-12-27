@@ -55,6 +55,7 @@ def account_transfers(session, months, accounts):
                 amount,
                 event["scope"] == "outside" and event.get("bank_id") is not None,
                 event["scope"] == "internal",
+                event["scope"] in flow_review.PENDING_SCOPES,
             )
         )
     return grouped

@@ -231,6 +231,8 @@ def _periods(session: Session, months, coverage):
         if "capital_gold_amount_derived" in flow.physical_gold_revaluation.reason_codes:
             gaps.add("gold_estimate")
         check = flow.reconciliation
+        if check.transfers_pending:
+            gaps.add("transfer_review")
         if any(row.change is None for row in check.debts):
             gaps.add("debt_scope")
         if not flow.unexplained.kopecks and any(

@@ -225,6 +225,7 @@ class TransferCheck:
     amount: int | None
     bank_matched: bool
     internal: bool
+    pending: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -273,16 +274,22 @@ class CapitalCheck:
     remaining_residual: int | None
 
     @property
+    def transfers_pending(self):
+        return any(
+            t.pending or t.amount is None
+            for row in self.accounts
+            if row.broker is not None
+            for t in row.broker.transfers
+        )
+
+    @property
     def needs_review(self):
         return (
             any(row.change is None for row in (*self.accounts, *self.debts))
             or any(g.result is None for g in self.gold)
+            or self.transfers_pending
             or any(
-                b.market is None
-                or b.residual
-                or b.incoming_difference
-                or b.outgoing_difference
-                or any(t.amount is None for t in b.transfers)
+                b.market is None or b.residual or b.incoming_difference or b.outgoing_difference
                 for row in self.accounts
                 if (b := row.broker) is not None
             )

@@ -971,12 +971,16 @@ def test_capital_flow_investments_exclude_recorded_payouts(capital_flow_months, 
         assert investments.items[1].unavailable_hint
 
 
+@pytest.mark.parametrize("scope", [None, "outside", "stale", "membership", "unresolved"])
 def test_capital_journal_shows_actual_charges_and_opposite_transfer_gaps(
-    capital_flow_months, monkeypatch
+    capital_flow_months, monkeypatch, scope
 ):
     from types import SimpleNamespace
 
+    from hermes_finance.services import flow_authority
     from hermes_finance.services import monthly_capital_change as service
+    from hermes_finance.services.capital_growth import capital_growth_history
+    from hermes_finance.services.capital_reconciliation import reconcile
     from hermes_finance.services.cash import create_cash_balance
     from hermes_finance.services.source_monthly_returns import SourceReturnFlow
 
@@ -1019,14 +1023,40 @@ def test_capital_journal_shows_actual_charges_and_opposite_transfer_gaps(
         lambda *args: {"status": "linked", "financial_account_id": broker.id},
     )
     monkeypatch.setattr(service, "read_monthly_result", monthly_result)
+    if scope:
+        # Unresolved portfolio participation does not erase a known account movement.
+        transfers = [
+            dict(
+                account_id=broker.id,
+                amount_kopecks="5000",
+                day=day.isoformat(),
+                scope=scope if direction == "contribution" else "outside",
+                direction=direction,
+                bank_id=1,
+                reasons=[],
+            )
+            for direction in ("contribution", "withdrawal")
+        ]
+        monkeypatch.setattr(flow_authority, "history", lambda *args: transfers)
+    jan.status = feb.status = "closed"
+    session.commit()
     flow = monthly_summary(session, feb.id).capital_change.flow_breakdown
     check = flow.reconciliation
     row = check.accounts[0].broker
-    assert check.needs_review
     assert (row.fees, row.gifts, row.adjustment) == (-300, 3000, -2700)
     assert row.market == 2700 and flow.unexplained == RubleAmount(0)
-    assert (row.incoming_difference, row.outgoing_difference) == (5000, 5000)
     assert check.broker_residual == check.remaining_residual == 0
+    if not scope:
+        assert check.needs_review
+        assert (row.incoming_difference, row.outgoing_difference) == (5000, 5000)
+        return
+    pending = scope != "outside"
+    assert (row.incoming_difference, row.outgoing_difference) == (0, 0)
+    assert row.transfers[0].amount == 5000 and row.transfers[0].pending is pending
+    assert check.needs_review is pending
+    assert reconcile(session, feb)["needs_review"] is pending
+    history = capital_growth_history(session, feb.id)
+    assert ("transfer_review" in history.points[-1].report.limitations) is pending
 
 
 @pytest.mark.parametrize("case", ["linked", "unlinked", "mismatch", "excluded"])

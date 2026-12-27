@@ -749,7 +749,13 @@ export type BrokerCheck = {
   fees: MoneyValue | null;
   gifts: MoneyValue | null;
   movements: { day: string; amount: MoneyValue; kind: string; confirmed: boolean }[];
-  transfers: { day: string; amount: MoneyValue | null; bank_matched: boolean; internal: boolean }[];
+  transfers: {
+    day: string;
+    amount: MoneyValue | null;
+    bank_matched: boolean;
+    internal: boolean;
+    pending: boolean;
+  }[];
   incoming_difference: MoneyValue | null;
   outgoing_difference: MoneyValue | null;
   market: MoneyValue | null;

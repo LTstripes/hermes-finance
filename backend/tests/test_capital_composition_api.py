@@ -2122,6 +2122,82 @@ def test_gold_bridge_uses_only_attested_calendar_movements(client, case):
             assert "Private attestation" not in str(report)
 
 
+@pytest.mark.parametrize(
+    "case",
+    ["round_trip", "unproven", "missing_quote", "conflict", "brokerage", "iis", "excluded", "past"],
+)
+def test_gold_bridge_checks_trades_even_without_positions(client, case):
+    from test_owner_manual_gold_history_service import confirm
+
+    from hermes_finance.services.accounts import create_account
+    from hermes_finance.services.instruments import create_instrument
+
+    jan = _create_month(client, year=2031, month=1, snapshot_date="2031-01-31")
+    feb = _create_month(client, year=2031, month=2, snapshot_date="2031-02-28")
+    with client.app.state.database.session_factory() as session:
+        account = create_account(
+            session,
+            name="Synthetic vault",
+            account_type=case if case in {"brokerage", "iis"} else "other",
+            include_in_capital=case != "excluded",
+        )
+        metal = create_instrument(session, name="Synthetic metal", instrument_type="gold")
+        key = dict(account_id=account.id, instrument_id=metal.id)
+    if case == "conflict":
+        _create_position(client, month_id=feb, amount="120", price_date="2031-02-28", **key)
+    _create_cash(client, jan, "500")
+    _create_cash(client, feb, "520")
+    for mid in (jan, feb):
+        response = close_fixture_month_http(client, mid)
+        assert response.status_code == 200, response.text
+    events = [
+        dict(
+            event_id=side,
+            event_date=f"2031-{'01' if case == 'past' else '02'}-{day}",
+            side=side,
+            grams="1",
+            amount_basis="actual",
+            amount_rub=amount,
+            fee_state="known_zero",
+        )
+        for side, day, amount in (("BUY", "10", "100"), ("SELL", "20", "120"))
+    ]
+    with client.app.state.database.session_factory() as session:
+        confirm(
+            session,
+            dict(
+                **key,
+                expected_revision=0,
+                covered_from="2031-01-01",
+                covered_to="2031-02-28",
+                current_quantity_date="2031-02-28",
+                current_quantity="1" if case == "missing_quote" else "0",
+                complete=True,
+                zero_start=case != "unproven",
+                provenance_reference="Synthetic",
+                events=events[:1] if case == "missing_quote" else events,
+            ),
+        )
+    flow = _comparison(client)["capital_change"]["flow_breakdown"]
+    gold = flow["physical_gold_revaluation"]
+    if case in {"brokerage", "iis", "excluded", "past"}:
+        assert not gold["items"] and not flow["reconciliation"]["gold"]
+        return
+    (check,) = flow["reconciliation"]["gold"]
+    if case != "round_trip":
+        assert gold["amount"] is check["result"] is None
+        assert check["hint"] and flow["reconciliation"]["needs_review"]
+        return
+    assert check["opening_price_date"] is check["closing_price_date"] is None
+    assert check["opening"] == check["closing"] == _rub("0.00")
+    assert check["purchases"] == _rub("100.00") and check["sales"] == _rub("120.00")
+    assert gold["amount"] == check["result"] == _rub("20.00")
+    assert flow["unexplained"] == _rub("0.00")
+    assert _growth_history(client, feb)["latest_reconciliation"] == flow["reconciliation"]
+    asset = client.get("/api/returns/asset-result?asset_class=gold&start=2031-01-31&end=2031-02-28")
+    assert asset.json()["amount_kopecks"] == "2000"
+
+
 def test_growth_history_gold_perimeter_and_missing_month_end(client):
     account = client.post(
         "/api/accounts", json={"name": "Synthetic", "account_type": "other"}
