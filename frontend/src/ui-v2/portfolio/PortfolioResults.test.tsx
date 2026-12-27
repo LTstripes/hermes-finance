@@ -526,6 +526,51 @@ it("opens Home sign links on the same rows, keeps zero distinct and counts close
   expect(reads).not.toContain("GET /api/instruments");
 });
 
+it("keeps a coupon-only closed bond out of profit filters and result sorting", async () => {
+  setup("/v2/returns?view=results&month=11&months=1&order=impact", (w) => {
+    const group = w.instruments?.find((row) => row.label === "Запад");
+    const position = w.positions?.find((row) => row.label === "Запад");
+    if (!group || !position) return;
+    group.sign = "unknown";
+    group.rank_eligible = false;
+    group.closed = position.closed = true;
+    for (const row of [position, group]) {
+      row.totals.price_change = {
+        known_kopecks: null,
+        coverage: "unavailable",
+        estimate: false,
+        reason_codes: ["clean_trades_incomplete"],
+      };
+      row.totals.result = {
+        ...row.totals.payouts,
+        coverage: "partial",
+        reason_codes: ["trade_nkd_basis_unknown", "source_execution_not_accepted"],
+      };
+    }
+  });
+  const table = await screen.findByRole("table", { name: "Результат по инструментам" });
+  const last = () => within(table).getAllByRole("row")[5];
+  expect(last()).toHaveTextContent(/Запад.*6 000.*Только выплаты/);
+  expect(last()).not.toHaveTextContent("+6 000");
+  const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+  click("Изменить направление сортировки");
+  expect(last()).toHaveTextContent("Запад");
+  click("В плюсе 3");
+  expect(table).not.toHaveTextContent("Запад");
+  click("Известные 4");
+  expect(table).not.toHaveTextContent("Запад");
+  click("Закрытые 1");
+  expect(table).toHaveTextContent("Запад");
+  click("Без оценки 1");
+  fireEvent.click(within(table).getByRole("button", { name: /Запад/ }));
+  const panel = within(screen.getByRole("dialog"));
+  expect(panel.getByText(/Сделка есть в выписке/)).toHaveTextContent(/НКД.*дату поставки/);
+  expect(panel.getByRole("link", { name: /История владения/ })).toHaveAttribute(
+    "href",
+    expect.stringContaining("RU000SYN0003"),
+  );
+});
+
 it("retains window-level gaps when search matches every present row", async () => {
   setup("/v2/returns?view=results&month=11&months=12&q=syn", (w) => {
     w.totals.result.coverage = "partial";

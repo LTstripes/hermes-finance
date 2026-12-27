@@ -325,7 +325,8 @@ def _security(row, source, inputs, start, end, transfers):
     clean = summary["total_result"]
     booked = summary["payouts"]
     assumptions = item.get("known_result", {}).get("assumptions", ())
-    reasons = {*clean["reason_codes"], *assumptions}
+    # An independently priced source trade need not be an accepted execution.
+    reasons = {*clean["reason_codes"], *assumptions, *row.execution_notes}
     if "clean_valuation_incomplete" in reasons:
         for boundary in ("opening_value", "closing_value"):
             if item.get(boundary, {}).get("value") is None:

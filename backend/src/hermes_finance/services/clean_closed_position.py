@@ -44,7 +44,7 @@ def _cash_identities(events):
     )
 
 
-def _closed_inventory(trades, redemptions, *, by_delivery=False):
+def _closed_inventory(trades, redemptions, *, by_delivery=False, opening=Decimal(0)):
     """Require a dated round trip without a negative or ambiguous holding."""
     with localcontext() as context:
         context.prec = 200
@@ -62,7 +62,7 @@ def _closed_inventory(trades, redemptions, *, by_delivery=False):
             # A cancellation cannot consume a purchase made later that day.
             instant = datetime.combine(redemption.depository_settlement_date, datetime.min.time())
             moments[instant.date(), instant].append(redemption)
-        held = Decimal(0)
+        held = opening
         for instant in sorted(moments):
             group = moments[instant]
             # If trades share an instant, every possible ordering must be safe.
@@ -181,11 +181,82 @@ def closed_cash_history(analysis, proofs, isin, native_account):
     }
 
 
-def infer_closed_position(analysis, views, isin, kind):
-    """Use balanced trades/full redemption and absence in the last statement.
+def _can_carry(session, link, isin, kind, analysis, trades, last_delivery):
+    """Check the account and the actual executions before extending a printed zero."""
+    from sqlalchemy import select
 
-    This applies only to the whole available source span. Explicit intermediate
-    quantities, source gaps and current proof conflicts must still agree.
+    from hermes_finance.database import snapshot_read_result
+    from hermes_finance.persistence import InKindMovement, PositionSnapshot, ReportingMonth
+    from hermes_finance.services.instruments import list_instruments
+    from hermes_finance.services.investment_executions import (
+        accepted_executions,
+        guard_execution_coverage,
+    )
+    from hermes_finance.services.investment_reconciliation import exact_instruments
+
+    if not link or link["status"] != "linked":
+        return False
+    account = link["financial_account_id"]
+    native = link["source_account_id"]
+    accepted = accepted_executions(session, native).get(isin, ())
+    identities = {identity for identity, _, _ in accepted}
+    if (
+        any(
+            e.native_source_account != native or e.native_identity not in identities for e in trades
+        )
+        or guard_execution_coverage(analysis, isin, accepted) is not analysis
+        or any(
+            core["trade_time"][:10] <= analysis.closing_date.isoformat()
+            and (
+                evidence["lifecycle"] != "settled"
+                or (evidence.get("depo_settlement_date") or "") > analysis.closing_date.isoformat()
+            )
+            for _, core, evidence in accepted
+        )
+    ):
+        return False
+
+    def observations():
+        exact, _, _ = exact_instruments(session, {i.id: i for i in list_instruments(session)})
+        catalogue = {key: (i.id, i.currency, i.instrument_type) for key, i in exact.items()}
+        movements = list(
+            session.execute(
+                select(InKindMovement.instrument_id, InKindMovement.event_date).where(
+                    (InKindMovement.source_account_id == account)
+                    | (InKindMovement.destination_account_id == account)
+                )
+            )
+        )
+        held = list(
+            session.execute(
+                select(PositionSnapshot.instrument_id, ReportingMonth.snapshot_date)
+                .join(ReportingMonth, ReportingMonth.id == PositionSnapshot.reporting_month_id)
+                .where(
+                    PositionSnapshot.account_id == account,
+                    (PositionSnapshot.quantity > 0) | (PositionSnapshot.market_value_kopecks > 0),
+                )
+            )
+        )
+        return catalogue, movements, held
+
+    catalogue, movements, held = snapshot_read_result(
+        session, "closed_inventory_observations", account, observations
+    )
+    instrument = catalogue.get(isin)
+    if not instrument or instrument[1:] != ("RUB", kind):
+        return False
+    return not any(
+        key in (None, instrument[0]) and analysis.opening_date < day <= analysis.closing_date
+        for key, day in movements
+    ) and not any(
+        key == instrument[0] and last_delivery <= day <= analysis.closing_date for key, day in held
+    )
+
+
+def infer_closed_position(analysis, views, isin, kind, *, session=None, link=None):
+    """Keep a proved zero across continuous statements without inventing an opening.
+
+    The separate zero-to-zero round trip proof remains whole-history only.
     """
     from hermes_finance.services.clean_instrument_return import (
         _clean_quantity_reconciled,
@@ -196,12 +267,21 @@ def infer_closed_position(analysis, views, isin, kind):
     if not views or kind not in {"stock", "bond"}:
         return analysis
     start, end = analysis.opening_date, analysis.closing_date
-    if start != min(date.fromisoformat(v["covered_from"]) for v in views) - timedelta(
+    whole_history = start == min(date.fromisoformat(v["covered_from"]) for v in views) - timedelta(
         days=1
-    ) or end != max(date.fromisoformat(v["covered_to"]) for v in views):
+    ) and end == max(date.fromisoformat(v["covered_to"]) for v in views)
+    opening, closing = analysis.opening, analysis.closing
+    carry = not whole_history or opening.quantity not in (None, 0)
+    if closing.quantity is not None or (carry and opening.quantity is None):
         return analysis
+    views = [
+        v
+        for v in views
+        if date.fromisoformat(v["covered_from"]) <= end
+        and date.fromisoformat(v["covered_to"]) > start
+    ]
     latest = [v for v in views if date.fromisoformat(v["covered_to"]) == end]
-    if any(
+    if not latest or any(
         any(row["isin"] == isin for row in view["document"].get("positions", ())) for view in latest
     ):
         return analysis
@@ -241,6 +321,9 @@ def infer_closed_position(analysis, views, isin, kind):
         "pdf_position_invalid",
         "pdf_position_date_missing",
         "pdf_position_date_invalid",
+        "source_intake_currency_conflict",
+        "source_intake_currency_unsupported",
+        "source_intake_public_proof_stale",
     }
     if redemptions and not instrument_scoped_reasons(
         analysis, isin, {"custody_cancellation_unresolved"}
@@ -265,12 +348,9 @@ def infer_closed_position(analysis, views, isin, kind):
         ):
             return analysis
 
-    opening, closing = analysis.opening, analysis.closing
     harmless_endpoint_reasons = {"missing_endpoint", "bond_valuation_basis_unknown"}
     if (
-        opening.quantity not in (None, Decimal(0))
-        or opening.reported_value_kopecks not in (None, 0)
-        or closing.quantity is not None
+        (not carry and opening.reported_value_kopecks not in (None, 0))
         or closing.reported_value_kopecks is not None
         or set(opening.reason_codes) - harmless_endpoint_reasons
         or set(closing.reason_codes) - harmless_endpoint_reasons
@@ -279,7 +359,7 @@ def infer_closed_position(analysis, views, isin, kind):
 
     trades = [e for e in analysis.events if e.isin == isin and e.kind in {"BUY", "SELL"}]
     if (
-        not any(e.kind == "BUY" for e in trades)
+        (not carry and not any(e.kind == "BUY" for e in trades))
         or not (redemptions or any(e.kind == "SELL" for e in trades))
         or any(
             "repo_trade_unsupported" in e.reason_codes
@@ -294,12 +374,15 @@ def infer_closed_position(analysis, views, isin, kind):
         return analysis
 
     # These are analytical values, not printed broker position values.
-    opening = replace(
-        opening,
-        quantity=Decimal(0),
-        economic_value_kopecks=0,
-        reason_codes=tuple(r for r in opening.reason_codes if r not in harmless_endpoint_reasons),
-    )
+    if not carry:
+        opening = replace(
+            opening,
+            quantity=Decimal(0),
+            economic_value_kopecks=0,
+            reason_codes=tuple(
+                r for r in opening.reason_codes if r not in harmless_endpoint_reasons
+            ),
+        )
     closing = replace(
         closing,
         quantity=Decimal(0),
@@ -311,15 +394,30 @@ def infer_closed_position(analysis, views, isin, kind):
     candidate = replace(analysis, opening=opening, closing=closing)
     own_events = [event for event in analysis.events if event.isin == isin]
     if not _clean_quantity_reconciled(candidate, own_events, isin) or not _closed_inventory(
-        trades, redemptions
+        trades, redemptions, opening=opening.quantity
     ):
         return analysis
 
     # Every explicit intermediate quantity must match the same dated inventory,
     # including redemption, even when the outer quantities net to 0.
+    last_delivery = max(e.depository_settlement_date for e in (*trades, *redemptions))
+    delivered = {e.native_identity for e in trades if e.native_identity}
+    printed_zero = False
     with localcontext() as context:
         context.prec = 200
         for view in views:
+            # A deferred buy can be absent from both cash and delivery events.
+            if carry and any(
+                t["core"]["isin"] == isin
+                and t["core"]["trade_time"][:10] <= end.isoformat()
+                and t.get("identity") not in delivered
+                and (
+                    not t.get("depo_settlement_date")
+                    or t["depo_settlement_date"] > last_delivery.isoformat()
+                )
+                for t in view["document"].get("trades", ())
+            ):
+                return analysis
             rows = [r for r in view["document"].get("positions", ()) if r["isin"] == isin]
             if len(rows) > 1:
                 return analysis
@@ -337,7 +435,7 @@ def infer_closed_position(analysis, views, isin, kind):
                         for e in (*trades, *redemptions)
                         if e.depository_settlement_date <= boundary
                     ),
-                    Decimal(0),
+                    opening.quantity,
                 )
                 row = rows[0]
                 quantity = _quantity(
@@ -345,8 +443,11 @@ def infer_closed_position(analysis, views, isin, kind):
                 )
                 raw_value = row.get("ending_value" if is_closing else "beginning_value")
                 value = _minor(raw_value)
+                if is_closing and boundary >= last_delivery and quantity == 0:
+                    printed_zero = True
                 if (
-                    quantity is not None
+                    (carry and quantity is None)
+                    or quantity is not None
                     and quantity != predicted
                     or raw_value is not None
                     and value is None
@@ -355,12 +456,19 @@ def infer_closed_position(analysis, views, isin, kind):
                 ):
                     return analysis
 
+    if carry and (
+        not printed_zero
+        or not _can_carry(session, link, isin, kind, analysis, trades, last_delivery)
+    ):
+        return analysis
+
     coverage = dict(analysis.coverage)
     for name, removed in (
         ("quantity", {"missing_quantity"}),
         ("endpoints", {"missing_endpoint"}),
         ("valuation", harmless_endpoint_reasons),
     ):
+        removed = removed - set(opening.reason_codes)
         remaining = tuple(r for r in coverage[name].reason_codes if r not in removed)
         coverage[name] = Coverage(not remaining, remaining)
     return replace(
@@ -369,6 +477,7 @@ def infer_closed_position(analysis, views, isin, kind):
         reason_codes=tuple(
             r
             for r in analysis.reason_codes
-            if r not in harmless_endpoint_reasons | {"missing_quantity"}
+            if r in opening.reason_codes
+            or r not in harmless_endpoint_reasons | {"missing_quantity"}
         ),
     )

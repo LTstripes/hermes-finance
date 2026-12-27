@@ -19,10 +19,14 @@ from hermes_finance.services.ai_analysis_bundle import _select_current
 from hermes_finance.services.ai_review_clean_returns import _account_details, _payments
 from hermes_finance.services.ai_review_monthly import monthly_executions
 from hermes_finance.services.ai_source_returns import decimal_quantity
-from hermes_finance.services.clean_instrument_return import proved_empty
+from hermes_finance.services.clean_instrument_return import proved_empty, read_disposal_dates
 from hermes_finance.services.clean_purchase_returns import purchase_identity
 from hermes_finance.services.instruments import list_instruments
-from hermes_finance.services.investment_executions import match_event, trade_events
+from hermes_finance.services.investment_executions import (
+    accepted_executions,
+    match_event,
+    trade_events,
+)
 from hermes_finance.services.payout_reconciliation import PayoutReconciliation
 from hermes_finance.services.positions import list_position_snapshots
 from hermes_finance.services.reporting_months import list_reporting_months
@@ -54,12 +58,14 @@ class Holding:
     snapshot: object | None = None
     snapshot_conflict: bool = False
     last_positive_on: date | None = None
+    disposal_on: date | None = None
     reconciliation: dict | None = None
     month_analysis: object | None = None
     unmatched_income: set = field(default_factory=set)
     result_gaps: set = field(default_factory=set)
     income_history_complete: bool = True
     accepted: set = field(default_factory=set)
+    execution_notes: set = field(default_factory=set)
 
     @cached_property
     def trade_events(self):
@@ -188,6 +194,7 @@ def _holdings(
             )
             for code, detail in details.items()
         }
+        disposals = accepted = None
         for item in raw["result"]["instruments"]:
             code = item["isin"]
             if isin and code != isin:
@@ -201,7 +208,7 @@ def _holdings(
                 "reason_codes", ()
             ):
                 reasons.add("source_account_identity_mapping_conflict")
-            rows[ref, code] = Holding(
+            row = rows[ref, code] = Holding(
                 ref,
                 account_id,
                 instrument.id if instrument else None,
@@ -213,6 +220,67 @@ def _holdings(
                 month_analysis=monthly.get(code, {}).get("analysis"),
                 income_history_complete=covered == months_needed,
             )
+            # Earlier unconfirmed additions are absent from the monthly
+            # execution trace. Keep their source limits in the selected period.
+            if row.analysis:
+                if "source_reader_unavailable" in row.analysis.coverage["events"].reason_codes:
+                    row.execution_notes.add("source_reader_unavailable")
+                for event in row.trade_events.values():
+                    if (
+                        not event.current
+                        or event.counted
+                        or "trade_components_missing" not in event.reason_codes
+                        or "repo_trade_unsupported" in event.reason_codes
+                    ):
+                        continue
+                    if accepted is None:
+                        accepted = {
+                            (issue, identity)
+                            for issue, matches in accepted_executions(
+                                session, event.native_source_account
+                            ).items()
+                            for identity, _, _ in matches
+                        }
+                    if (code, event.native_identity) not in accepted:
+                        row.execution_notes.add("source_execution_not_accepted")
+                        row.execution_notes.update(event.reason_codes)
+            # The period can start before the first statement or after a sale.
+            # Independently check inventory through the selected cutoff without
+            # substituting the shorter history's money for the requested result.
+            source = row.month_analysis
+            if (
+                month
+                and source
+                and not reasons
+                and None not in row.key
+                and source.closing_date == _quantity_cutoff(month)
+                and source.closing.quantity is None
+                and not source.closing.source_references
+                and source.history_start < source.closing_date <= source.history_end
+            ):
+                if (
+                    row.analysis
+                    and row.analysis.closing_date == source.closing_date
+                    and row.item["closing_value"]["value"] == "0"
+                    and proved_empty(row.analysis, row.isin)
+                ):
+                    row.disposal_on = max(
+                        (
+                            event.depository_settlement_date
+                            for event in row.analysis.events
+                            if event.isin == code and event.kind in ("SELL", "REDEMPTION")
+                        ),
+                        default=None,
+                    )
+                elif source.history_start != row.period[0]:
+                    if disposals is None:
+                        disposals = read_disposal_dates(
+                            session,
+                            scope.removeprefix("source:"),
+                            source.history_start,
+                            source.closing_date,
+                        )
+                    row.disposal_on = disposals.get(code)
     if inventory_only:
         return rows
     check.totals()
@@ -322,6 +390,9 @@ def _reconcile(row, month, prior, movements):
     snapshot = row.snapshot if month.snapshot_date == cutoff else None
     closing = snapshot.quantity if snapshot else None
     basis = "snapshot" if snapshot else "unknown"
+    carried = row.disposal_on is not None and (
+        row.last_positive_on is None or row.last_positive_on < row.disposal_on
+    )
     reasons = set(row.reasons)
     if month.snapshot_date > cutoff:
         reasons.add("snapshot_after_period")
@@ -336,6 +407,9 @@ def _reconcile(row, month, prior, movements):
                 basis = "statement"
             elif closing != source.closing.quantity:
                 reasons.add("snapshot_return_quantity_conflict")
+        elif carried and closing is None:
+            closing = Decimal(0)
+            basis = "statement"
         if (
             row.analysis
             and "incomplete_source_coverage" in row.analysis.coverage["events"].reason_codes
@@ -351,7 +425,7 @@ def _reconcile(row, month, prior, movements):
         reasons.add("account_or_instrument_unlinked")
     start, end = month.period_start.isoformat(), cutoff.isoformat()
     sales = buys = Decimal(0)
-    unknown = False
+    unknown = bool(source and "source_reader_unavailable" in source.coverage["events"].reason_codes)
     for trace in row.executions:
         delivery = trace["delivery_date"]
         if "execution_retracted" in trace["reason_codes"]:
@@ -393,16 +467,24 @@ def _reconcile(row, month, prior, movements):
         row.result_gaps.add("in_kind_value_unverified")
         reasons.add("in_kind_value_unverified")
     if source:
-        if any(
-            identity not in row.accepted
-            and event.current
-            and event.counted
-            and event.depository_settlement_date
-            and month.period_start <= event.depository_settlement_date <= cutoff
-            for identity, event in row.trade_events.items()
-        ):
-            unknown = True
-            reasons.add("source_execution_not_accepted")
+        for event in source.events:
+            if (
+                event.isin == row.isin
+                and event.kind in {"BUY", "SELL"}
+                and event.native_identity
+                and event.native_identity not in row.accepted
+                and event.current
+                and "repo_trade_unsupported" not in event.reason_codes
+                and event.depository_settlement_date
+                and month.period_start <= event.depository_settlement_date <= cutoff
+            ):
+                # A native execution can be excluded from strict accounting
+                # (e.g. missing NKD) and still contradict zero accepted buys.
+                unknown = True
+                reasons.add("source_execution_not_accepted")
+                reasons.update(event.reason_codes)
+                row.execution_notes.add("source_execution_not_accepted")
+                row.execution_notes.update(event.reason_codes)
         changes.extend(
             event.quantity_delta
             for event in source.events
@@ -431,7 +513,15 @@ def _reconcile(row, month, prior, movements):
         row.result_gaps.add("snapshot_return_quantity_conflict")
     if unknown and "source_execution_not_accepted" not in reasons:
         reasons.add("delivery_date_unknown")
-    if basis == "statement" and closing == 0:
+    if closing == 0 and (
+        basis == "statement"
+        or (
+            source
+            and source.closing.quantity == 0
+            and snapshot
+            and not snapshot.market_value_kopecks
+        )
+    ):
         if (
             linked
             and not row.snapshot_conflict
@@ -449,7 +539,7 @@ def _reconcile(row, month, prior, movements):
                     "non_trade_quantity_unknown",
                 }
             )
-            and proved_empty(source, row.isin)
+            and (proved_empty(source, row.isin) or (carried and not changes))
         ):
             basis = "proved_closed"
         else:
@@ -477,7 +567,7 @@ def _reconcile(row, month, prior, movements):
         "history_start": row.period[0],
         "history_end": row.period[1],
         "executions": row.executions,
-        "reason_codes": sorted(reasons),
+        "reason_codes": sorted(reasons | row.execution_notes),
     }
 
 
@@ -563,6 +653,8 @@ def _part(rows, key, *, valuation_date, same_period):
                         known = item["payouts"]["value"]
                 else:
                     known = item.get("known_result", {}).get("value")
+                if value is None:
+                    reasons.update(row.execution_notes)
             if value is None:
                 reasons.update(metric.get("reason_codes", ()))
                 reasons.add("clean_partial_result")

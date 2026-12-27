@@ -11,7 +11,7 @@ import { formatDate, formatPercent, pluralRu } from "../../lib/format";
 import { toKopecks } from "../../lib/money";
 import { queryKeys } from "../../queryClient";
 import sheet from "../ReportSheet.module.css";
-import { positionRateMetric, positionRatePeriod } from "../returns/cards";
+import { executionCheckNote, positionRateMetric, positionRatePeriod } from "../returns/cards";
 import { displayCompactRate, displayMetric, displayWhole, periodLabel } from "../returns/model";
 import { validIsin } from "../returns/navigation";
 import { overviewQuery, type Overall } from "../returns/overall";
@@ -126,6 +126,8 @@ function HoldingDetail({
 }) {
   const { item: p } = holding;
   const components = p.components;
+  const check = executionCheckNote(p.totals.result.reason_codes);
+  const partial = p.isin && p.totals.result.coverage === "partial";
   const params = new URLSearchParams(cardParams);
   params.set("detail_scope", p.scope);
   const booked = [
@@ -182,12 +184,13 @@ function HoldingDetail({
           </div>
         )}
         <div>
-          <dt>Результат</dt>
+          <dt>{partial ? "Известная часть результата" : "Результат"}</dt>
           <dd>
-            <ResultValue amount={p.totals.result} />
+            <ResultValue amount={p.totals.result} signed={!partial} />
           </dd>
         </div>
       </dl>
+      {check && <p>{check}</p>}
       {p.excluded_result && (
         <p>
           Сумма {kopecks(p.excluded_result.amount_kopecks, true, true)} исключена из итога.{" "}
@@ -397,7 +400,16 @@ export function ResultInstruments({
           </td>
         )}
         <td>
-          {group.sign === "unknown" ? (
+          {group.sign === "unknown" && group.totals.result.known_kopecks !== null ? (
+            <>
+              <ResultValue amount={group.totals.result} signed={false} compact />
+              <small>
+                {group.totals.price_change.known_kopecks === null
+                  ? "Только выплаты"
+                  : "Итог неизвестен"}
+              </small>
+            </>
+          ) : group.sign === "unknown" ? (
             group.archived ? (
               "Вне периода"
             ) : (

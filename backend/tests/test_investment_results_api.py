@@ -1,7 +1,7 @@
 """Synthetic period selections, coverage and non-additive investment explanations."""
 
 import calendar
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import date
 from decimal import Decimal
 from types import SimpleNamespace
@@ -14,8 +14,10 @@ from test_clean_instrument_return import ISIN as REDEEMED
 from test_clean_instrument_return import redeemed_analysis
 from test_investment_review_service import (
     _accept,
+    _card,
     _other_statement,
     _position,
+    _report,
     _second_account,
     _xml,
 )
@@ -25,8 +27,8 @@ from test_returns_overall_service import db as db
 from test_source_instrument_events import _booked_payout_fixture
 from test_source_instrument_returns_service import BOND, save
 from test_source_monthly_returns_service import snapshot
-from test_statement_import_broker_statement_provisional import FILENAME_APRIL
-from test_statement_import_mybroker import ISIN
+from test_statement_import_broker_statement_provisional import FILENAME_APRIL, _add_money
+from test_statement_import_mybroker import ACCOUNT, ISIN
 from test_statement_import_mybroker import database as database
 
 from hermes_finance.main import create_app
@@ -40,12 +42,14 @@ from hermes_finance.persistence import (
 )
 from hermes_finance.services.clean_instrument_return import project_clean_analysis
 from hermes_finance.services.in_kind_boundary_coverage import create_in_kind_movement
+from hermes_finance.services.instruments import create_instrument, update_instrument
 from hermes_finance.services.investment_capital import _different_statement_value, _percentage
-from hermes_finance.services.investment_reconciliation import Holding
+from hermes_finance.services.investment_reconciliation import Holding, _reconcile
 from hermes_finance.services.investment_result_positions import _security, amount
 from hermes_finance.services.investment_results import _instrument_rows, _leaders
 from hermes_finance.services.positions import update_position_snapshot
 from hermes_finance.services.reporting_months import create_reporting_month
+from hermes_finance.services.source_instrument_returns import read_instrument_returns
 from hermes_finance.services.source_intake import save_intake
 from hermes_finance.statement_import.mybroker import NS
 
@@ -84,6 +88,7 @@ def _check_sums(window):
         assert row["sign"] == (
             "unknown"
             if value is None
+            or (row["id"].startswith("isin:") and row["totals"]["result"]["coverage"] != "complete")
             else "zero"
             if not value
             else "positive"
@@ -536,6 +541,62 @@ def test_redemption_offsets_the_purchase_once_and_is_never_a_coupon():
     assert _known(position, "price_change") == "-2000"
     assert _known(position, "payouts") == "15000"
     assert _known(position) == "13000"
+
+
+@pytest.mark.parametrize("case", ["absent", "zero_snapshot", "pending", "unreadable"])
+def test_confirmed_redemption_can_close_without_an_opening_valuation(case):
+    evidence = redeemed_analysis()
+    start, paid, end = date(2030, 3, 31), date(2030, 4, 15), date(2030, 4, 30)
+    evidence.opening_date, evidence.closing_date = start, end
+    evidence.opening = replace(
+        evidence.opening,
+        date=start,
+        quantity=Decimal(1),
+        reported_value_kopecks=None,
+        economic_value_kopecks=None,
+        reason_codes=("missing_endpoint",),
+    )
+    evidence.closing = replace(evidence.closing, date=end)
+    evidence.events = tuple(
+        replace(
+            event,
+            event_date=paid,
+            depository_settlement_date=paid if event.kind == "REDEMPTION" else None,
+            cash_legs=tuple(replace(leg, date=paid) for leg in event.cash_legs),
+        )
+        for event in evidence.events
+        if event.kind != "BUY"
+    )
+    if case == "unreadable":
+        evidence.coverage["events"] = replace(
+            evidence.coverage["events"], complete=False, reason_codes=("source_reader_unavailable",)
+        )
+    item = asdict(project_clean_analysis(evidence, REDEEMED, instrument_type="bond"))
+    item.update(name="Synthetic bond", instrument_type="bond", opening_date=start, closing_date=end)
+    row = Holding("source-account-1", 1, 1, REDEEMED, item, evidence)
+    if case == "zero_snapshot":
+        row.snapshot = SimpleNamespace(
+            id=3, quantity=Decimal(0), market_value_kopecks=0, price_date=end
+        )
+    if case == "pending":
+        row.executions = [
+            {
+                "delivery_date": None,
+                "return_status": "pending",
+                "reason_codes": ["awaiting_settlement"],
+            }
+        ]
+    month = SimpleNamespace(period_start=date(2030, 4, 1), period_end=end, snapshot_date=end)
+    row.reconciliation = _reconcile(row, month, None, {})
+    source = {"scope": "source:first", "result": {"currency": "RUB"}}
+    position = _security(row, source, SimpleNamespace(month=month, catalogue={}), start, end, set())
+    assert row.reconciliation["non_trade_change"] == "-1"
+    assert position["closed"] is (True if case in ("absent", "zero_snapshot") else None)
+    assert _known(position, "price_change") is None
+    if position["closed"]:
+        assert _known(position) == "15000" and position["totals"]["result"]["coverage"] == "partial"
+        (paper,) = _instrument_rows([position], position["period"])
+        assert paper["closed"] and paper["sign"] == "unknown"
 
 
 def test_two_leaders_per_sign_and_signed_remainder_exclude_partial_from_ranking():
@@ -1094,13 +1155,209 @@ def test_stale_price_on_one_account_preserves_only_comparable_sibling(database):
         assert _known(period) == _known(paper) == _known(paper, "price_change") == "3000"
         assert _known(paper, "payouts") == "0"
         assert paper["totals"]["result"]["coverage"] == "partial"
-        assert paper["sign"] == "positive" and not paper["rank_eligible"]
+        assert paper["sign"] == "unknown" and not paper["rank_eligible"]
         assert "position_result_date_mismatch" in paper["totals"]["result"]["reason_codes"]
         assert period["capital_coverage"]["reason"] == "date_mismatch"
         assert period["capital_coverage"]["total_kopecks"] is None
         assert period["capital_coverage"]["share_percent"] is None
         assert not period["leaders"] and period["others"]["amount_kopecks"] == "3000"
         _check_sums(period)
+
+
+def _bond_sales(session, *, accept=True, previous="2"):
+    update_instrument(session, 1, instrument_type="bond")
+    root = ET.fromstring(
+        _xml([(9, "-1", "100"), (10, "-1", "105")], beginning=(previous, "240"), closing=("0", "0"))
+    )
+    root.find(".//m:Details[@ISIN1]", NS).attrib.update(active_type="Облигации", nominal="100")
+    for trade, price in zip(
+        root.findall(".//m:Details[@trade_no]", NS), ("98", "103"), strict=True
+    ):
+        trade.attrib.update(Price=price, nominal="100", summ_nkd="2", bank_tax="1")
+    _add_money(root, "Купон", ISIN, "7", day="2030-04-17")
+    xml = ET.tostring(root, encoding="utf-8")
+    if accept:
+        _accept(session, xml)
+    else:
+        save_intake(session, document=xml, filename=FILENAME_APRIL, request_id="no-link")
+
+
+def _bond_months(session, start, end, *, held=False, deferred=False):
+    root = ET.fromstring(
+        _xml([(9, "1", "101")] if deferred else [], beginning=("2", "240"), closing=("2", "240"))
+    )
+    if deferred:
+        root.find(".//m:Details[@trade_no]", NS).attrib.update(
+            trade_no="10000000003\n2000000003",
+            Price="100",
+            nominal="100",
+            summ_nkd="1",
+            save_settlement_date="03.07.2030",
+            save_depo_settlement_date="04.07.2030",
+            settlement_time="03.07.2030 10:00:00",
+        )
+    position = root.find(".//m:Details[@ISIN1]", NS)
+    if held:
+        position.attrib.update(active_type="Облигации", nominal="100")
+    else:
+        root.find(".//m:active_type/m:Details_Collection", NS).remove(position)
+    last = calendar.monthrange(2030, end)[1]
+    save_intake(
+        session,
+        document=ET.tostring(root, encoding="utf-8")
+        .replace(b".04.2030", f".{start:02d}.2030".encode())
+        .replace(b"2030-04-", f"2030-{start:02d}-".encode()),
+        filename=f"Брокерский 1234567 (01.{start:02d}.30-{last}.{end:02d}.30).xml",
+        request_id=f"bond-{start}-{end}",
+    )
+
+
+def test_price_loss_survives_two_sales_and_later_absence_across_windows_card_and_export(database):
+    with database.session_factory() as session:
+        _bond_sales(session)
+        _bond_months(session, 3, 3, held=True)
+        _bond_months(session, 5, 5)
+        _month(session, 4).status = "closed"
+        may = _month(session, 5)
+        may.status = "closed"
+        session.commit()
+        update_instrument(session, 1, is_active=False)
+        create_instrument(session, name="Synthetic stock", instrument_type="bond")
+    before = snapshot(database)
+    with TestClient(create_app(database)) as client:
+        (sold,) = _read(client, 1, months=1)
+        archived, quarter, incomplete = _read(client, 2, months=[1, 3, 12])
+        assert archived["instruments"][0]["archived"]
+        for window in (sold, quarter):
+            (paper,) = window["instruments"]
+            assert paper["closed"] and not paper["archived"] and paper["sign"] == "negative"
+            assert _known(paper, "price_change") == "-3500"
+            assert window["positions"][0]["components"]["observed_coupons"] == "700"
+            assert _known(window) == "-2800"
+            _check_sums(window)
+        (paper,) = incomplete["instruments"]
+        assert paper["closed"] and not paper["archived"] and paper["sign"] == "unknown"
+        assert _known(incomplete) == "700" and _known(incomplete, "price_change") is None
+        assert incomplete["others"] == {"count": 1, "unranked_count": 1, "amount_kopecks": "700"}
+        assert not incomplete["leaders"] and not incomplete["sign_counts"]["positive"]
+        _check_sums(incomplete)
+    card = _card(database)
+    (account,) = card["accounts"]
+    assert account["reconciliation"]["closing_basis"] == "proved_closed"
+    assert account["reconciliation"]["closing_quantity"] == "0"
+    assert account["clean"]["sells"]["value"] == "20500"
+    assert card["summary"]["pnl"]["value"] == "-2800"
+    with database.session_factory() as session:
+        raw = read_instrument_returns(
+            session,
+            source_account=ACCOUNT,
+            opening_date=date(2030, 3, 31),
+            closing_date=date(2030, 4, 30),
+        )
+        assert raw.instruments[0].analysis.components["commissions"].value == 200
+        for purchases in (False, True):
+            data = _report(session, may, purchases=purchases)["clean_returns"]["data"]
+            (exported,) = data["accounts"][0]["instruments"]
+            assert exported["reconciliation"] == account["reconciliation"]
+            assert data["isin_summary"][0]["total_result"]["value"] == "-2800"
+    assert snapshot(database) == before
+    with database.session_factory() as session:
+        _bond_months(session, 1, 2, held=True)
+        _bond_months(session, 6, 12)
+        _month(session, 12).status = "closed"
+        session.commit()
+    with TestClient(create_app(database)) as client:
+        (year,) = _read(client, 3, months=12)
+        assert _known(year) == "-2800" and year["instruments"][0]["closed"]
+        _check_sums(year)
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["gap", "transfer", "reopened", "conflict", "not_accepted", "snapshot", "deferred", "currency"],
+)
+def test_sale_cannot_bridge_a_gap_unverified_delivery_or_later_inventory(database, case):
+    with database.session_factory() as session:
+        _bond_sales(
+            session, accept=case != "not_accepted", previous="3" if case == "conflict" else "2"
+        )
+        if case != "gap":
+            _bond_months(session, 5, 5, held=case == "reopened", deferred=case == "deferred")
+        _bond_months(session, 6, 6)
+        may = _month(session, 5)
+        if case == "currency":
+            session.get(Instrument, 1).currency = "USD"
+        if case == "snapshot":
+            _position(session, may)
+        if case == "transfer":
+            create_in_kind_movement(
+                session,
+                reporting_month_id=may.id,
+                event_date=date(2030, 5, 20),
+                movement_kind="external_in",
+                destination_account_id=1,
+                instrument_id=1,
+                quantity="1",
+            )
+        may.status = _month(session, 6).status = "closed"
+        session.commit()
+    with TestClient(create_app(database)) as client:
+        (window,) = _read(client, 2, months=3)
+        assert window["instruments"][0]["closed"] is None
+        assert window["instruments"][0]["sign"] == "unknown"
+        assert _known(window, "price_change") is None
+        _check_sums(window)
+
+
+@pytest.mark.parametrize("amount,expected", [("101", "900"), ("80", None)])
+def test_unaccepted_addition_with_missing_nkd_is_not_zero_or_an_invented_settlement(
+    database, amount, expected
+):
+    root = ET.fromstring(_xml([(9, "1", amount)], beginning=("2", "200"), closing=("3", "310")))
+    root.find(".//m:Details[@ISIN1]", NS).attrib.update(active_type="Облигации", nominal="100")
+    trade = root.find(".//m:Details[@trade_no]", NS)
+    trade.attrib.update(Price="100", nominal="100", bank_tax="1")
+    trade.attrib.pop("summ_nkd")
+    with database.session_factory() as session:
+        update_instrument(session, 1, instrument_type="bond")
+        save_intake(
+            session,
+            document=ET.tostring(root, encoding="utf-8"),
+            filename=FILENAME_APRIL,
+            request_id="unconfirmed",
+        )
+        month = _month(session)
+        _position(session, month, quantity="3")
+        month.status = "closed"
+        session.commit()
+    card = _card(database)
+    (account,) = card["accounts"]
+    bridge = account["reconciliation"]
+    assert bridge["executions"] == []
+    assert (
+        bridge["purchases_quantity"]
+        is bridge["expected_quantity"]
+        is bridge["quantity_matches"]
+        is None
+    )
+    reasons = {
+        "source_execution_not_accepted",
+        "trade_components_missing",
+        "trade_nkd_basis_unknown",
+    }
+    assert reasons <= set(bridge["reason_codes"])
+    assert "accepted_quantity_mismatch" not in bridge["reason_codes"]
+    with TestClient(create_app(database)) as client:
+        (window,) = _read(client, months=1)
+        assert _known(window) == expected == card["isin_summary"]["total_result"]["value"]
+        assert reasons <= set(window["totals"]["result"]["reason_codes"])
+    with database.session_factory() as session:
+        sections = _report(session, month, purchases=True)
+        assert sections["trades_in_period"]["data"]["items"] == []
+        assert (
+            sections["clean_returns"]["data"]["accounts"][0]["instruments"][0]["reconciliation"]
+            == bridge
+        )
 
 
 def test_missing_opening_keeps_actual_receipts_without_shortening_the_price_period(db):
@@ -1121,7 +1378,8 @@ def test_missing_opening_keeps_actual_receipts_without_shortening_the_price_peri
         assert single["capital_coverage"]["total_kopecks"] == "110000"
         assert "clean_opening_value_missing" in window["totals"]["result"]["reason_codes"]
         assert "clean_closing_value_missing" not in window["totals"]["result"]["reason_codes"]
-        assert window["sign_counts"]["positive"] == 1
+        assert window["sign_counts"]["positive"] == 0
+        assert window["sign_counts"]["unknown"] == 1
         assert not window["instruments"][0]["rank_eligible"]
         (bar,) = _read(client, months=1, view="summary", asset_class="stock")
         assert _known(bar) == "37402" and _known(bar, "payouts") == "17402"

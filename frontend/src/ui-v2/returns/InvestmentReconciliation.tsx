@@ -1,6 +1,6 @@
 import { formatQuantity } from "../../lib/format";
 import { money } from "../SourceInstrumentDetail";
-import type { HoldingReconciliation, InstrumentCard } from "./cards";
+import { executionCheckNote, type HoldingReconciliation, type InstrumentCard } from "./cards";
 import styles from "./InstrumentCard.module.css";
 import { dateLabel } from "./model";
 
@@ -124,6 +124,7 @@ export function ExecutionCheck({ account }: { account: InstrumentCard["accounts"
   const data = account.reconciliation;
   if (!data) return null;
   const lateSnapshot = data.snapshot_date > data.period_end;
+  const check = executionCheckNote(data.reason_codes);
   return (
     <section className={styles.accountCheck}>
       <h3>Сверка остатка · {account.account_link?.label ?? account.label}</h3>
@@ -153,25 +154,25 @@ export function ExecutionCheck({ account }: { account: InstrumentCard["accounts"
           </div>
         ))}
       </dl>
-      {data.quantity_matches !== true && (
+      {(check || data.quantity_matches !== true) && (
         <p className={styles.caveat}>
-          {data.quantity_matches === false
-            ? "Остаток по принятым операциям расходится с оценкой на конец периода."
-            : data.reason_codes.includes("source_execution_not_accepted")
-              ? "В выписке есть сделки без подтверждённого исполнения. Проверить весь остаток пока нельзя."
-              : "Для сверки количества не хватает данных."}
+          {check ??
+            (data.quantity_matches === false
+              ? "Остаток по принятым операциям расходится с оценкой на конец периода."
+              : "Для сверки количества не хватает данных.")}
         </p>
       )}
-      {data.reason_codes.some((code) =>
-        [
-          "incomplete_source_coverage",
-          "snapshot_return_quantity_conflict",
-          "in_kind_value_unverified",
-          "return_endpoint_unavailable",
-          "instrument_currency_or_type_conflict",
-          "position_closure_unconfirmed",
-        ].includes(code),
-      ) && <p className={styles.caveat}>Ограничение расчёта — {reason(data.reason_codes)}.</p>}
+      {!check &&
+        data.reason_codes.some((code) =>
+          [
+            "incomplete_source_coverage",
+            "snapshot_return_quantity_conflict",
+            "in_kind_value_unverified",
+            "return_endpoint_unavailable",
+            "instrument_currency_or_type_conflict",
+            "position_closure_unconfirmed",
+          ].includes(code),
+        ) && <p className={styles.caveat}>Ограничение расчёта — {reason(data.reason_codes)}.</p>}
       <p>
         Стоимость по снимку{lateSnapshot && ` на ${dateLabel(data.snapshot_date)}`} —{" "}
         {money(data.recorded_value_kopecks)}. Для расчёта доходности
