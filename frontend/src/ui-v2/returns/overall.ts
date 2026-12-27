@@ -127,6 +127,7 @@ export type GoldTarget = { account_id: number; instrument_id: number; label: str
 export type AnnualReturn = {
   pnl: Metric;
   rate: Metric;
+  excluded_fees_kopecks?: string | null;
   first_operation_date: string | null;
   valuation_date: string | null;
   weighted_holding_days: string | null;

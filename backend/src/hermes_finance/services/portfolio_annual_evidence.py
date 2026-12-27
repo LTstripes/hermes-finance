@@ -140,9 +140,11 @@ def _redemptions(session, native, start, end):
     return events
 
 
-def read_native_history(session, native, selected, native_scope):
+def read_native_history(session, native, selected, native_scope, *, excluded_fees=None):
     try:
-        return _read_native_history(session, native, selected, native_scope)
+        return _read_native_history(
+            session, native, selected, native_scope, excluded_fees=excluded_fees
+        )
     except (ValueError, TypeError, KeyError, ArithmeticError, OSError):
         return None, None, None, (), {"overall_external_flows_incomplete"}, set()
 
@@ -163,7 +165,9 @@ def _window_money_gaps(view, gaps, start, end):
     ]
 
 
-def _read_native_history(session, native, selected, native_scope, *, window=None):
+def _read_native_history(
+    session, native, selected, native_scope, *, window=None, excluded_fees=None
+):
     """The comparison window only borrows B9 coverage, flow and adjustment rules."""
     reasons, estimates = set(), set()
     views = [v for _, v, error in selected if v and not error]
@@ -300,6 +304,10 @@ def _read_native_history(session, native, selected, native_scope, *, window=None
         elif classification in {"broker_fee_excluded", "broker_promo_gift_excluded"}:
             if window and classification == "broker_fee_excluded":
                 reasons.add("excluded_fee_basis")
+            # Disclose just the fee portion of the existing adjustment, after
+            # overlap reconciliation. A promo may offset it in the net amount.
+            if excluded_fees is not None and classification == "broker_fee_excluded":
+                excluded_fees.append(-flow.amount_kopecks)
             closing_adjustment -= flow.amount_kopecks
         elif classification in {"external_deposit", "external_withdrawal", "external_gift"}:
             if (

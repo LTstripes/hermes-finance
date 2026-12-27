@@ -179,9 +179,11 @@ SEMANTIC_MODULES = (
 # rate diagnostics affect warnings only. V40 proof operands and validity are unchanged.
 # #1529 filters empty archive refs only after the investment evidence has been
 # evaluated. Proof operands, confirmations and the result calculation are unchanged.
+# #1588 discloses the existing fee adjustment without altering classifications,
+# investment proofs, external flows or valuation operands.
 SEMANTICS_PIN = (
     "source_investment_semantics_v40",
-    "c4b801b1b2aec344c3ff64b4ece4969c3bc6cd9959ac2626a51fd03b80f59bc1",
+    "76e14898998e4f760b0c041858beb31a15d492cc7768dbc400b068f82baf960f",
 )
 
 

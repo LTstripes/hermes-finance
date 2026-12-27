@@ -13,6 +13,7 @@ import styles from "./AssetResult.module.css";
 import { canonicalId, validDetailPeriod } from "./navigation";
 import { portfolioSelectionQuery } from "./portfolioSelection";
 import { Info } from "./ReturnsInfo";
+import { HistoricalFees } from "./ReturnsAnnualRate";
 
 type Rate = { value: string | null; reason: string | null };
 export type DailyTwrr = Rate & {
@@ -35,6 +36,7 @@ export type DailyTwrr = Rate & {
   net_funding_kopecks: string | null;
 };
 export type SelectedRates = {
+  excluded_fees_kopecks?: string | null;
   account_ids?: number[] | null;
   security_basis?: "snapshot" | "statement" | null;
   daily_twrr?: DailyTwrr | null;
@@ -225,6 +227,7 @@ export function PortfolioRates({
   return (
     <section aria-label="Доходность выбранного состава">
       {data.period && <p className={styles.meta}>Расчёт за {periodLabel(data.period)}</p>}
+      {data.pnl_kopecks != null && <HistoricalFees amount={data.excluded_fees_kopecks} />}
       <div className={styles.rates}>
         {fields.map(([name, metric, explanation], i) => (
           <div key={name}>

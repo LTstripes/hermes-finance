@@ -42,8 +42,16 @@ function show(overrides: Partial<SelectedRates>, filters = "") {
   );
 }
 
+test("discloses an excluded fee for inception P&L even when a rate is unavailable", () => {
+  show({ pnl_kopecks: "1000", excluded_fees_kopecks: "51" });
+  expect(screen.getByText(/отдельно списанные комиссии/)).toHaveTextContent(
+    "(+0,51 ₽). В календаре показан результат после списаний.",
+  );
+});
+
 test("shows the daily period estimate without upgrading exact TWRR or echoing the same gap", () => {
   show({ daily_twrr: daily });
+  expect(screen.queryByText(/отдельно списанные комиссии/)).toBeNull();
   expect(screen.getByText("≈ 2,35%")).toBeVisible();
   expect(screen.getByText("Дневная TWRR · оценка")).toBeVisible();
   expect(screen.getAllByText(/Для XIRR и точной TWRR/)).toHaveLength(1);

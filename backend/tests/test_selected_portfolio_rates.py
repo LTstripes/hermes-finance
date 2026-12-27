@@ -58,6 +58,7 @@ def test_membership_review_uses_only_actionable_diagnostic_refs(tmp_path, monkey
                 valuation_date=END,
                 rate={"value": "0", "estimate": True},
                 pnl={"value": "123"},
+                excluded_fees_kopecks="51",
             )
             monkeypatch.setattr(
                 selected_rates, "read_annual_return", lambda *_: {"portfolio": annual}
@@ -66,6 +67,7 @@ def test_membership_review_uses_only_actionable_diagnostic_refs(tmp_path, monkey
             assert broker["membership_review"] == {"scope": "portfolio", "account_ids": list(ids)}
             assert broker["xirr"] == {"value": "0", "reason": None}
             assert broker["estimate"] and broker["pnl_kopecks"] == "123"
+            assert broker["excluded_fees_kopecks"] == "51"
             assert broker["twrr"] == {"value": None, "reason": "membership"}
             assert reads == [None, ids[1], None]
     finally:

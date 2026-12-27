@@ -282,6 +282,28 @@ def test_native_history_needs_no_legacy_economic_operands(native_evidence):
     assert Decimal(value["rate"]["value"]) == pytest.approx(Decimal("0.1"))
     assert value["pnl"]["value"] == "1000"
     assert not value["rate"]["estimate"]
+    assert "excluded_fees_kopecks" not in value
+
+
+def test_inception_discloses_confirmed_fee_without_counting_a_gift_or_changing_flows(
+    native_evidence,
+):
+    from hermes_finance.services.ai_review_clean_returns import _annual_returns
+
+    state = native_evidence
+    original = state.read()
+    baseline = calculate([original])
+    state.add(-51, classification="broker_fee_excluded", status="confirmed", key="fee")
+    state.add(51, classification="broker_promo_gift_excluded", status="confirmed", key="gift")
+    updated = state.read()
+    assert updated.flows == original.flows
+    result = calculate([updated])
+    assert result == baseline | {"excluded_fees_kopecks": "51"}
+    assert "excluded_fees_kopecks" not in calculate([replace(updated, closing=None)])
+    # The annual AI projection keeps its existing allow-list.
+    assert _annual_returns({"portfolio": result, "accounts": []}, {}, {}) == _annual_returns(
+        {"portfolio": baseline, "accounts": []}, {}, {}
+    )
 
 
 def test_native_history_keeps_gift_capital_and_neutralizes_fee_once(native_evidence):

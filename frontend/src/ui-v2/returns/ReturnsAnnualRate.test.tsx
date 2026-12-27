@@ -23,6 +23,7 @@ test.each([89, 90, 253, 364, 365])("annual rate presentation at %s days", (days)
     first_operation_date: "2030-01-01",
     valuation_date: "2031-01-01",
     weighted_holding_days: String(days),
+    excluded_fees_kopecks: days === 365 ? "123456" : null,
     eligibility_basis: "capital_weighted_holding_days",
   };
   const { container } = render(<ReturnsAnnualRate value={value} />);
@@ -31,6 +32,8 @@ test.each([89, 90, 253, 364, 365])("annual rate presentation at %s days", (days)
     expect(container).not.toHaveTextContent("%");
   } else {
     const region = screen.getByRole("region", { name: "Годовая доходность" });
+    if (days === 365) expect(region).toHaveTextContent("комиссии по выпискам (+1 234,56 ₽)");
+    else expect(region).not.toHaveTextContent("комиссии");
     expect(region).toHaveTextContent(provisional ? "≈15,2%" : "15,2%");
     expect(region.textContent?.includes("≈")).toBe(provisional);
     expect(region.textContent?.includes("процент пока предварительный")).toBe(provisional);
