@@ -509,7 +509,7 @@ test("selected account shows supported purchase price changes and true zero", as
   expect(region.queryByText("Учебный счёт Б")).toBeNull();
   expect(region.getAllByText(/150 ₽/).length).toBeGreaterThan(0);
   expect(region.getByText("0 ₽")).toBeVisible();
-  expect(region.getByText(/самые ранние покупки \(FIFO\)/)).toBeVisible();
+  expect(region.getByText(/самым ранним покупкам \(FIFO\)/)).toBeVisible();
 });
 
 const purchaseFixture = {
