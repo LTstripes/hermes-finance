@@ -504,9 +504,9 @@ def test_two_account_cash_difference_is_bonus_less_settlement_charge(database, m
         assert balance["difference_kopecks"] == 0
 
 
-@pytest.mark.parametrize("assumed", [True, False])
+@pytest.mark.parametrize("case", ["assumed", "verified", "disputed", "foreign"])
 def test_capital_accepts_only_reconciled_joint_cash_and_shows_offsetting_gaps(
-    database, monkeypatch, assumed
+    database, monkeypatch, case
 ):
     from xml.etree import ElementTree as ET
 
@@ -519,7 +519,18 @@ def test_capital_accepts_only_reconciled_joint_cash_and_shows_offsetting_gaps(
     from hermes_finance.services.cash import create_cash_balance
     from hermes_finance.services.reporting_months import create_reporting_month
 
+    assumed = case != "verified"
+
     def postings(xml, name):
+        if case in {"disputed", "foreign"} and name == NAMES[0]:
+            for amount in ("17", "-17"):
+                xml = add_synthetic_posting(xml, "Unknown", "Synthetic posting", amount)
+            if case == "foreign":
+                root = ET.fromstring(xml)
+                for row in root.findall(".//{MyBroker}p_code[@volume]")[-2:]:
+                    row.set("p_code", "USD")
+                xml = ET.tostring(root)
+            return xml
         if assumed:
             return xml
         root = ET.fromstring(xml)
@@ -580,6 +591,20 @@ def test_capital_accepts_only_reconciled_joint_cash_and_shows_offsetting_gaps(
             assert change.investment_market_change.amount is None
             assert "offsetting_balances" in history.points[-1].report.limitations
             assert (a.residual, b.residual) == (9000, -9000)
+            if case in {"disputed", "foreign"}:
+                assert a.market is b.market is None
+                assert a.gifts is a.fees is None
+                assert a.incoming_difference is a.outgoing_difference is None
+                assert [m.amount for m in a.movements] == (
+                    [1700, -1700] if case == "disputed" else []
+                )
+                assert all(not m.confirmed for m in a.movements)
+                assert not b.movements
+                if case == "foreign":
+                    assert "нет рублёвой оценки" in a.hint
+                else:
+                    assert "Подтверди назначение" in a.hint
+                return
             for check in (a, b):
                 assert check.hint and check.market is None
                 assert check.movements[0].amount == 200000 and not check.movements[0].confirmed

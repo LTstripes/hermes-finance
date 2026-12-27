@@ -367,6 +367,8 @@ def _investment_market_change(
                         hint += " В капитале не хватает остатка на одну из дат."
                 elif postings and "source_control_mismatch" in source_reasons:
                     hint = "Сверь контрольные суммы и остатки в брокерских выписках."
+                if "non_rub_money_valuation_unknown" in source_reasons:
+                    hint = (hint + " " if hint else "") + "У валютных движений нет рублёвой оценки."
         items.append(CapitalChangeItem(account.id, None, amount, reasons, hint, source_reasons))
         valuation_items.append(
             CapitalChangeItem(account.id, None, valuation_difference, reasons, hint, source_reasons)

@@ -7,7 +7,7 @@ from datetime import date
 from hermes_finance.domain.monthly_summary import BrokerMovement, TransferCheck
 from hermes_finance.services import flow_authority, flow_review
 from hermes_finance.services.ai_statement_cash import statement_cash
-from hermes_finance.services.portfolio_dietz import _Incomplete, verified_statement_month
+from hermes_finance.services.portfolio_dietz import _batch, _Incomplete, verified_statement_month
 from hermes_finance.services.source_investment_proofs import read_reports
 
 
@@ -97,6 +97,24 @@ def journal_cash(rows):
     )
 
 
+def _disputed_movements(interval, start, end):
+    """Only the selected interval, never the displaced Money journal.
+
+    The proof represents foreign money with a zero sentinel, not a RUB posting.
+    Keep individual signed RUB occurrences even when their sum is zero.
+    """
+    return tuple(
+        BrokerMovement(
+            date.fromisoformat(flow["date"]), int(flow["amount_kopecks"]), "unknown", False
+        )
+        for flow in interval.get("external_flows") or ()
+        if flow["status"] in {"unknown", "assumed"}
+        and flow["amount_kopecks"] is not None
+        and int(flow["amount_kopecks"]) != 0
+        and str(start) < flow["date"] <= str(end)
+    )
+
+
 def verified_broker_cash(session, start, end, sources, results):
     """Independently verify the joint proof; never lift a blanket assumptions flag.
 
@@ -104,36 +122,56 @@ def verified_broker_cash(session, start, end, sources, results):
     reciprocal transfers and cash rows, then compare each selected result.
     """
     reports = read_reports(session, opening_date=start, closing_date=end, include_xirr=False)
+    complete = True
     try:
         plans, _, *_ = verified_statement_month(session, reports, start, end)
     except _Incomplete:
-        return {}
+        # A rejected result can still identify the disputed postings, provided
+        # the batch itself is current and all account bindings are unique.
+        complete = False
+        try:
+            plans = _batch(session, reports)
+        except _Incomplete:
+            return {}
     if {p["native_account"] for p in plans} != set(sources):
         return {}
     refs = {"source:" + native: account for native, account in sources.items()}
-    cash = statement_cash(session, reports, plans, refs, start, end)
-    if cash is None:
-        return {}
+    cash = statement_cash(session, reports, plans, refs, start, end) if complete else None
     intervals = {r["source_account"]: r["interval"] for r in reports}
-    by_account = {a["account_ref"]: a for a in cash["accounts"]}
-    verified = {}
+    by_account = {a["account_ref"]: a for a in cash["accounts"]} if cash else {}
+    evidence = {}
     for plan in plans:
         account = sources[plan["native_account"]]
         row = results[account].get(end)
         interval = intervals[plan["source_account"]]
-        if row is None or (
+        if row is None or (interval["opening_date"], interval["closing_date"]) != (
+            str(start),
+            str(end),
+        ):
+            continue
+        if (
             row.opening_kopecks,
             row.closing_kopecks,
             row.growth_kopecks,
             row.contributions_kopecks,
             row.withdrawals_kopecks,
-        ) != (
-            int(interval["opening_kopecks"]),
-            int(interval["closing_kopecks"]),
-            int(interval["pnl"]["value"]),
-            int(interval["contributions_kopecks"]),
-            int(interval["withdrawals_kopecks"]),
+        ) != tuple(
+            int(v) if v is not None else None
+            for v in (
+                interval["opening_kopecks"],
+                interval["closing_kopecks"],
+                interval["pnl"]["value"],
+                interval["contributions_kopecks"],
+                interval["withdrawals_kopecks"],
+            )
         ):
+            continue
+        adjustment = int(interval.get("analytical_closing_adjustment_kopecks", "0"))
+        if cash is None:
+            if movements := _disputed_movements(interval, start, end):
+                evidence[account] = BrokerCash(
+                    movements, None, adjustment, 0, verified=False, joint=True
+                )
             continue
         account_cash = by_account[account]
         balance = account_cash["balance"]
@@ -154,14 +192,14 @@ def verified_broker_cash(session, start, end, sources, results):
             and "source_control_mismatch" not in interval["reason_codes"]
             and not balance["difference_kopecks"]
         )
-        verified[account] = BrokerCash(
+        evidence[account] = BrokerCash(
             movements,
             balance["trade_commission_kopecks"]
             + balance["settlement_fee_kopecks"]
             + balance["other_fee_kopecks"],
-            int(interval.get("analytical_closing_adjustment_kopecks", "0")),
+            adjustment,
             balance["excluded_promo_kopecks"],
             confirmed,
             joint=True,
         )
-    return verified
+    return evidence
