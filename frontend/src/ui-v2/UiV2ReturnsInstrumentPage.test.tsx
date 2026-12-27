@@ -559,6 +559,10 @@ test("purchase results compare price with total and open only the chosen account
     await screen.findByRole("region", { name: "Результат сохранённых покупок" }),
   );
   const [first, second] = region.getAllByRole("table").map((element) => within(element));
+  const route = screen.getByTestId("location").textContent;
+  fireEvent.click(screen.getByRole("button", { name: "Доходность покупок" }));
+  expect(screen.getByRole("region", { name: "Результат сохранённых покупок" })).toHaveFocus();
+  expect(screen.getByTestId("location").textContent).toBe(route);
   const expand = first.getByRole("button", { name: /Расчёт.*Учебный счёт А/ });
   expect(first.getByText("−1,0%")).toBeVisible();
   expect(expand).toHaveTextContent("+4 ₽");
@@ -694,6 +698,8 @@ test("a shared gap explains the entire account once without repeating unavailabl
     await screen.findByRole("region", { name: "Результат сохранённых покупок" }),
   );
   fireEvent.click(region.getByRole("button", { name: "Показать все 8" }));
+  expect(screen.queryByRole("button", { name: "Доходность покупок" })).toBeNull();
+  expect(screen.getByRole("button", { name: "К покупкам" })).toBeVisible();
   expect(region.getByText(/право на выплату/)).toBeVisible();
   expect(region.getAllByText("−1,0%")).toHaveLength(8);
   expect(region.queryByRole("button", { name: /Почему нет итога/ })).toBeNull();

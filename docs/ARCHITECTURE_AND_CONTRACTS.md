@@ -8438,7 +8438,9 @@ principal includes documented accrued interest (NKD) once. If no individual
 purchase can be proved, unsupported histories return `purchases=null` and
 underlying operations remain visible.
 
-Only the instrument card adds `purchases[].total` (#1595). A confirmed full
+The instrument card and full AI history share `purchases[].total` (#1595).
+The short pair projects the same results in `clean_returns.data.purchase_results`.
+A confirmed full
 redemption disposes of the remaining units and contributes to
 `sale_proceeds_kopecks`. The card adds credited net dividends and coupons
 (`payout_kopecks`) to the price result and deducts `buy_fee_kopecks` and
@@ -8449,7 +8451,15 @@ excludes account-wide charges and taxes outside the credited payments.
 `return_fraction` with no annualization. Amounts and fractions are strings.
 Unknown operands stay null. An unavailable result preserves known components
 and gives one `reason` (`history`, `commission`, `valuation`, or `rights`).
-The AI files retain their existing price-only contract and published figures.
+Previously published files retain their original price-only contract.
+The lot projection can group a fully settled simultaneous exit only when
+every assignment gives the same principal and accrued interest per unit
+and all affected lots have already settled. Across several purchases the
+execution price must also match. Fees follow the sold quantity with exact
+kopeck conservation. Conflicting fees suppress the combined net result.
+When the statement leaves the bond's accrued interest blank, a validated
+trade total and independent matching principal and fee debits can establish
+the complete cost. They do not establish a separate accrued interest of zero.
 
 Allocation uses quantities actually delivered and still held at end of the
 record date in the same account and ISIN. For every credit the card checks
@@ -8468,7 +8478,8 @@ reference. The app never accesses the URL. All dated credits must be
 unambiguous, gross must equal net plus withheld tax, and their combined
 gross must match the documented rate times the eligible shares. The file
 cannot override a conflicting date or quantity. Parsed terms participate
-in card cache identity. Missing or malformed files leave the card usable.
+in cache identity for the card and exports that use purchase results.
+Missing or malformed files leave the card usable.
 The calculation has no effect on imports, close checks or tax accounting.
 The additive account-level card field is also present in AI report 3.1.0 with
 file-local purchase references. Earlier report versions retain their contracts.

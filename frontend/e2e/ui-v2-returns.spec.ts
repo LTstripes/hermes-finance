@@ -1234,6 +1234,8 @@ test("instrument lot returns expand on demand and stay scoped after retry and re
   const region = page.getByRole("region", { name: "Результат сохранённых покупок" });
   await expect(page.getByText(/Не удалось загрузить инструмент/)).toBeVisible();
   await expect(region).toHaveCount(0);
+  const jump = page.getByRole("button", { name: "Доходность покупок" });
+  await expect(jump).toHaveCount(0);
   fail = false;
   await page.getByRole("button", { name: "Повторить" }).click();
   const toggle = region.getByRole("button", { name: /Расчёт.*01\.05\.2030/ });
@@ -1250,6 +1252,11 @@ test("instrument lot returns expand on demand and stay scoped after retry and re
     await expect(region).toContainText("30.04.2030 – 31.05.2030");
     await expect(region.getByRole("row")).toHaveCount(6);
     const reads = requests;
+    await jump.focus();
+    await jump.press("Enter");
+    await expect(region).toBeFocused();
+    await expect(region.getByRole("heading", { name: /Результат покупок/ })).toBeInViewport();
+    await expect(page).toHaveURL(path);
     await region.getByRole("button", { name: "Показать все 7" }).click();
     await toggle.focus();
     await toggle.press("Enter");

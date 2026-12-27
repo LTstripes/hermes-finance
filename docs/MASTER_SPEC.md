@@ -648,7 +648,8 @@ backend-результат на дату снимка и ведёт к инст�
 
 Должно быть видно, рассчитана цена вручную или получена из источника.
 
-В карточке доходности раздел «Результат покупок» показывает по каждому счёту
+Из шапки карточки бумаги можно перейти к покупкам без нового запроса и
+потери выбранного счёта. Раздел «Результат покупок» показывает по каждому счёту
 дату, купленное и оставшееся количество, сумму покупки с НКД без комиссии,
 выручку от продажи или погашения и стоимость остатка. Сначала видны пять
 покупок. Продажи относятся к самым ранним покупкам (FIFO).
@@ -1655,8 +1656,12 @@ months without changing either download.
 
 «Краткая пара» и «Полная пара» сохраняют ZIP с финансовым обзором и расходами за одно чтение.
 Краткая пара содержит основные показатели, структуру портфеля, сверку потоков,
-обзор облигаций, крупные траты и ограничения. Полная добавляет детализацию по
+обзор облигаций, крупные траты и ограничения. Для каждой покупки бумаги даётся
+строка сравнения по счёту и выпуску. Доступны результат по цене, выплаты,
+комиссии и итог за срок владения. Полная пара добавляет детализацию по
 операциям и бумагам, включая историю партий без дополнительной настройки.
+В обеих парах неизвестные показатели остаются пустыми с причиной. Результат
+покупок раскрывает состав результата бумаги, повторно его не прибавляют.
 Скачивание не передаёт данные модели. Каждый архив используют отдельно.
 Проверь одинаковые номер пары и время. Сравнивай только месяцы из
 `pair_scope.comparable_months`, отдельно учитывая охват счетов. В каждом JSON архива есть общая памятка в `pair_scope.guide`. Она указывает число сопоставимых месяцев и выбранный режим истории покупок. Правила чтения финансов находятся в `reading_notes.guide`, а расходов в `notes`. В полной паре
@@ -1711,7 +1716,8 @@ already saved XML for a closed month and confirm the evidence. A price gap
 leaves the reminder unavailable. No new evidence is required to import or
 close a month. The comparison changes neither holdings nor investment results.
 
-The recommended portfolio JSON is a full-history financial review in format `3.24.0`,
+The recommended portfolio JSON is a full-history financial review in format `3.26.0`
+(`3.27.0` with a selected benchmark),
 served by `GET /api/export/ai-financial-review/json`. Both variants include all
 accounts, active instruments and archived cards with an ISIN or saved references. The
 default keeps the same financial totals, dates, units and coverage,

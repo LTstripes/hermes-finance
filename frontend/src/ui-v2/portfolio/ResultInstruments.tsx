@@ -623,7 +623,7 @@ export function ResultInstruments({
             {current.first.item.asset_class !== "deposit" && <p>{priceExplanation()}</p>}
             {validIsin(current.first.item.isin) && (
               <Link {...cardLink(current.first.item.isin, cardParams)}>
-                Карточка бумаги и сделки за всю историю →
+                Карточка бумаги · результат покупок и сделки за всю историю →
               </Link>
             )}
           </div>

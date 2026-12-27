@@ -1,6 +1,6 @@
 import { Segmented } from "../SelectionIndicator";
 import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import { ApiClientError } from "../../api/client";
 import { formatQuantity } from "../../lib/format";
@@ -126,6 +126,7 @@ export function ReturnsInstrumentCard({
   initialName?: string;
 }) {
   const queryClient = useQueryClient();
+  const purchases = useRef<HTMLElement>(null);
   const fetching = useIsFetching();
   const options = instrumentCardQuery(isin, revision);
   const query = useQuery(options);
@@ -356,6 +357,19 @@ export function ReturnsInstrumentCard({
                   isin={data.isin}
                 />
               </Heading>
+              {data.accounts.some((account) => account.purchases?.length) && (
+                <button
+                  className={styles.back}
+                  type="button"
+                  onClick={() => {
+                    purchases.current?.focus({ preventScroll: true });
+                    purchases.current?.scrollIntoView?.({ block: "start" });
+                  }}
+                >
+                  {hasTotals ? "Доходность покупок" : "К покупкам"}{" "}
+                  <span aria-hidden="true">↓</span>
+                </button>
+              )}
               <button
                 type="button"
                 className={styles.refresh}
@@ -848,7 +862,12 @@ export function ReturnsInstrumentCard({
               account.purchases?.length ||
               (account.clean?.buys.value != null && account.clean.buys.value !== "0"),
           ) && (
-            <section className={styles.section} aria-label="Результат сохранённых покупок">
+            <section
+              className={styles.section}
+              ref={purchases}
+              tabIndex={-1}
+              aria-label="Результат сохранённых покупок"
+            >
               <div className={styles.sectionHead}>
                 <div>
                   <p className={sheet.eyebrow}>По счетам · FIFO</p>
@@ -863,8 +882,10 @@ export function ReturnsInstrumentCard({
                         <p>
                           Итог включает зачисленные дивиденды и купоны, распределённые по количеству
                           бумаг на дату фиксации права. Из него вычтены комиссии сделок. Общие
-                          комиссии счёта остаются отдельно. Процент итога рассчитан от суммы покупки
-                          с её комиссией за весь срок владения.
+                          комиссии счёта остаются отдельно. Когда весь остаток продан одновременно
+                          по одной цене, общая комиссия продажи делится между покупками
+                          пропорционально количеству бумаг. Процент итога рассчитан от суммы
+                          покупки с её комиссией за весь срок владения.
                         </p>
                       )}
                       <p>

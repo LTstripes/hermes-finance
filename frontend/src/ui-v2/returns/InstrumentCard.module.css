@@ -277,6 +277,11 @@
   border-top: 1px solid var(--line);
 }
 
+.section[tabindex="-1"] {
+  scroll-margin-top: 24px;
+  outline-offset: 4px;
+}
+
 .sectionHead {
   display: flex;
   flex-wrap: wrap;
