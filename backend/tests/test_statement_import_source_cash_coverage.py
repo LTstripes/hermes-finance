@@ -3269,6 +3269,10 @@ def test_paid_nkd_v4_opaque_money_does_not_inherit_disposition(database):
         "duplicate",
         "partial",
         "fee_mismatch",
+        "fee_shifted",
+        "fee_missing",
+        "fee_base_mismatch",
+        "fee_retired",
         "orphan",
         "unrelated_retirement",
         "incomplete_retirement",
@@ -3323,6 +3327,9 @@ def test_v5_anonymous_nkd_and_repeated_account_fee_need_current_complete_claims(
         if change == "unrelated_retirement":
             retired["targets"] = [{"role": "broker_bonus", "target_id": "99:1"}]
             retired["occurrences"] = []
+        elif change == "fee_retired":
+            for field in ("targets", "occurrences"):
+                retired[field] = deepcopy(proof[field])
         elif change == "incomplete_retirement":
             retained_id = retired["targets"][0]["target_id"]
             for field in ("targets", "occurrences"):
@@ -3341,6 +3348,18 @@ def test_v5_anonymous_nkd_and_repeated_account_fee_need_current_complete_claims(
                 proof["statement_evidence"]["typed_evidence"]["account_fees"][0][
                     "amount_minor"
                 ] -= 1
+            elif change == "fee_shifted":
+                next(d for d in proof["decisions"] if d["role"] == "account_fee")["seed"][
+                    "ordinal"
+                ] += 1
+            elif change == "fee_missing":
+                proof["decisions"] = [d for d in proof["decisions"] if d["role"] != "account_fee"]
+            elif change == "fee_base_mismatch":
+                # A conflicting older confirmation cannot be hidden behind a valid head.
+                altered = deepcopy(proof)
+                altered["base_request_id"] = "different-source"
+                append(altered, "wrong-base")
+                proof["journal_revision"] += 1
             elif change == "orphan":
                 proof["targets"] = [t for t in proof["targets"] if t["role"] != "account_fee"]
             append(proof, "reaccepted")
@@ -3354,7 +3373,7 @@ def test_v5_anonymous_nkd_and_repeated_account_fee_need_current_complete_claims(
             return
         if change != "reaccepted":
             assert "money_disposition_unresolved" in result["blockers"]
-            if change in {"fork", "fee_mismatch", "orphan"}:
+            if change in {"fork", "orphan"} or change.startswith("fee_"):
                 assert "accepted_account_fee" not in dispositions
             else:
                 assert "accepted_non_owner_grouped_nkd" not in dispositions

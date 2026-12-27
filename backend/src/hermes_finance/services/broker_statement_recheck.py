@@ -46,6 +46,9 @@ def confirmed_line_history(
     if amount is None or (amount <= 0 if bonus else amount >= 0):
         return False
     revisions = set()
+    # The live head is independently checked against its source. Every claim
+    # in its history must refer to that same month, base request and document.
+    scope = None
     legacy = False
     current = False
     for receipt, proof in history:
@@ -56,6 +59,8 @@ def confirmed_line_history(
             if ref["role"] == role and ref["target_id"] == target
         ]
         if not (matches or refs):
+            # A partial retirement can retain the full decision list while
+            # revoking only trades. It makes no claim on this posting.
             continue
         revision = proof.get("journal_revision")
         statement = proof["statement_evidence"]
@@ -67,8 +72,12 @@ def confirmed_line_history(
             or proof["base_request_id"] != base.request_id
         ):
             return False
-        if (base is not None or bonus) and (
-            statement["contract_version"] not in (LEGACY_CONTRACT, CONTRACT)
+        claim = (receipt.reporting_month_id, proof["base_request_id"], statement["source_sha256"])
+        if scope is None:
+            scope = claim
+        if (
+            claim != scope
+            or statement["contract_version"] not in (LEGACY_CONTRACT, CONTRACT)
             or proof["operation"] != "accept"
             or proof.get("reason_code") == "broker_source_retired"
         ):
@@ -93,18 +102,21 @@ def confirmed_line_history(
             or (not bonus and typed["account_fees"].count(expected) != 1)
         ):
             return False
-        if base is not None or bonus:
-            seed = dict(import_id=source, section="money", ordinal=row["ordinal"])
-            previous = [
-                d
-                for d in proof["decisions"]
-                if d["role"] == role and d["seed"]["ordinal"] == row["ordinal"]
-            ]
-            if len(previous) != 1 or previous[0]["seed"] != seed:
-                return False
-            if not bonus:
-                AccountFeeDecision.model_validate(previous[0])
-        if bonus:
+        seed = dict(import_id=source, section="money", ordinal=row["ordinal"])
+        previous = [
+            d
+            for d in proof["decisions"]
+            if d["role"] == role and d["seed"]["ordinal"] == row["ordinal"]
+        ]
+        if (
+            len(previous) != 1
+            or previous[0]["seed"] != seed
+            or previous[0].get("operation") != "accept"
+        ):
+            return False
+        if not bonus:
+            AccountFeeDecision.model_validate(previous[0])
+        else:
             accepted = BrokerBonusDecision.model_validate(previous[0])
             if (
                 not accepted.confirmed_broker_bonus
