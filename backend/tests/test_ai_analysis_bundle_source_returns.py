@@ -138,7 +138,7 @@ def test_current_clean_returns_match_ordinary_overview_and_card(database, monkey
         overview["annual_return"] = read_annual_return(session, overview["source_accounts"])
         isin = clean["accounts"][0]["instruments"][0]["isin"]
         card = returns_overall.read_clean_instrument_card(session, isin)
-    assert report["schema_version"] == "3.24.0"
+    assert report["schema_version"] == "3.26.0"
     assert report["sections"]["capital_flow_twrr"] == {
         "status": "unavailable",
         "reason_codes": ["performance_window_reporting_month_not_closed"],
@@ -231,8 +231,11 @@ def test_v32_export_does_not_read_individual_instrument_cards(database, monkeypa
         pytest.fail("AI export must batch source reads, not load each ISIN card")
 
     monkeypatch.setattr(review, "read_clean_instrument_card", unexpected_card, raising=False)
+    monkeypatch.setattr(returns_overall, "read_clean_instrument_card", unexpected_card)
     with database.session_factory() as session:
-        report = assemble_ai_financial_review(session, evaluated_on=date(2030, 2, 1))
+        report = assemble_ai_financial_review(
+            session, evaluated_on=date(2030, 2, 1), include_purchases=True
+        )
     assert report["sections"]["clean_returns"]["data"]["isin_summary"]
 
 
@@ -529,7 +532,7 @@ def test_current_fifo_export_matches_card(database):
         assert compact.status_code == 200, compact.text
     assert response.status_code == 200, response.text
     report = response.json()
-    assert report["schema_version"] == "3.24.0"
+    assert report["schema_version"] == "3.26.0"
     data = report["sections"]["clean_returns"]["data"]
     assert data["purchase_method"] == "fifo_clean_price_and_sales_without_payouts_v1"
     account = data["accounts"][0]
@@ -538,19 +541,19 @@ def test_current_fifo_export_matches_card(database):
     assert account["period"] == card_account["period"]
     actual = account["instruments"][0]["purchases"]
     expected = card_account["purchases"]
-    assert all("total" in row for row in expected)
-    assert all("total" not in row for row in actual)
+    assert [row["total"]["sell_fee_kopecks"] for row in actual] == ["900", "0"]
+    assert [row["total"]["result_kopecks"] for row in actual] == ["6800", "-5700"]
     assert [row["id"] for row in actual] == ["purchase-1", "purchase-2"]
     assert [
         {k: v for k, v in row.items() if k not in {"id", "return_context"}} for row in actual
-    ] == [
-        {k: v for k, v in row.items() if k not in {"id", "return_context", "total"}}
-        for row in expected
-    ]
+    ] == [{k: v for k, v in row.items() if k not in {"id", "return_context"}} for row in expected]
     assert [row["price_result_kopecks"] for row in actual] == ["8000", "-5000"]
     assert [row["return_fraction"] for row in actual] == ["0.8", "-0.25"]
     assert ACCOUNT not in canonical_json(report)
-    from hermes_finance.services.ai_financial_review import validate_ai_financial_review
+    from hermes_finance.services.ai_financial_review import (
+        AiFinancialReviewValidationError,
+        validate_ai_financial_review,
+    )
     from hermes_finance.services.ai_review_presentation import present_clean_returns
 
     assert data["purchase_details"] == "included"
@@ -560,9 +563,138 @@ def test_current_fifo_export_matches_card(database):
     assert "purchases" not in compact_data["accounts"][0]["instruments"][0]
     validate_ai_financial_review(compact_payload)
     validate_ai_financial_review(report)
+    # The previous schema rejects totals, but still validates the saved price-only format.
+    saved = response.json()
+    saved["$schema"] = saved["$schema"].replace("3.26.0", "3.24.0")
+    saved["schema_version"] = "3.24.0"
+    with pytest.raises(AiFinancialReviewValidationError):
+        validate_ai_financial_review(saved)
+    for row in saved["sections"]["clean_returns"]["data"]["accounts"][0]["instruments"][0][
+        "purchases"
+    ]:
+        del row["total"]
+    validate_ai_financial_review(saved)
     present_clean_returns(data, include_purchases=False)
     assert report == compact_payload
     assert snapshot(database) == before
+
+
+def test_pair_purchase_results_follow_current_rights_and_batch_two_issues(database, monkeypatch):
+    from unittest.mock import Mock
+
+    from test_ai_analysis_bundle_export import _forbid_sql_writes
+    from test_ai_spending_review_api import _read_zip
+    from test_source_instrument_returns_service import BOND, ISIN, save
+    from test_source_money_classifications_service import COUPON_SECURITY, DIVIDEND_SECURITY
+    from test_spending_diary import md_file, upload
+    from test_statement_import_broker_statement_provisional import _add_money
+
+    from hermes_finance.services import payout_reconciliation, purchase_rights
+    from hermes_finance.services.ai_financial_review import (
+        AiFinancialReviewValidationError,
+        validate_ai_financial_review,
+    )
+    from hermes_finance.services.instruments import create_instrument
+    from hermes_finance.services.security_reg_isin_mappings import set_mapping
+    from hermes_finance.services.source_money_classifications import choose_classification
+
+    with database.session_factory() as session:
+        create_instrument(session, name="Synthetic bond", instrument_type="bond", isin=BOND)
+        set_mapping(session, "1-01-99999-Z", ISIN)
+        set_mapping(session, "4B02-09-99999-Z-001P", BOND)
+
+    def payments(root):
+        dividend = DIVIDEND_SECURITY.replace("100 руб.", "13 руб.")
+        coupon = COUPON_SECURITY.replace("04.08.30", "22.04.30")
+        _add_money(root, "Перевод", dividend, "87", day="2030-04-25")
+        _add_money(root, "Перевод", coupon, "17", day="2030-04-25")
+
+    intake = save(
+        database,
+        stock=("0", "1", "0", "130"),
+        bond=("0", "1", "0", "1050"),
+        trades=((ISIN, "1", "100", "0", "3"), (BOND, "1", "1000", "0", "4")),
+        mutate=payments,
+    )
+    with database.session_factory() as session:
+        for row in session.scalars(select(SourceMoneyClassification)).all():
+            choose_classification(session, intake, row.source_reference, row.classification)
+        create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        upload(session, md_file(month="2030-04"), source="manual_md", month="2030-04")
+        session.commit()
+
+    path = database.database_path.with_suffix(".dividend-rights.json")
+    term = dict(
+        isin=ISIN,
+        credit_dates=["2030-04-25"],
+        record_date="2030-04-20",
+        unit_kopecks=10000,
+        source="https://example.org/private-cutoff",
+    )
+    before = snapshot(database)
+    url = "/api/export/ai-reviews/zip?"
+    with TestClient(create_app(database)) as client, _forbid_sql_writes(database.engine):
+
+        def table(report):
+            output = report["sections"]["clean_returns"]["data"]["purchase_results"]
+            return [dict(zip(output["columns"], row, strict=True)) for row in output["rows"]]
+
+        missing, _ = _read_zip(client.get(url + "overview=true"))
+        stock, bond = table(missing)
+        assert stock["reason"] == "rights" and stock["payout_rub"] is None
+        assert stock["result_rub"] is stock["return_percent"] is None
+        assert stock["buy_fee_rub"] == "3.00" and stock["price_result_rub"] == "30.00"
+        assert bond["result_rub"] == "63.00" and bond["payout_rub"] == "17.00"
+        path.write_text(json.dumps(dict(version="dividend_rights_rub_v1", dividends=[term])))
+        cards = [
+            client.get("/api/returns/instrument-card", params={"isin": isin}).json()
+            for isin in (ISIN, BOND)
+        ]
+        cash = Mock(wraps=payout_reconciliation._cash_rows)
+        monkeypatch.setattr(payout_reconciliation, "_cash_rows", cash)
+        monkeypatch.setattr(
+            purchase_rights, "_cash_rows", lambda *a, **kw: pytest.fail("per-ISIN read")
+        )
+        full, _ = _read_zip(client.get(url + "include_purchases=true"))
+        brief, _ = _read_zip(client.get(url + "overview=true"))
+        assert sum(bool(c.kwargs.get("whole_history")) for c in cash.call_args_list) == 2
+        (account,) = full["sections"]["clean_returns"]["data"]["accounts"]
+        for card, item in zip(cards, account["instruments"], strict=True):
+            source = card["accounts"][0]
+            assert account["account_ref"] == source["ai_account_ref"]
+            assert item["purchases"][0]["total"] == source["purchases"][0]["total"]
+        assert table(brief) == [
+            dict(
+                account_ref=account["account_ref"],
+                isin=ISIN,
+                date="2030-04-15",
+                closing_date="2030-04-30",
+                quantity="1",
+                remaining_quantity="1",
+                cost_rub="100.00",
+                result_rub="114.00",
+                return_percent="110.6796",
+                payout_rub="87.00",
+                buy_fee_rub="3.00",
+                sell_fee_rub="0.00",
+                price_result_rub="30.00",
+                reason=None,
+            ),
+            bond,
+        ]
+        for report in (brief, full):
+            assert term["source"] not in canonical_json(report)
+            assert ACCOUNT not in canonical_json(report)
+        path.write_text("{}")
+        invalid = client.get("/api/export/ai-financial-review/json?include_purchases=true").json()
+        instrument = invalid["sections"]["clean_returns"]["data"]["accounts"][0]["instruments"][0]
+        assert instrument["purchases"][0]["total"]["reason"] == "rights"
+    assert snapshot(database) == before
+    brief["sections"]["clean_returns"]["data"]["purchase_results"]["rows"][0].append("extra")
+    account["instruments"][0]["purchases"][0]["total"]["source"] = term["source"]
+    for report in (brief, full):
+        with pytest.raises(AiFinancialReviewValidationError):
+            validate_ai_financial_review(report)
 
 
 def test_v31_keeps_closed_purchase_when_open_valuation_is_unknown(database):
@@ -604,7 +736,7 @@ def test_v31_keeps_closed_purchase_when_open_valuation_is_unknown(database):
     assert [
         {k: v for k, v in row.items() if k not in {"id", "return_context"}} for row in rows
     ] == [
-        {k: v for k, v in row.items() if k not in {"id", "return_context", "total"}}
+        {k: v for k, v in row.items() if k not in {"id", "return_context"}}
         for row in card_account["purchases"]
     ]
     assert rows[0]["price_result_kopecks"] == "8000" and rows[0]["return_fraction"] == "0.8"
@@ -657,7 +789,7 @@ def test_v31_blank_nkd_keeps_the_statement_total_of_a_later_bond_purchase(databa
     assert [
         {k: v for k, v in row.items() if k not in {"id", "return_context"}} for row in rows
     ] == [
-        {k: v for k, v in row.items() if k not in {"id", "return_context", "total"}}
+        {k: v for k, v in row.items() if k not in {"id", "return_context"}}
         for row in account["purchases"]
     ]
     assert rows[0]["price_result_kopecks"] == "8000" and rows[0]["return_fraction"] == "0.8"
@@ -706,7 +838,7 @@ def test_v31_fifo_same_day_buys_sold_together_match_card(database):
     assert [
         {k: v for k, v in row.items() if k not in {"id", "return_context"}} for row in rows
     ] == [
-        {k: v for k, v in row.items() if k not in {"id", "return_context", "total"}}
+        {k: v for k, v in row.items() if k not in {"id", "return_context"}}
         for row in account["purchases"]
     ]
     assert [row["price_result_kopecks"] for row in rows] == ["5000", "-5000"]
@@ -1980,11 +2112,27 @@ def test_v36_fraction_presentation(value, expected):
 def test_v36_large_purchase_history_keeps_both_accounts_and_exact_totals():
     from copy import deepcopy
 
+    from hermes_finance.services.ai_review_overview import _purchase_results
     from hermes_finance.services.ai_review_presentation import present_clean_returns
 
     long_fraction = "0." + "1234567890" * 20
     exact_money = "900719925474099300"
-    purchase = {"return_fraction": long_fraction, "cost_kopecks": exact_money, "quantity": "1.25"}
+    purchase = {
+        "date": "2030-01-10",
+        "return_fraction": long_fraction,
+        "cost_kopecks": exact_money,
+        "quantity": "1.25",
+        "remaining_quantity": "1.25",
+        "price_result_kopecks": "-1",
+        "total": {
+            "payout_kopecks": "0",
+            "buy_fee_kopecks": "0",
+            "sell_fee_kopecks": "0",
+            "result_kopecks": "-1",
+            "return_fraction": "-0.0000005",
+            "reason": None,
+        },
+    }
     original = {
         "accounts": [
             {
@@ -1994,6 +2142,7 @@ def test_v36_large_purchase_history_keeps_both_accounts_and_exact_totals():
                     {
                         "pnl": {"value": exact_money},
                         "isin": f"RU{instrument:010d}",
+                        "closing_date": "2030-12-31",
                         "simple_return": {"value": long_fraction},
                         "xirr": {"value": None, "reason_codes": ["short_holding"]},
                         "purchases": [
@@ -2015,6 +2164,14 @@ def test_v36_large_purchase_history_keeps_both_accounts_and_exact_totals():
     print(f"2,400 synthetic purchase rows: {len(before)} / {len(detail)} / {len(after)} bytes")
     assert len(after) < len(before) / 10
     assert len(detail) < len(before)
+    table = _purchase_results(detailed["accounts"])
+    assert len(table["rows"]) == 2400
+    assert len(canonical_json(table).encode()) < len(detail) / 2
+    for index, ref in ((0, "source-account-1"), (1200, "source-account-2")):
+        row = dict(zip(table["columns"], table["rows"][index], strict=True))
+        assert row["account_ref"] == ref and row["isin"] == "RU0000000001"
+        assert row["result_rub"] == "-0.01" and row["return_percent"] == "-0.0001"
+        assert row["cost_rub"] == "9007199254740993.00"
     assert len(json.loads(after)["accounts"]) == 2
     for account in json.loads(detail)["accounts"]:
         for item in account["instruments"]:

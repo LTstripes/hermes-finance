@@ -16022,13 +16022,13 @@ keeps spending lines with no purchase lots. `include_purchases=true` selects
 `full`. The explicit `overview=true` option takes precedence over purchase
 and reference options. It selects `overview`, reducing the same validated
 snapshot to headline sections, amounts, coverage, limits and large purchases.
-It omits free-form snapshot notes, the expense ledger, trade and lot history,
+It omits free-form snapshot notes, the expense ledger, trade and lot details,
 full return records and the detailed catalogue. In the overview,
 `coverage.domains_scope=full_report` means that `coverage.domains`, warnings and
 field states describe the source report. `coverage.omitted_sections` names the
 sections removed by selection. Omission alone implies no zero or data gap.
 
-The overview keeps three projections in `sections.clean_returns.data`.
+The overview keeps four projections in `sections.clean_returns.data`.
 `monthly_activity` summarizes executions, deliveries and proven closures by account and instrument.
 `position_results` retains the source account, exact ISIN, dates, whether
 the position remained open at `closing_date`, valuation, P&L and its limits.
@@ -16040,6 +16040,17 @@ an unconfirmed delivery (`unconfirmed`) and a recorded delivery after that
 cutoff (`delivered_later`). Quantities on these
 rows do not increase or reduce the settled inventory at `as_of`. An empty
 list retains the trade coverage limits.
+
+`purchase_results` uses a single ordered `columns` array for all `rows`.
+Each row represents one observed purchase in full-report order. Join to
+`position_results` by the same file's `account_ref` and `isin`. Keep equal
+purchases separate. `date` is the execution date, `closing_date` the end of
+the account observation period. Quantities are units bought and still held.
+The table uses decimal strings in RUB (`*_rub`, two places) and percentage
+points (`return_percent`, at most four places, half-up). `reason` carries
+the same missing input as the lot total, or `zero_basis` when only the
+percentage is undefined because its denominator is zero. Missing rows do
+not establish zero purchases.
 
 POST adds the same reviewed comparison selection and revision.
 One read transaction builds both JSON files. Only the complete archive is
@@ -16190,9 +16201,9 @@ Existing 3.20 and 3.21 files retain their original price-source enum.
 ### Financial review composition and consumer constraints
 
 **Current generation** uses `GET /api/export/ai-financial-review/json` for
-the ordinary read-only `3.24.0` download. With a selected [index comparison](#c7-single-account-comparison),
+the ordinary read-only `3.26.0` download. With a selected [index comparison](#c7-single-account-comparison),
 POST to the same route with the same input and `revision`. This emits
-[`3.25.0`](schemas/ai_financial_review.v3_25.schema.json) with
+[`3.27.0`](schemas/ai_financial_review.v3_27.schema.json) with
 `sections.returns_summary.data.benchmark` containing the same backend comparison
 and a file-local `account_ref`. The report excludes raw CSV, revision, database
 and source account IDs. Recompute in the report snapshot and return 409 when
@@ -16204,10 +16215,29 @@ falls back to the ordinary report with a visible warning. Both routes validate t
 removed the detail fields, whereas `included` with a null instrument
 `purchases` means historical detail cannot be verified. Both modes retain
 account and instrument totals, periods, coverage, and unknowns. Position simple
-return, position and portfolio/account annual XIRR, and purchase-return
+return, position and portfolio/account annual XIRR, and purchase price-return
 fractions in the AI JSON are rounded half-up to at most six decimal places
-(1 = 100%); the saved/read-model values, kopecks, and quantities are unchanged.
+(1 = 100%). The saved values, kopecks and quantities are unchanged.
 This presentation precision is not applied to percentage-point TWRR or to prices.
+
+In both full downloads, `accounts[].instruments[].purchases[].total` copies
+the instrument card result (#1595), including its full `return_fraction`.
+The existing `purchase_method`, `return_context` and top-level lot
+`return_fraction` describe price alone. The separate `total` uses price
+result plus credited net coupons and dividends less the two transaction
+fees, divided by cost plus purchase fee for the holding period. A zero
+base leaves that fraction null even with a known monetary result.
+Both pairs preserve known components when the total is unavailable due to
+`history`, `rights`, `commission` or `valuation`. Never add these results
+to position or account P&L, or combine rates across accounts.
+
+For both pairs and the separate detailed report, read the same optional
+dividend terms as the card once per request. The snapshot cache key includes
+the parsed terms. Batch deposit evidence across issues per linked account,
+including receipts before the passive-income display boundary. The export
+omits source URLs, local paths, internal event keys and raw proof identities.
+This read imposes no import or Close requirements.
+
 The UI sends no `format_version`. That retired query parameter returns `422`
 (including an explicit `3.8.0`), with guidance on the applicable version.
 Omit the parameter. Validation occurs before assembly. The unsuffixed
@@ -16218,7 +16248,9 @@ No migration, provider refresh, cloud upload, LLM call or persisted export is ad
 
 **Schema name:** `hermes.finance.ai_financial_review`
 
-**Ordinary download schema** [`3.24.0`](schemas/ai_financial_review.v3_24.schema.json).
+**Ordinary download schema** [`3.26.0`](schemas/ai_financial_review.v3_26.schema.json).
+Saved [3.24.0](schemas/ai_financial_review.v3_24.schema.json) and
+[3.25.0](schemas/ai_financial_review.v3_25.schema.json) keep the price-only lot format.
 Earlier [3.22.0](schemas/ai_financial_review.v3_22.schema.json) and
 [3.23.0](schemas/ai_financial_review.v3_23.schema.json) retain their original contracts.
 Saved [3.18.0](schemas/ai_financial_review.v3_18.schema.json),

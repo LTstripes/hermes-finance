@@ -648,6 +648,11 @@ def _read_clean_account(
             views = [view for _, view, _ in selected]
     instruments = []
     disposals = {}
+    cash_by_isin = None
+    if include_purchases and card_rights is not None and isin is None:
+        from hermes_finance.services.payout_reconciliation import purchase_cash_by_isin
+
+        cash_by_isin = purchase_cash_by_isin(session, source.account_link)
     names = {} if disposals_only else _catalogue_names(session, source.instruments)
     accepted = accepted_executions(session, source.native_source_account or source_account)
     chain = None
@@ -802,6 +807,7 @@ def _read_clean_account(
                 source.account_link,
                 views,
                 card_rights,
+                cash_rows=cash_by_isin.get(row.isin, ()) if cash_by_isin is not None else None,
             )
         elif include_purchases:
             from hermes_finance.services.clean_purchase_returns import (

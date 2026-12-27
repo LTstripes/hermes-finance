@@ -137,7 +137,7 @@ def _at(document: dict[str, Any], path: tuple[str, ...]) -> dict[str, Any]:
 
 
 def test_every_v3_download_selects_its_original_schema():
-    for minor in range(16):
+    for minor in range(28):
         version = f"3.{minor}.0"
         assert _schema(version)["properties"]["schema_version"] == {"const": version}
 

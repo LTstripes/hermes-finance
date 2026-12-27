@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from hermes_finance.api.asset_result import _prices
 from hermes_finance.api.market_data import moscow_today
+from hermes_finance.api.returns_overall import _dividend_terms
 from hermes_finance.api.settings import session_for_request
 from hermes_finance.services.ai_financial_review import (
     COMPARISON_VERSION,
@@ -133,6 +134,7 @@ def _pair_response(
             session,
             prices=_prices(request),
             overview=overview,
+            card_rights=_dividend_terms(request) if overview or include_purchases else (),
             evaluated_on=moscow_today(request),
             include_purchases=include_purchases,
             benchmark_selection=selection,
@@ -175,6 +177,7 @@ def _download(
             prices=_prices(request),
             forecast_version=forecast_version,
             generated_at=generated_at,
+            card_rights=_dividend_terms(request) if include_purchases else (),
             benchmark_selection=selection,
             detailed_reference=detailed_reference,
             drop_threshold_percent=drop_threshold_percent,
