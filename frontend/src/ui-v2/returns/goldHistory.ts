@@ -75,6 +75,14 @@ export type GoldResult = {
 };
 export type GoldDecomposition = { realized_result: Metric; unrealized_result: Metric };
 export type GoldHistory = {
+  snapshot_review?: {
+    snapshot_date: string | null;
+    price_date: string | null;
+    can_extend: boolean;
+    snapshot_cost_kopecks: string | null;
+    fifo_cost_kopecks: string | null;
+    difference_kopecks: string | null;
+  };
   clean_decomposition?: GoldDecomposition;
   contract_version: typeof GOLD_VERSION;
   source_kind: "owner_manual_gold_history";

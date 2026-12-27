@@ -204,6 +204,58 @@ def economic_rows(database):
         }
 
 
+@pytest.mark.parametrize(
+    "grams, price_day, offer", [("9", 30, True), ("8", 30, False), ("9", 28, False)]
+)
+def test_review_only_offers_explicit_extension_for_current_quote_and_same_quantity(
+    source, grams, price_day, offer
+):
+    database, session, account_id, instrument_id, _ = source
+    payload = intent(source)
+    confirm(session, payload)
+    month = create_reporting_month(session, year=2033, month=4, snapshot_date=date(2033, 4, 30))
+    create_position_snapshot(
+        session,
+        reporting_month_id=month.id,
+        account_id=account_id,
+        instrument_id=instrument_id,
+        quantity=grams,
+        average_cost_per_unit="3000",
+        market_price_per_unit="3100",
+        price_date=date(2033, 4, price_day),
+    )
+    close_reporting_month(session, month.id)
+    before = economic_rows(database)
+    (old,) = gold.read_gold_histories(session, with_review=True)
+    assert old["snapshot_review"]["can_extend"] is offer
+    assert old["snapshot_review"]["difference_kopecks"] is None  # carried March quote
+    assert old["result"]["as_of_date"] == "2033-03-29"
+    assert old["declaration"]["covered_to"] == "2033-03-31"
+    if offer:
+        extended = dict(
+            payload,
+            expected_revision=1,
+            covered_to="2033-04-30",
+            current_quantity_date="2033-04-30",
+            change_reason="No activity",
+        )
+        gold.preview_gold_history(session, extended)
+        assert gold.read_gold_histories(session)[0]["revision"] == 1
+        confirm(session, extended, "confirm-synthetic-extension")
+        (updated,) = gold.read_gold_histories(session, with_review=True)
+        assert updated["result"]["as_of_date"] == "2033-04-30"
+        assert updated["events"] == old["events"]
+        assert updated["snapshot_review"] == {
+            "snapshot_date": "2033-04-30",
+            "price_date": "2033-04-30",
+            "can_extend": False,
+            "fifo_cost_kopecks": "2400000",
+            "snapshot_cost_kopecks": "2700000",
+            "difference_kopecks": "300000",
+        }
+    assert economic_rows(database) == before
+
+
 def test_preview_apply_readback_exact_bridge_and_closed_months_unchanged(source):
     database, session, *_ = source
     before = economic_rows(database)
