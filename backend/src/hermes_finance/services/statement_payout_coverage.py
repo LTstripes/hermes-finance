@@ -6,7 +6,7 @@ from collections import defaultdict
 from sqlalchemy import select
 
 from hermes_finance.database import snapshot_read_result
-from hermes_finance.persistence import CashBoundaryCoverage
+from hermes_finance.persistence import AppliedProviderPayout, CashBoundaryCoverage
 from hermes_finance.services.source_cash_coverage import (
     REVIEWED_CONTRACT,
     read_source_cash_coverage,
@@ -59,6 +59,25 @@ def _key(r, day, kind):
     return r.account_id, r.instrument_id, kind, r.currency, day.replace(day=1)
 
 
+def _event(row):
+    return row.account_id, row.provider_instrument_uid, row.event_kind, row.identity_key
+
+
+def _ambiguous(session, accounts):
+    # A correction can move the same coupon across a month (even outside
+    # this window). A previous coupon cannot vouch for either forecast.
+    terms = defaultdict(set)
+    for r in session.scalars(
+        select(AppliedProviderPayout).where(
+            AppliedProviderPayout.account_id.in_(accounts),
+            AppliedProviderPayout.provider == "t_invest",
+            AppliedProviderPayout.lifecycle == "active",
+        )
+    ):
+        terms[_event(r)].add((r.instrument_id, r.payment_date, r.currency, r.per_unit_amount))
+    return {event for event, observations in terms.items() if len(observations) > 1}
+
+
 def internal_forecasts(session, accounts, opening, closing, forecasts, income, net_receipts):
     """Do not guess a link. Prove the only realised event is inside the same account."""
     grouped = defaultdict(list)
@@ -68,6 +87,7 @@ def internal_forecasts(session, accounts, opening, closing, forecasts, income, n
     for r in income:
         posted[_key(r, r.event_date, r.flow_type)].append(r)
     result = set()
+    conflicts = None
     for key, rows in grouped.items():
         account, instrument, kind, currency, start = key
         if account not in accounts or currency != "RUB" or not instrument or len(posted[key]) != 1:
@@ -102,6 +122,15 @@ def internal_forecasts(session, accounts, opening, closing, forecasts, income, n
             )
             != 1
         ):
+            continue
+        if conflicts is None:
+            conflicts = snapshot_read_result(
+                session,
+                "performance_forecast_conflicts",
+                tuple(sorted(accounts)),
+                lambda: _ambiguous(session, accounts),
+            )
+        if _event(rows[0]) in conflicts:
             continue
         accepted = snapshot_read_result(
             session,

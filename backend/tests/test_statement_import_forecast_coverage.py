@@ -72,8 +72,9 @@ def test_provider_only_and_proved_internal_cash(monkeypatch, kind):
     forecast, cash, view = _case(monkeypatch, kind)
     repeated = Obj(**(vars(forecast) | {"id": 7}))
 
-    def reasons(accounts={3}, rows=None, cashrows=None, net={80}, start=OPEN, end=END):
-        responses = iter([[], [forecast, repeated] if rows is None else rows, [13]])
+    def reasons(accounts={3}, rows=None, cashrows=None, net={80}, start=OPEN, end=END, outside=()):
+        active = [forecast, repeated] if rows is None else rows
+        responses = iter([[], active, [*active, *outside], [13]])
         return _calendar_payout_reason_codes(
             Obj(scalars=lambda stmt: next(responses)),
             scope=PerformanceScope.ACCOUNT,
@@ -88,6 +89,10 @@ def test_provider_only_and_proved_internal_cash(monkeypatch, kind):
 
     blocked = {"not_computable_external_flows_incomplete"}
     assert not reasons()
+    later = Obj(**(vars(forecast) | {"id": 9, "payment_date": date(2030, 3, 1)}))
+    assert reasons(outside=[later]) == blocked
+    later.identity_key = "following"
+    assert not reasons(outside=[later])
     assert reasons(accounts=set()) == blocked
     assert reasons(net=set()) == blocked
     assert reasons(cashrows=()) == blocked
