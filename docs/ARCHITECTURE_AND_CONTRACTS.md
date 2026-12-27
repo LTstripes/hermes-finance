@@ -8396,7 +8396,7 @@ source-account set requires a fresh card and export before comparing them.
 
 The card may also show analytical `purchases` for a single source scope and EOD
 period. A supported FIFO result requires a proved zero opening position/value, complete source and
-quantity evidence, no redemption, current uniquely owned trades, and reconciled
+quantity evidence, current uniquely owned trades, and reconciled
 closing quantity. Each execution must precede or coincide with its actual
 settlement and delivery; both must fall within the period. Sales consume the
 earliest purchased remaining quantity first (FIFO). An ambiguous execution
@@ -8423,9 +8423,43 @@ value, result and percentage are unknown; observed sales remain at instrument
 level. Conflicting or duplicate identities do not establish separate purchases.
 An execution may precede the opening EOD when both its cash settlement and
 delivery are inside the selected period; preserve its actual execution date.
-This is Finance analysis, not broker tax accounting, and excludes payouts,
-fees, taxes and NKD. If no individual purchase can be proved, unsupported
-histories return `purchases=null`; underlying operations remain visible.
+These price-only figures exclude payouts, fees and taxes. Bond trade
+principal includes documented accrued interest (NKD) once. If no individual
+purchase can be proved, unsupported histories return `purchases=null` and
+underlying operations remain visible.
+
+Only the instrument card adds `purchases[].total` (#1595). A confirmed full
+redemption disposes of the remaining units and contributes to
+`sale_proceeds_kopecks`. The card adds credited net dividends and coupons
+(`payout_kopecks`) to the price result and deducts `buy_fee_kopecks` and
+`sell_fee_kopecks`, both positive costs or explicit zero. Sale commissions
+follow the same FIFO split and largest-remainder rule as proceeds. This
+excludes account-wide charges and taxes outside the credited payments.
+`result_kopecks` divided by principal plus purchase fee gives the holding-period
+`return_fraction` with no annualization. Amounts and fractions are strings.
+Unknown operands stay null. An unavailable result preserves known components
+and gives one `reason` (`history`, `commission`, `valuation`, or `rights`).
+The AI files retain their existing price-only contract and published figures.
+
+Allocation uses quantities actually delivered and still held at end of the
+record date in the same account and ISIN. For every credit the card checks
+the linked statement evidence, any active deposited-income revision and
+the coupon record date in the source text. Conflicts, missing dates or a
+quantity mismatch suppress allocation. Cumulative rounding in FIFO order
+preserves each receipt down to the kopeck. No entry is created or changed.
+
+An optional local sibling of the database (`finance.dividend-rights.json`
+for `finance.sqlite3`, up to 256 KiB) supports historical dividends missing
+the cutoff in those records. Version `dividend_rights_rub_v1` contains a
+`dividends` list. Each reviewed RUB dividend supplies its `isin`, ISO
+`record_date`, distinct ISO `credit_dates` for all its installments,
+positive integer `unit_kopecks` gross per share, and an HTTPS `source`
+reference. The app never accesses the URL. All dated credits must be
+unambiguous, gross must equal net plus withheld tax, and their combined
+gross must match the documented rate times the eligible shares. The file
+cannot override a conflicting date or quantity. Parsed terms participate
+in card cache identity. Missing or malformed files leave the card usable.
+The calculation has no effect on imports, close checks or tax accounting.
 The additive account-level card field is also present in AI report 3.1.0 with
 file-local purchase references. Earlier report versions retain their contracts.
 

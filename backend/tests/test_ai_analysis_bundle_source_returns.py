@@ -538,10 +538,15 @@ def test_current_fifo_export_matches_card(database):
     assert account["period"] == card_account["period"]
     actual = account["instruments"][0]["purchases"]
     expected = card_account["purchases"]
+    assert all("total" in row for row in expected)
+    assert all("total" not in row for row in actual)
     assert [row["id"] for row in actual] == ["purchase-1", "purchase-2"]
     assert [
         {k: v for k, v in row.items() if k not in {"id", "return_context"}} for row in actual
-    ] == [{k: v for k, v in row.items() if k not in {"id", "return_context"}} for row in expected]
+    ] == [
+        {k: v for k, v in row.items() if k not in {"id", "return_context", "total"}}
+        for row in expected
+    ]
     assert [row["price_result_kopecks"] for row in actual] == ["8000", "-5000"]
     assert [row["return_fraction"] for row in actual] == ["0.8", "-0.25"]
     assert ACCOUNT not in canonical_json(report)
@@ -599,7 +604,7 @@ def test_v31_keeps_closed_purchase_when_open_valuation_is_unknown(database):
     assert [
         {k: v for k, v in row.items() if k not in {"id", "return_context"}} for row in rows
     ] == [
-        {k: v for k, v in row.items() if k not in {"id", "return_context"}}
+        {k: v for k, v in row.items() if k not in {"id", "return_context", "total"}}
         for row in card_account["purchases"]
     ]
     assert rows[0]["price_result_kopecks"] == "8000" and rows[0]["return_fraction"] == "0.8"
@@ -652,7 +657,7 @@ def test_v31_blank_nkd_keeps_the_statement_total_of_a_later_bond_purchase(databa
     assert [
         {k: v for k, v in row.items() if k not in {"id", "return_context"}} for row in rows
     ] == [
-        {k: v for k, v in row.items() if k not in {"id", "return_context"}}
+        {k: v for k, v in row.items() if k not in {"id", "return_context", "total"}}
         for row in account["purchases"]
     ]
     assert rows[0]["price_result_kopecks"] == "8000" and rows[0]["return_fraction"] == "0.8"
@@ -701,7 +706,7 @@ def test_v31_fifo_same_day_buys_sold_together_match_card(database):
     assert [
         {k: v for k, v in row.items() if k not in {"id", "return_context"}} for row in rows
     ] == [
-        {k: v for k, v in row.items() if k not in {"id", "return_context"}}
+        {k: v for k, v in row.items() if k not in {"id", "return_context", "total"}}
         for row in account["purchases"]
     ]
     assert [row["price_result_kopecks"] for row in rows] == ["5000", "-5000"]

@@ -1,0 +1,142 @@
+"""Card only. One account, one issue, delivered shares and no persisted allocations."""
+
+from collections import defaultdict
+from decimal import ROUND_HALF_UP, Decimal, localcontext
+
+from hermes_finance.services.clean_purchase_returns import (
+    _allocate,
+    _fifo_purchase_price_contributions,
+    _observed_purchase_facts,
+    purchase_identity,
+)
+from hermes_finance.services.purchase_rights import purchase_rights
+
+
+def _fee(event):
+    # Principal includes NKD and excludes any fee embedded in the native amount.
+    # No account-level charge is assigned to an individual transaction.
+    if event.kind == "REDEMPTION":
+        return 0
+    fee = event.commission_kopecks
+    if not event.current or not event.counted or event.reason_codes or fee is None or fee < 0:
+        return None
+    links = [leg for leg in event.cash_legs if leg.role == "commission"]
+    if links and (len(links) != 1 or links[0].account_cash_kopecks != -fee):
+        return None
+    return fee
+
+
+def _sales(disposals):
+    consumed = defaultdict(list)
+    for event, parts in disposals:
+        keys, quantities = zip(*parts, strict=True)
+        fee = _fee(event)
+        shares = _allocate(fee, quantities, keys) if fee is not None else [None] * len(parts)
+        for (key, q), share in zip(parts, shares, strict=True):
+            consumed[purchase_identity(key)].append((event.depository_settlement_date, q, share))
+    return consumed
+
+
+def _income(rights, buys, sold):
+    if rights is None:
+        return None
+    payouts = dict.fromkeys(buys, 0)
+    for record, net, quantity in rights:
+        weights = []
+        for key, buy in buys.items():
+            units = buy.quantity_delta if buy.depository_settlement_date <= record else Decimal(0)
+            units -= sum(part for day, part, _ in sold[key] if day <= record)
+            if units < 0:
+                return None
+            weights.append(units)
+        total = sum(weights)
+        if not total or quantity is not None and quantity != total:
+            return None
+        # Cumulative rounding in the stable FIFO order conserves the receipt,
+        # including ties and sub-kopeck shares. No adjustment to a zero-weight lot.
+        previous = 0
+        cumulative = Decimal(0)
+        for key, units in zip(buys, weights, strict=True):
+            cumulative += units
+            next_amount = int((net * cumulative / total).to_integral_value(rounding=ROUND_HALF_UP))
+            payouts[key] += next_amount - previous
+            previous = next_amount
+    return payouts
+
+
+def _total(row, entry, exits, payout):
+    buy_fee = _fee(entry) if entry else None
+    remaining = row["remaining_quantity"]
+    proved = (
+        entry
+        and remaining is not None
+        and (entry.quantity_delta - sum(q for _, q, _ in exits) == Decimal(remaining))
+    )
+    sell_fee = (
+        sum(x for _, _, x in exits) if proved and all(x is not None for _, _, x in exits) else None
+    )
+    reason = result = fraction = None
+    if not proved or row["cost_kopecks"] is None or row["sale_proceeds_kopecks"] is None:
+        reason = "history"
+    elif "purchase_nkd_basis_unknown" in row["reason_codes"]:
+        reason = "history"
+    elif buy_fee is None or sell_fee is None:
+        reason = "commission"
+    elif row["value_kopecks"] is None:
+        reason = "valuation"
+    elif row["status"] != "supported" or row["reason_codes"] or row["price_result_kopecks"] is None:
+        reason = "history"
+    elif payout is None:
+        reason = "rights"
+    else:
+        result = int(row["price_result_kopecks"]) + payout - buy_fee - sell_fee
+        cost = int(row["cost_kopecks"]) + buy_fee
+        if cost:
+            with localcontext() as ctx:
+                ctx.prec = 60
+                fraction = format(Decimal(result) / cost, "f")
+    return {
+        "status": "unavailable" if reason else "supported",
+        "reason": reason,
+        "payout_kopecks": None if payout is None else str(payout),
+        "buy_fee_kopecks": None if buy_fee is None else str(buy_fee),
+        "sell_fee_kopecks": None if sell_fee is None else str(sell_fee),
+        "result_kopecks": None if result is None else str(result),
+        "return_fraction": fraction,
+    }
+
+
+def card_purchases(session, analysis, clean, isin, kind, link, views, terms):
+    disposals = []
+    fifo = _fifo_purchase_price_contributions(
+        analysis,
+        clean,
+        isin,
+        instrument_type=kind,
+        include_redemptions=bool(clean.redemption.value and not clean.redemption.reason_codes),
+        disposals=disposals,
+    )
+    if fifo is None:
+        rows = _observed_purchase_facts(analysis, isin, instrument_type=kind)
+        for row in rows or ():
+            row["total"] = _total(row, None, [], None)
+        return rows
+    rows = fifo[0]
+    orders = {
+        purchase_identity(e.event_key): e
+        for e in analysis.events
+        if e.kind == "BUY" and e.isin == isin
+    }
+    buys = {row["id"]: orders[row["id"]] for row in rows}
+    with localcontext() as ctx:
+        ctx.prec = 200
+        ctx.rounding = ROUND_HALF_UP
+        sold = _sales(disposals)
+        income = None
+        if all(row["remaining_quantity"] is not None for row in rows):
+            rights = purchase_rights(session, analysis, clean, isin, link, views, terms)
+            income = _income(rights, buys, sold)
+        for row in rows:
+            key = row["id"]
+            row["total"] = _total(row, buys[key], sold[key], income[key] if income else None)
+    return rows

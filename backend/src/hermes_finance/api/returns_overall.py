@@ -466,6 +466,15 @@ class InstrumentHistoryGap(DTO):
     reason: Literal["excluded_snapshots_only", "no_history"]
 
 
+def _dividend_terms(request: Request):
+    from hermes_finance.services.purchase_rights import dividend_terms
+
+    database = getattr(request.app.state, "database", None)
+    if database is None:
+        return ()
+    return dividend_terms(database.database_path.with_suffix(".dividend-rights.json"))
+
+
 @router.get(
     "/instrument-card",
     response_model=InstrumentCard | InstrumentHistoryGap,
@@ -478,12 +487,14 @@ def instrument_card(
     isin: Annotated[str, Query(pattern=r"^[A-Z]{2}[A-Z0-9]{9}[0-9]$")],
     basis: Literal["clean", "legacy"] = "clean",
     session: Session = Depends(session_for_request),
+    card_rights: tuple = Depends(_dividend_terms),
 ):
     no_store(response)
     if len(request.query_params.getlist("isin")) != 1:
         raise HTTPException(422, "returns_selection_invalid", headers={"Cache-Control": "no-store"})
-    reader = read_instrument_page if basis == "clean" else read_instrument_card
-    return read(reader, session, isin=isin)
+    if basis == "clean":
+        return read(read_instrument_page, session, isin=isin, card_rights=card_rights)
+    return read(read_instrument_card, session, isin=isin)
 
 
 class BenchmarkSource(DTO):

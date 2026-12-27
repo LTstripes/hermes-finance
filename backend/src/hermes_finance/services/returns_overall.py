@@ -1165,7 +1165,7 @@ class _MissingInstrumentHistory(LookupError):
     """The source index contains no row for this exact ISIN."""
 
 
-def read_instrument_page(session, isin):
+def read_instrument_page(session, isin, *, card_rights=()):
     """Use catalogue and snapshot membership only for presentation, never for P&L."""
     with source_read_snapshot(session):
         references = session.scalars(
@@ -1173,7 +1173,7 @@ def read_instrument_page(session, isin):
         ).all()
         reference = references[0] if len(references) == 1 else None
         try:
-            card = read_clean_instrument_card(session, isin)
+            card = read_clean_instrument_card(session, isin, card_rights=card_rights)
         except _MissingInstrumentHistory:
             # Only an explicit absence in the source index has this meaning.
             # A failed calculation or a bad request must remain an error.
@@ -1373,7 +1373,7 @@ def _card_quantity(card):
     }
 
 
-def read_clean_instrument_card(session, isin):
+def read_clean_instrument_card(session, isin, *, card_rights=()):
     """Keep original operations while using the overview's clean account periods."""
     from hermes_finance.services.clean_instrument_return import read_clean_overview
     from hermes_finance.services.investment_reconciliation import reconcile
@@ -1388,6 +1388,7 @@ def read_clean_instrument_card(session, isin):
             include_purchases=True,
             include_position_rates=True,
             include_position_results=True,
+            card_rights=card_rights,
         )
         ai_refs = {
             account["scope"]: f"source-account-{index}"

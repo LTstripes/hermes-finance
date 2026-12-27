@@ -44,7 +44,7 @@ def _cash_signature(key):
     return account, kind, day, net
 
 
-def _cash_rows(session, month_ids=None, account_id=None):
+def _cash_rows(session, month_ids=None, account_id=None, *, whole_history_isin=None):
     """Keep the ICF as the sole economic row even if revision evidence is missing."""
     flow, event, revision = InvestmentCashFlow, AppliedStatementEvent, AppliedStatementEventRevision
     latest = (
@@ -66,6 +66,8 @@ def _cash_rows(session, month_ids=None, account_id=None):
         query = query.where(flow.reporting_month_id.in_(month_ids))
     if account_id is not None:
         query = query.where(flow.account_id == account_id)
+        if whole_history_isin is not None:
+            return session.execute(query.where(Instrument.isin == whole_history_isin)).all()
         settings = session.get(AppSettings, APP_SETTINGS_ID)
         if settings and settings.passive_income_history_start_month:
             query = query.where(

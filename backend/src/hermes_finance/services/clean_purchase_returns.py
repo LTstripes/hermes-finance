@@ -212,7 +212,7 @@ def clean_weighted_holding_days(
 
 
 def _fifo_purchase_price_contributions(
-    analysis, clean, isin, *, instrument_type, include_redemptions=False
+    analysis, clean, isin, *, instrument_type, include_redemptions=False, disposals=None
 ):
     """FIFO price/sale contributions, exclusive of payouts and all costs.
 
@@ -482,6 +482,9 @@ def _fifo_purchase_price_contributions(
                     break
             if pending != 0:
                 return None
+            if disposals is not None:
+                # Preserve FIFO's exact split for dated entitlement and sale fees.
+                disposals.append((event, [(lot["key"], part) for lot, part in consumed]))
             shares = (
                 _allocate(
                     amount, [part for _, part in consumed], [lot["key"] for lot, _ in consumed]

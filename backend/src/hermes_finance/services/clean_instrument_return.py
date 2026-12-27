@@ -557,6 +557,7 @@ def read_clean_account(
     include_purchases=False,
     include_position_rates=False,
     include_position_results=False,
+    card_rights=None,
 ):
     from hermes_finance.database import snapshot_read_result
     from hermes_finance.services.source_monthly_returns import source_read_snapshot
@@ -573,6 +574,7 @@ def read_clean_account(
                 include_purchases,
                 include_position_rates,
                 include_position_results,
+                card_rights,
             ),
             lambda: _read_clean_account(
                 session,
@@ -583,6 +585,7 @@ def read_clean_account(
                 include_purchases=include_purchases,
                 include_position_rates=include_position_rates,
                 include_position_results=include_position_results,
+                card_rights=card_rights,
             ),
         )
 
@@ -612,6 +615,7 @@ def _read_clean_account(
     include_position_rates=False,
     include_position_results=False,
     disposals_only=False,
+    card_rights=None,
 ):
     """Return one exact source scope and period without saving an attestation."""
     from hermes_finance.services.investment_executions import (
@@ -786,7 +790,20 @@ def _read_clean_account(
                     unrealized_result=item["closing_value"].copy(),
                 )
             item["_position_inputs"] = rate_inputs
-        if include_purchases:
+        if include_purchases and card_rights is not None:
+            from hermes_finance.services.purchase_totals import card_purchases
+
+            item["purchases"] = card_purchases(
+                session,
+                purchase_analysis,
+                clean,
+                row.isin,
+                row.instrument_type,
+                source.account_link,
+                views,
+                card_rights,
+            )
+        elif include_purchases:
             from hermes_finance.services.clean_purchase_returns import (
                 clean_purchase_price_contributions,
             )
@@ -816,6 +833,7 @@ def read_clean_overview(
     include_purchases=False,
     include_position_rates=False,
     include_position_results=False,
+    card_rights=None,
 ):
     """Read each source account's outer saved period in one source snapshot."""
     from hermes_finance.services.returns_view import _accounts, _source_scopes
@@ -849,6 +867,7 @@ def read_clean_overview(
                         include_purchases=include_purchases,
                         include_position_rates=include_position_rates,
                         include_position_results=include_position_results,
+                        card_rights=card_rights,
                     ),
                 }
             )
