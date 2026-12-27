@@ -181,8 +181,8 @@ def closed_cash_history(analysis, proofs, isin, native_account):
     }
 
 
-def _can_carry(session, link, isin, kind, analysis, trades, last_delivery):
-    """Check the account and the actual executions before extending a printed zero."""
+def _supports_closure(session, link, isin, kind, analysis, trades, last_delivery, *, carry):
+    """Contradictions veto both proofs. Only a carried zero requires accepted trades."""
     from sqlalchemy import select
 
     from hermes_finance.database import snapshot_read_result
@@ -194,27 +194,28 @@ def _can_carry(session, link, isin, kind, analysis, trades, last_delivery):
     )
     from hermes_finance.services.investment_reconciliation import exact_instruments
 
-    if not link or link["status"] != "linked":
-        return False
-    account = link["financial_account_id"]
+    if not link:
+        return not carry
     native = link["source_account_id"]
     accepted = accepted_executions(session, native).get(isin, ())
-    identities = {identity for identity, _, _ in accepted}
-    if (
-        any(
+    if carry:
+        identities = {identity for identity, _, _ in accepted}
+        if any(
             e.native_source_account != native or e.native_identity not in identities for e in trades
+        ):
+            return False
+    end = analysis.closing_date.isoformat()
+    if guard_execution_coverage(analysis, isin, accepted) is not analysis or any(
+        core["trade_time"][:10] <= end
+        and (
+            evidence["lifecycle"] != "settled" or (evidence.get("depo_settlement_date") or "") > end
         )
-        or guard_execution_coverage(analysis, isin, accepted) is not analysis
-        or any(
-            core["trade_time"][:10] <= analysis.closing_date.isoformat()
-            and (
-                evidence["lifecycle"] != "settled"
-                or (evidence.get("depo_settlement_date") or "") > analysis.closing_date.isoformat()
-            )
-            for _, core, evidence in accepted
-        )
+        for _, core, evidence in accepted
     ):
         return False
+    if link["status"] != "linked":
+        return not carry
+    account = link["financial_account_id"]
 
     def observations():
         exact, _, _ = exact_instruments(session, {i.id: i for i in list_instruments(session)})
@@ -243,12 +244,18 @@ def _can_carry(session, link, isin, kind, analysis, trades, last_delivery):
         session, "closed_inventory_observations", account, observations
     )
     instrument = catalogue.get(isin)
+    if any(
+        (key is None or instrument and key == instrument[0])
+        and analysis.opening_date < day <= analysis.closing_date
+        for key, day in movements
+    ):
+        return False
+    # Reconciliation checks snapshots separately from the result of a full round trip.
+    if not carry:
+        return True
     if not instrument or instrument[1:] != ("RUB", kind):
         return False
     return not any(
-        key in (None, instrument[0]) and analysis.opening_date < day <= analysis.closing_date
-        for key, day in movements
-    ) and not any(
         key == instrument[0] and last_delivery <= day <= analysis.closing_date for key, day in held
     )
 
@@ -407,7 +414,7 @@ def infer_closed_position(analysis, views, isin, kind, *, session=None, link=Non
         context.prec = 200
         for view in views:
             # A deferred buy can be absent from both cash and delivery events.
-            if carry and any(
+            if any(
                 t["core"]["isin"] == isin
                 and t["core"]["trade_time"][:10] <= end.isoformat()
                 and t.get("identity") not in delivered
@@ -456,9 +463,8 @@ def infer_closed_position(analysis, views, isin, kind, *, session=None, link=Non
                 ):
                     return analysis
 
-    if carry and (
-        not printed_zero
-        or not _can_carry(session, link, isin, kind, analysis, trades, last_delivery)
+    if (carry and not printed_zero) or not _supports_closure(
+        session, link, isin, kind, analysis, trades, last_delivery, carry=carry
     ):
         return analysis
 

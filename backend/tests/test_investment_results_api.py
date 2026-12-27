@@ -856,6 +856,65 @@ def test_archived_only_after_proved_disposal_without_any_period_activity(databas
     assert snapshot(database) == before
 
 
+@pytest.mark.parametrize("printed", [True, False])
+@pytest.mark.parametrize("case", ["balanced", "transfer", "deferred", "other_account"])
+def test_zero_to_zero_sale_requires_no_later_movement_for_current_and_archived_closure(
+    database, case, printed
+):
+    xml = _xml([(9, "2", "200"), (10, "-2", "220")], closing=("0", "0"))
+    if not printed:
+        root = ET.fromstring(xml)
+        root.find(".//m:active_type/m:Details_Collection", NS).remove(
+            root.find(".//m:Details[@ISIN1]", NS)
+        )
+        xml = ET.tostring(root, encoding="utf-8")
+    with database.session_factory() as session:
+        _accept(session, xml)
+
+    def delayed_buy(root):
+        root.find(".//m:Details[@trade_no]", NS).attrib.update(
+            trade_no="10000000003\n2000000003",
+            Price="100",
+            save_settlement_date="03.07.2030",
+            save_depo_settlement_date="04.07.2030",
+            settlement_time="03.07.2030 10:00:00",
+        )
+
+    save(
+        database,
+        5,
+        stock=None,
+        bond=None,
+        trades=((ISIN, "1", "100", "0", "0"),) if case == "deferred" else (),
+        mutate=delayed_buy if case == "deferred" else None,
+    )
+    save(database, 6, stock=None, bond=None, trades=())
+    with database.session_factory() as session:
+        may = _month(session, 5)
+        if case in {"transfer", "other_account"}:
+            create_in_kind_movement(
+                session,
+                reporting_month_id=may.id,
+                event_date=date(2030, 5, 20),
+                movement_kind="external_in",
+                destination_account_id=1 if case == "transfer" else _second_account(session),
+                instrument_id=1,
+                quantity="1",
+            )
+        may.status = _month(session, 6).status = "closed"
+        session.commit()
+    proved = case in {"balanced", "other_account"}
+    with TestClient(create_app(database)) as client:
+        june, quarter = _read(client, 2, months=[1, 3], scope="account:1")
+        for window in (quarter, june):
+            (paper,) = window["instruments"]
+            assert paper["closed"] is (True if proved else None)
+            assert paper["archived"] == (proved and window is june)
+        assert _known(quarter, "price_change") == ("2000" if proved else None)
+    account = _card(database)["accounts"][0]
+    assert account["reconciliation"]["closing_basis"] == ("proved_closed" if proved else "unknown")
+
+
 @pytest.mark.parametrize(
     "case", ["confirmed", "unidentified", "assumed_fee", "issue", "late_dividend"]
 )
