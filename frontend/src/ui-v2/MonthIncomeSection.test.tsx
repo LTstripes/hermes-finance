@@ -274,7 +274,7 @@ function renderSection(
         <Harness month={month} refresh={options.refresh} onDirty={onDirty} onRefresh={onRefresh} />
       </QueryClientProvider>,
     );
-  return { ...view, onDirty, onRefresh, rerenderWithMonth };
+  return { ...view, client, onDirty, onRefresh, rerenderWithMonth };
 }
 
 /** formatMoney separates groups with NBSP; testing-library string matchers do not normalize it. */
@@ -287,6 +287,16 @@ function baseCreateMock() {
   const implementation = vi.mocked(createIncome).getMockImplementation();
   if (!implementation) throw new Error("createIncome base mock is missing");
   return implementation;
+}
+
+function delayNextCreate() {
+  const gate = deferred<void>();
+  const create = baseCreateMock();
+  vi.mocked(createIncome).mockImplementationOnce(async (payload) => {
+    await gate.promise;
+    return create(payload);
+  });
+  return gate.resolve;
 }
 
 /** Resolves once the section finished loading its canonical data. */
@@ -476,6 +486,81 @@ describe("native month editor income leaf", () => {
     });
   });
 
+  it("saves cashback without sending an empty salary PUT when a salary appeared after load", async () => {
+    renderSection();
+    const section = await readySection();
+    expect(within(section).getByLabelText("Зарплата до вычета налогов")).toHaveValue("");
+    const salary = entry({ id: 11, income_type: "salary", net_amount: money("87000.00") });
+    store.push(salary);
+    await editAndSave(section, "Кэшбэк (не пассивный доход)", "300");
+
+    expect(await within(section).findByText("Доходы сохранены и подтверждены.")).toBeVisible();
+    expect(replaceSalaryIncome).not.toHaveBeenCalled();
+    expect(createIncome).toHaveBeenCalledTimes(1);
+    expect(createIncome).toHaveBeenCalledWith(expect.objectContaining({ income_type: "cashback" }));
+    expect(store).toContainEqual(salary);
+    expect(within(section).getByLabelText("Фактическая зарплата после налогов")).toHaveValue(
+      formatMoneyInput("87000.00"),
+    );
+  });
+
+  it("keeps refetched salary and bonus amounts while cashback is dirty", async () => {
+    store = [
+      entry({ id: 11, income_type: "salary", net_amount: money("100.00") }),
+      entry({ id: 12, income_type: "bonus", net_amount: money("20.00") }),
+    ];
+    const { client } = renderSection();
+    const section = await readySection();
+    const user = userEvent.setup();
+    await user.type(within(section).getByLabelText("Кэшбэк (не пассивный доход)"), "300");
+    store[0] = {
+      ...store[0],
+      gross_amount: money("200.00"),
+      tax_amount: money("26.00"),
+      net_amount: money("174.00"),
+    };
+    store[1] = { ...store[1], net_amount: money("50.00") };
+    await client.refetchQueries({ queryKey: ["month-income", draft.id] });
+    // The calculation appears once the refreshed gross is known, while the draft stays put.
+    await within(section).findByText(moneyText(formatMoney("13000.00")));
+    const net = within(section).getByLabelText("Фактическая зарплата после налогов");
+    expect(net).toHaveValue(formatMoneyInput("100.00"));
+    await user.click(within(section).getByRole("button", { name: "Сохранить доходы" }));
+
+    expect(await within(section).findByText("Доходы сохранены и подтверждены.")).toBeVisible();
+    expect(replaceSalaryIncome).not.toHaveBeenCalled();
+    expect(updateIncome).not.toHaveBeenCalled();
+    expect(net).toHaveValue(formatMoneyInput("174.00"));
+    expect(within(section).getByLabelText("Премия")).toHaveValue(formatMoneyInput("50.00"));
+  });
+
+  it("leaves copied zero salary and bonus pending when only cashback changes", async () => {
+    store = [
+      entry({ id: 11, income_type: "salary", actual_fact_origin: "clone_template_v1" }),
+      entry({
+        id: 12,
+        income_type: "bonus",
+        actual_fact_origin: "clone_template_v1",
+        gross_amount: money("500.00"),
+        tax_amount: money("65.00"),
+        net_amount: money("435.00"),
+      }),
+    ];
+    const originals = store.map(cloneEntry);
+    renderSection();
+    const section = await readySection();
+    await editAndSave(section, "Кэшбэк (не пассивный доход)", "300");
+
+    expect(await within(section).findByText(/Остались неподтверждённые доходы/)).toBeVisible();
+    expect(
+      within(section).getByRole("button", { name: "Подтвердить без изменений" }),
+    ).toBeEnabled();
+    expect(replaceSalaryIncome).not.toHaveBeenCalled();
+    expect(updateIncome).not.toHaveBeenCalled();
+    expect(deleteIncome).not.toHaveBeenCalled();
+    expect(store).toEqual(expect.arrayContaining(originals));
+  });
+
   it("rejects invalid money before any write", async () => {
     const { onDirty } = renderSection();
     const section = await readySection();
@@ -529,7 +614,7 @@ describe("native month editor income leaf", () => {
   });
 
   it("keeps a failed save visible without claiming success", async () => {
-    vi.mocked(replaceSalaryIncome).mockRejectedValueOnce(new Error("save failed"));
+    vi.mocked(createIncome).mockRejectedValueOnce(new Error("save failed"));
     const { onDirty } = renderSection();
     const section = await readySection();
     await editAndSave(section, "Премия", "5000");
@@ -559,8 +644,7 @@ describe("native month editor income leaf", () => {
   });
 
   it("does not run a second write from a repeat click while saving", async () => {
-    const gate = deferred<IncomeEntry | null>();
-    vi.mocked(replaceSalaryIncome).mockImplementation(() => gate.promise);
+    const resumeCreate = delayNextCreate();
     renderSection();
     const section = await readySection();
     const user = userEvent.setup();
@@ -569,17 +653,17 @@ describe("native month editor income leaf", () => {
 
     expect(await within(section).findByRole("button", { name: "Сохраняем…" })).toBeDisabled();
     fireEvent.click(within(section).getByRole("button", { name: "Сохраняем…" }));
-    gate.resolve(null);
+    resumeCreate();
 
     expect(
       await within(section).findByText("Доходы сохранены и подтверждены."),
     ).toBeInTheDocument();
-    expect(replaceSalaryIncome).toHaveBeenCalledTimes(1);
+    expect(replaceSalaryIncome).not.toHaveBeenCalled();
     expect(createIncome).toHaveBeenCalledTimes(1);
   });
 
   it("reports the canonical closed-month conflict without a false success", async () => {
-    vi.mocked(replaceSalaryIncome).mockRejectedValueOnce(
+    vi.mocked(createIncome).mockRejectedValueOnce(
       new ApiClientError(409, {
         code: "conflict",
         message: "month was closed concurrently",
@@ -615,8 +699,7 @@ describe("native month editor income leaf", () => {
   });
 
   it("drops pending edits and stale confirmations when another month is selected", async () => {
-    const gate = deferred<IncomeEntry | null>();
-    vi.mocked(replaceSalaryIncome).mockImplementation(() => gate.promise);
+    const resumeCreate = delayNextCreate();
     const view = renderSection();
     const section = await readySection();
     const user = userEvent.setup();
@@ -627,8 +710,9 @@ describe("native month editor income leaf", () => {
     view.rerenderWithMonth(nextMonth);
     await waitFor(() => expect(view.onDirty.mock.calls.at(-1)).toEqual(["income", false]));
 
-    gate.resolve(null);
-    await waitFor(() => expect(createIncome).toHaveBeenCalledTimes(1));
+    resumeCreate();
+    await waitFor(() => expect(store).toHaveLength(1));
+    expect(createIncome).toHaveBeenCalledTimes(1);
     expect(createIncome).toHaveBeenCalledWith(expect.objectContaining({ reporting_month_id: 7 }));
     const reloaded = await readySection();
     await waitFor(() => expect(within(reloaded).getByLabelText("Премия")).toHaveValue(""));
