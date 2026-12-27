@@ -106,7 +106,7 @@ def _total(row, entry, exits, payout):
     }
 
 
-def card_purchases(session, analysis, clean, isin, kind, link, views, terms):
+def card_purchases(session, analysis, clean, isin, kind, link, views, terms, *, cash_rows=None):
     disposals = []
     fifo = _fifo_purchase_price_contributions(
         analysis,
@@ -135,7 +135,9 @@ def card_purchases(session, analysis, clean, isin, kind, link, views, terms):
         sold = _sales(disposals)
         income = None
         if all(row["remaining_quantity"] is not None for row in rows):
-            rights = purchase_rights(session, analysis, clean, isin, link, views, terms)
+            rights = purchase_rights(
+                session, analysis, clean, isin, link, views, terms, cash_rows=cash_rows
+            )
             income = _income(rights, buys, sold)
         for row in rows:
             key = row["id"]

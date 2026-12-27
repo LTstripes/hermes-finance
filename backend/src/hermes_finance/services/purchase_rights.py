@@ -101,7 +101,7 @@ def _reviewed_counts(terms, isin, payments):
     return confirmed
 
 
-def purchase_rights(session, analysis, clean, isin, link, views, terms):
+def purchase_rights(session, analysis, clean, isin, link, views, terms, *, cash_rows=None):
     """Join dated source facts. Neither a forecast nor a payment date proves a cutoff."""
     if clean.payouts.status != "supported" or clean.payouts.value is None:
         return None
@@ -113,9 +113,11 @@ def purchase_rights(session, analysis, clean, isin, link, views, terms):
     deposits = defaultdict(list)
     # Earlier depository statements still identify rights even when the owner's
     # passive-income chart starts later. Never compare different accounts.
-    for row in _cash_rows(
-        session, account_id=link["financial_account_id"], whole_history_isin=isin
-    ):
+    if cash_rows is None:
+        cash_rows = _cash_rows(
+            session, account_id=link["financial_account_id"], whole_history_isin=isin
+        )
+    for row in cash_rows:
         f, _, instrument, _, _ = row
         if (
             f.account_id == link["financial_account_id"]
