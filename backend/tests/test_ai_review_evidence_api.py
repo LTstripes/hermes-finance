@@ -65,6 +65,7 @@ def test_cashback_boundary_and_explicit_refund_survive_reexport(db):
             csv_file(
                 credit,
                 credit | {"merchant": "Возврат за покупку"},
+                credit | {"merchant": "Перевод по СБП", "amount": "45"},
                 credit | {"category": "Прочие доходы", "amount": "12"},
                 credit | {"merchant": "Магазин", "comment": "ВОЗВРАТ ПОКУПКИ", "amount": "18"},
                 bank_row(amount="17", operationDate="25.10.2030", transactionDate="26.10.2030"),

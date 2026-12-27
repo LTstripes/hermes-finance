@@ -35,10 +35,7 @@ def _cashback(session, months):
     # Include statement-only months. A December operation can post in January.
     # A transfer marked "not spending" still isn't evidence of a reward.
     credits = {
-        key: bank_receipts(
-            [r for r in history.window.operations[key] if r["reason"] != "transfer_decision"],
-            history.month(key)["operations"],
-        )
+        key: bank_receipts(history.window.operations[key], history.month(key)["operations"])
         for key in history.months
     }
     checks, pairs = cashback_candidates(credits, records)
