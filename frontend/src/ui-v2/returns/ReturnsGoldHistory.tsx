@@ -407,6 +407,12 @@ export function ReturnsGoldHistory({
             clean={cleanResult}
             decomposition={current.clean_decomposition}
           />
+          {review?.quantity_conflict && (
+            <p className={styles.notice}>
+              Вес по сделкам отличается от снимка. Для сравнения себестоимости сверь остаток на дату
+              оценки.
+            </p>
+          )}
           {review?.difference_kopecks != null && (
             <p className={review.difference_kopecks === "0" ? styles.muted : styles.notice}>
               Себестоимость остатка на {formatDate(current.result.as_of_date)} по снимку{" "}

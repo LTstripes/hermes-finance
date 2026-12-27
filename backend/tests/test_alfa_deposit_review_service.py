@@ -12,6 +12,7 @@ from hermes_finance.services.alfa_deposit_review import (
     reconcile_deposit,
     reconcile_rollover,
 )
+from hermes_finance.services.alfa_interest_review import review_interest
 
 START = date(2030, 4, 1)
 PAYOUT = "Выплата проц по деп.№ TEST01 от 01.04.2030;Проц ставка 10.25"
@@ -164,6 +165,13 @@ def test_unverified_evidence_does_not_become_income_or_opening(merchant):
 
 
 def test_zero_rate_conflicts_and_reversal():
+    reversed_credit = movement(2, 100, SAVINGS, category="Накопления", comment="Сторно процентов")
+    assert classify_deposit_row(reversed_credit) is None
+    assert review(reversed_credit, deposit_type="savings").interest_kopecks is None
+    with pytest.raises(ValueError):
+        review_interest(
+            [reversed_credit], START, True, [dict(line=2, paid_on="2030-04-02", amount_kopecks=100)]
+        )
     savings = movement(2, 100, SAVINGS, category="Накопления")
     undo = movement(3, -100, "Сторно", category="Накопления")
     assert review(savings, undo, deposit_type="savings").interest_kopecks is None

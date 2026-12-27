@@ -53,6 +53,20 @@ def _credit(row: SpendingOperation, month: str) -> SberCredit | None:
     return SberCredit(kind, day, -row.amount_kopecks)
 
 
+def salary_history_credits(session: Session, year: int, first: int, through: int):
+    """One query for earlier months in the configured salary window."""
+    if through < first:
+        return []
+    rows = session.scalars(
+        select(SpendingOperation).where(
+            SpendingOperation.month.between(f"{year:04}-{first:02}", f"{year:04}-{through:02}"),
+            SpendingOperation.source == "sber_pdf",
+            SpendingOperation.kind == "income",
+        )
+    )
+    return [credit for row in rows if (credit := _credit(row, row.month)) is not None]
+
+
 def sber_credits(session: Session, month_id: int) -> list[SberCredit] | None:
     """None denotes no original. An empty list denotes no recognised credits."""
     period = get_reporting_month(session, month_id)

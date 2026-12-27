@@ -137,6 +137,52 @@ def test_payroll_zero_provenance_and_opening_context(client, origin, state, chec
     assert client.get(f"/api/incomes/payroll/{feb}").json()["year_basis"] == "salary_only"
 
 
+@pytest.mark.parametrize(
+    "kind,amount,basis",
+    [
+        ("salary", 8700, "salary_only"),
+        ("salary", 8000, "needs_review"),
+        ("bonus", 300, "needs_review"),
+        ("vacation", 8700, "needs_review"),
+    ],
+)
+def test_year_keeps_prior_bank_warning_until_context_boundary(
+    client, monkeypatch, kind, amount, basis
+):
+    from hermes_finance.services.sber_income import SberCredit
+
+    with client.app.state.database.session_factory() as session:
+        for n, day in ((1, 31), (2, 28)):
+            m = create_reporting_month(
+                session, year=2031, month=n, snapshot_date=date(2031, n, day)
+            )
+            create_income_entry(
+                session,
+                reporting_month_id=m.id,
+                income_type=IncomeType.SALARY,
+                name="Synthetic",
+                gross_amount="100",
+                tax_amount="13",
+                net_amount="87",
+            )
+            if n == 1:
+                m.status = "closed"
+                session.commit()
+        feb = m.id
+    monkeypatch.setattr(
+        "hermes_finance.services.payroll.salary_history_credits",
+        lambda session, year, first, end: (
+            [SberCredit(kind, date(2031, 1, 10), amount)] if first <= 1 <= end else []
+        ),
+    )
+    assert client.get(f"/api/incomes/payroll/{feb}").json()["year_basis"] == basis
+    with client.app.state.database.session_factory() as session:
+        upsert_salary_tax_year_context(
+            session, tax_year=2031, effective_from_month=2, opening_taxable_gross="100"
+        )
+    assert client.get(f"/api/incomes/payroll/{feb}").json()["year_basis"] == "salary_only"
+
+
 def test_salary_tax_incomplete_error_has_contract_code(client: TestClient) -> None:
     month = client.post(
         "/api/months",

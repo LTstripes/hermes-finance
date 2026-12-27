@@ -249,6 +249,7 @@ test("an explicit extension previews the prior trades and requires a separate sa
     snapshot_date: "2044-04-30",
     price_date: "2044-04-30",
     can_extend: true,
+    quantity_conflict: false,
     snapshot_cost_kopecks: "510000",
     fifo_cost_kopecks: "500000",
     difference_kopecks: "10000",

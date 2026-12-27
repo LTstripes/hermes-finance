@@ -452,10 +452,19 @@ def _snapshot_review(rows, declaration, valuation, result, decomposition):
     )
     manual = fifo = difference = None
     unrealized = decomposition["unrealized_result"]["value"]
+    quantity_conflict = bool(
+        valuation
+        and valuation["snapshot_date"] == result["as_of_date"]
+        and result["calculated_quantity"] is not None
+        and Decimal(valuation["quantity"]) != Decimal(result["calculated_quantity"])
+    )
     if valuation and result["valuation_kopecks"] is not None and unrealized is not None:
         holding = next(p for p, _ in rows if p.id == valuation["snapshot_id"])
         if (
             holding.historical_instrument_type == "gold"
+            and result["valuation_basis"] == "saved_snapshot_quote"
+            and result["calculated_quantity"] is not None
+            and holding.quantity == Decimal(result["calculated_quantity"])
             and holding.quantity > 0
             and valuation["price_date"] == result["as_of_date"] == valuation["snapshot_date"]
         ):
@@ -467,6 +476,7 @@ def _snapshot_review(rows, declaration, valuation, result, decomposition):
         "snapshot_date": latest[1].snapshot_date.isoformat() if latest else None,
         "price_date": latest[0].price_date.isoformat() if latest else None,
         "can_extend": can_extend,
+        "quantity_conflict": quantity_conflict,
         "snapshot_cost_kopecks": str(manual) if manual is not None else None,
         "fifo_cost_kopecks": str(fifo) if fifo is not None else None,
         "difference_kopecks": str(difference) if difference is not None else None,

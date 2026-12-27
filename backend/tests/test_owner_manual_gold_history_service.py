@@ -249,6 +249,7 @@ def test_review_only_offers_explicit_extension_for_current_quote_and_same_quanti
             "snapshot_date": "2033-04-30",
             "price_date": "2033-04-30",
             "can_extend": False,
+            "quantity_conflict": False,
             "fifo_cost_kopecks": "2400000",
             "snapshot_cost_kopecks": "2700000",
             "difference_kopecks": "300000",
@@ -566,6 +567,17 @@ def test_multiple_purchases_allow_total_but_not_unproved_cost_allocation(source)
     assert result["realized_result_kopecks"] is None
     assert result["unrealized_result_kopecks"] is None
     assert result["decomposition_reason_codes"] == ["gold_cost_allocation_unproven"]
+
+
+def test_exited_gold_does_not_compare_zero_cost_to_nonzero_holding(source):
+    payload = intent(source, current_quantity="0")
+    payload["events"][1].update(grams="12", amount_rub="40000.00")
+    confirm(source[1], payload)
+    (history,) = gold.read_gold_histories(source[1], with_review=True)
+    review = history["snapshot_review"]
+    assert review["quantity_conflict"]
+    assert review["fifo_cost_kopecks"] is review["difference_kopecks"] is None
+    assert not review["can_extend"]
 
 
 def test_fully_exited_gold_without_snapshot_uses_affirmative_zero_grams(source):

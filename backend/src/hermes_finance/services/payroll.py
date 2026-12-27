@@ -12,7 +12,7 @@ from hermes_finance.services.diary_analysis import _fact, rub
 from hermes_finance.services.reporting_months import get_reporting_month
 from hermes_finance.services.salary import salary_tax_snapshot_for_month
 from hermes_finance.services.salary_tax_context import get_salary_tax_year_context
-from hermes_finance.services.sber_income import sber_credits
+from hermes_finance.services.sber_income import salary_history_credits, sber_credits
 
 
 def _components(rows, bank=None):
@@ -24,6 +24,19 @@ def _components(rows, bank=None):
     }
     basis, check = _payroll_basis({**facts, "bank_salary": {"amount": bank}})
     return dict(**facts, salary_net_basis=basis, payroll_check=check)
+
+
+def _bank_salary(credits):
+    payments = [c.kopecks for c in credits if c.kind in {"salary", "advance", "vacation"}]
+    return rub(sum(payments)) if payments else None
+
+
+def _review(facts, credits):
+    return (
+        facts["payroll_check"] != "aligned"
+        or facts["salary_net_basis"] == "bank_differs"
+        or any(c.kind in {"annual_bonus", "bonus", "vacation"} for c in credits)
+    )
 
 
 def read_payroll(session: Session, month_id: int) -> dict:
@@ -54,28 +67,26 @@ def read_payroll(session: Session, month_id: int) -> dict:
                 has_bonus = True
 
         credits = sber_credits(session, month_id)
-        bank = [c.kopecks for c in credits or () if c.kind in {"salary", "advance", "vacation"}]
-        bank_salary = rub(sum(bank)) if bank else None
+        bank_salary = _bank_salary(credits or ())
         facts = _components(salaries[month.month], bank_salary)
         snapshot = salary_tax_snapshot_for_month(session, month_id)
         # Coverage of prior months and verification of payroll are different.
         # Do not change the tax model or assume extra receipts are new gross.
         if not snapshot.history_complete:
             year_basis = "history_gap"
-        elif (
-            facts["payroll_check"] != "aligned"
-            or facts["salary_net_basis"] == "bank_differs"
-            or has_bonus
-            or any(c.kind in {"annual_bonus", "bonus", "vacation"} for c in credits or ())
-            or any(
-                _components(rows)["payroll_check"] != "aligned"
-                for number, rows in salaries.items()
-                if number < month.month
-            )
-        ):
+        elif has_bonus or _review(facts, credits or ()):
             year_basis = "needs_review"
         else:
+            prior = defaultdict(list)
+            for credit in salary_history_credits(session, month.year, first, month.month - 1):
+                if credit.kind != "travel_reimbursement":
+                    prior[credit.day.month].append(credit)
             year_basis = "salary_only"
+            for number in (salaries.keys() | prior.keys()) - {month.month}:
+                history = _components(salaries[number], _bank_salary(prior[number]))
+                if _review(history, prior[number]):
+                    year_basis = "needs_review"
+                    break
         estimate = snapshot if facts["gross"]["state"] in ("recorded", "zero") else None
         return dict(
             reporting_month_id=month_id,

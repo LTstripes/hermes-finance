@@ -79,6 +79,7 @@ export type GoldHistory = {
     snapshot_date: string | null;
     price_date: string | null;
     can_extend: boolean;
+    quantity_conflict: boolean;
     snapshot_cost_kopecks: string | null;
     fifo_cost_kopecks: string | null;
     difference_kopecks: string | null;
