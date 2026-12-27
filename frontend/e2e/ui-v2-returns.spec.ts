@@ -1195,8 +1195,8 @@ test("instrument lot returns expand on demand and stay scoped after retry and re
             status: "unavailable",
             reason: "rights",
             payout_kopecks: null,
-            buy_fee_kopecks: null,
-            sell_fee_kopecks: null,
+            buy_fee_kopecks: "119",
+            sell_fee_kopecks: "0",
             result_kopecks: null,
             return_fraction: null,
           }
@@ -1258,7 +1258,9 @@ test("instrument lot returns expand on demand and stay scoped after retry and re
     await expect(region).toContainText("222,22");
     await expect(region).toContainText("6,84%");
     await region.getByRole("button", { name: /Почему нет итога/ }).click();
-    await expect(region).toContainText("право на выплату");
+    const incomplete = region.getByRole("row").filter({ hasText: "право на выплату" });
+    await expect(incomplete).toContainText("1,19");
+    await expect(incomplete.getByRole("definition").nth(1)).toHaveText("—");
     await expect(region.getByRole("row")).toHaveCount(10);
     await region.screenshot({ path: info.outputPath(`purchase-${width}-${theme}.png`) });
     expect(

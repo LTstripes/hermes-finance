@@ -592,8 +592,8 @@ test("bond purchases keep coupons and unavailable totals distinct from price mov
         status: "unavailable" as const,
         reason,
         payout_kopecks: null,
-        buy_fee_kopecks: null,
-        sell_fee_kopecks: null,
+        buy_fee_kopecks: reason === "rights" ? "11" : null,
+        sell_fee_kopecks: reason === "rights" ? "0" : null,
         result_kopecks: null,
         return_fraction: null,
       },
@@ -624,6 +624,11 @@ test("bond purchases keep coupons and unavailable totals distinct from price mov
     /оценки оставшихся/,
   ])
     expect(region.getByText(reason)).toBeVisible();
+  const detail = within(region.getByText(/право на выплату/).closest("td") as HTMLElement);
+  expect(detail.getByText("Купоны").parentElement).toHaveTextContent("—");
+  expect(detail.getByText("Комиссия покупки").parentElement).toHaveTextContent("0,11 ₽");
+  expect(detail.getByText("Комиссия продажи").parentElement).toHaveTextContent("0 ₽");
+  expect(detail.queryByText("Итог за срок")).toBeNull();
 });
 
 test("an amount without a rate retains its own meaning for a fund", async () => {
@@ -693,6 +698,40 @@ test("a shared gap explains the entire account once without repeating unavailabl
   expect(region.getAllByText("−1,0%")).toHaveLength(8);
   expect(region.queryByRole("button", { name: /Почему нет итога/ })).toBeNull();
   expect(region.queryByText(/Нажми на итог/)).toBeNull();
+});
+
+test("a shared gap keeps the known amounts accessible for each purchase", async () => {
+  const card = instrumentCardFixture();
+  card.accounts[0].purchases = ["525", "0", null].map((payout, i) => ({
+    ...purchaseFixture,
+    id: `lot-${i}`,
+    total: {
+      status: "unavailable",
+      reason: "commission",
+      payout_kopecks: payout,
+      buy_fee_kopecks: null,
+      sell_fee_kopecks: null,
+      result_kopecks: null,
+      return_fraction: null,
+    },
+  }));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => response(card)),
+  );
+  setup("/v2/returns/instrument/RU000A000002");
+  const region = within(
+    await screen.findByRole("region", { name: "Результат сохранённых покупок" }),
+  );
+  const buttons = region.getAllByRole("button", { name: /Детали покупки/ });
+  expect(buttons).toHaveLength(2);
+  for (const button of buttons) fireEvent.click(button);
+  expect(region.getByText(/комиссию по сделке/)).toBeVisible();
+  expect(region.getAllByText("Дивиденды")[0].parentElement).toHaveTextContent("5,25 ₽");
+  expect(region.getAllByText("Дивиденды")[1].parentElement).toHaveTextContent("0 ₽");
+  for (const fee of region.getAllByText(/Комиссия покупки|Комиссия продажи/))
+    expect(fee.parentElement).toHaveTextContent("—");
+  expect(region.getAllByText("−1,0%")).toHaveLength(3);
 });
 
 test("closed purchase remains visible when the open purchase has no valuation", async () => {

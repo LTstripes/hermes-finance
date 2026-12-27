@@ -426,6 +426,10 @@
   margin: 0;
 }
 
+.lotFacts span + dl {
+  margin-top: 10px;
+}
+
 .lotFacts dt {
   color: var(--muted);
   font-size: var(--t-xs);

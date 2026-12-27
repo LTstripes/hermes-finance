@@ -34,14 +34,21 @@ const amountTone = (value: string | null) =>
 const purchaseMoney = (value: string | null, signed = false) =>
   displayWhole({ ...unavailable, value }, signed);
 
+const hasParts = ({ total }: Purchase) =>
+  total?.payout_kopecks != null ||
+  total?.buy_fee_kopecks != null ||
+  total?.sell_fee_kopecks != null;
+
 function PurchaseRow({
   purchase,
   showTotal,
+  sharedGap,
   name,
   kind,
 }: {
   purchase: Purchase;
   showTotal: boolean;
+  sharedGap: boolean;
   name: string;
   kind: InstrumentCard["kind"];
 }) {
@@ -64,7 +71,8 @@ function PurchaseRow({
     );
   const total = purchase.total;
   const result = total?.status === "supported" && total.result_kopecks !== null ? total : null;
-  const reason = reasons[total?.reason ?? "history"];
+  const reason = !result && !sharedGap ? reasons[total?.reason ?? "history"] : undefined;
+  const showBreakdown = result || hasParts(purchase);
   const totalRate = result
     ? displayCompactRate({ ...unavailable, value: result.return_fraction, unit: "fraction" })
     : "—";
@@ -113,7 +121,7 @@ function PurchaseRow({
           <td data-tone={amountTone(purchase.price_result_kopecks)}>{priceRate}</td>
         ) : (
           <td data-tone={result ? amountTone(result.result_kopecks) : undefined}>
-            {total ? (
+            {total && (showBreakdown || reason) ? (
               <button
                 type="button"
                 className={styles.lotToggle}
@@ -122,14 +130,16 @@ function PurchaseRow({
                 aria-label={
                   result
                     ? `Расчёт · ${name} · ${money(result.result_kopecks)} · ${totalRate}`
-                    : `Почему нет итога · ${name}`
+                    : `${sharedGap ? "Детали покупки" : "Почему нет итога"} · ${name}`
                 }
-                title={result ? money(result.result_kopecks) : reason}
+                title={result ? money(result.result_kopecks) : undefined}
                 onClick={() => setOpen((shown) => !shown)}
               >
                 <span>
                   {result ? purchaseMoney(result.result_kopecks, true) : "—"}
-                  <span className={styles.lotRate}>{result ? totalRate : "Почему"}</span>
+                  <span className={styles.lotRate}>
+                    {result ? totalRate : sharedGap ? "Детали" : "Почему"}
+                  </span>
                 </span>
               </button>
             ) : (
@@ -141,7 +151,8 @@ function PurchaseRow({
       {open && total && (
         <tr>
           <td colSpan={6} id={detailsId} className={styles.lotFacts}>
-            {result ? (
+            {reason && <span>{reason}</span>}
+            {showBreakdown && (
               <dl>
                 <div>
                   <dt>По цене</dt>
@@ -151,28 +162,28 @@ function PurchaseRow({
                 </div>
                 <div>
                   <dt>{kind === "bond" ? "Купоны" : kind === "stock" ? "Дивиденды" : "Выплаты"}</dt>
-                  <dd>{money(result.payout_kopecks)}</dd>
+                  <dd>{displayMetric({ ...unavailable, value: total.payout_kopecks })}</dd>
                 </div>
                 <div>
                   <dt>Комиссия покупки</dt>
-                  <dd>{money(result.buy_fee_kopecks)}</dd>
+                  <dd>{displayMetric({ ...unavailable, value: total.buy_fee_kopecks })}</dd>
                 </div>
                 <div>
                   <dt>Комиссия продажи</dt>
-                  <dd>{money(result.sell_fee_kopecks)}</dd>
+                  <dd>{displayMetric({ ...unavailable, value: total.sell_fee_kopecks })}</dd>
                 </div>
-                <div>
-                  <dt>Итог за срок</dt>
-                  <dd>
-                    {displayMetric({ ...unavailable, value: result.result_kopecks }, true)} ·{" "}
-                    {result.return_fraction === null
-                      ? "без процента"
-                      : formatSourceReturnRate(result.return_fraction)}
-                  </dd>
-                </div>
+                {result && (
+                  <div>
+                    <dt>Итог за срок</dt>
+                    <dd>
+                      {displayMetric({ ...unavailable, value: result.result_kopecks }, true)} ·{" "}
+                      {result.return_fraction === null
+                        ? "без процента"
+                        : formatSourceReturnRate(result.return_fraction)}
+                    </dd>
+                  </div>
+                )}
               </dl>
-            ) : (
-              reason
             )}
           </td>
         </tr>
@@ -195,7 +206,7 @@ export function PurchaseTable({
   const sameGap =
     commonGap &&
     purchases.every((p) => p.total?.status === "unavailable" && p.total.reason === commonGap);
-  const showTotal = !sameGap && purchases.some((p) => p.total != null);
+  const showTotal = sameGap ? purchases.some(hasParts) : purchases.some((p) => p.total != null);
   return (
     <>
       {sameGap && (
@@ -219,6 +230,7 @@ export function PurchaseTable({
               purchase={purchase}
               name={`${account} · ${dateLabel(purchase.date)} · покупка ${i + 1}`}
               showTotal={showTotal}
+              sharedGap={Boolean(sameGap)}
               kind={kind}
             />
           ))}
