@@ -701,13 +701,14 @@ def _calendar_payout_reason_codes(
     rows_by_account: dict[int, list[AccountPerformanceScopeMembership]],
     actual_income_rows: tuple[InvestmentCashFlow, ...],
     net_receipts: set[int],
+    statement_accounts: set[int] | None = None,
 ) -> set[str]:
     """Require independent actual income evidence for payout calendar rows.
 
     Expected/provider rows are never converted into ``ExternalFlow``.  A
-    calendar row is considered reconciled only by one valid actual event with
-    the same account, holding, kind and settlement date; calendar amounts are
-    not interpreted as gross or net.
+    date mismatch on an approximate forecast can be immaterial when the
+    entire account month has affirmative proof of internal receipts. This
+    does not reconcile a forecast or change any settlement date.
     """
 
     expected_statement = select(ExpectedCashFlow).where(
@@ -765,9 +766,27 @@ def _calendar_payout_reason_codes(
         if len(actuals) != 1:
             reasons.add(AvailabilityReasonCode.EXTERNAL_FLOWS_INCOMPLETE.value)
 
-    for row in session.scalars(
-        provider_statement.order_by(AppliedProviderPayout.payment_date, AppliedProviderPayout.id)
-    ):
+    forecasts = list(
+        session.scalars(
+            provider_statement.order_by(
+                AppliedProviderPayout.payment_date, AppliedProviderPayout.id
+            )
+        )
+    )
+    exceptions = set()
+    if statement_accounts and forecasts:
+        from hermes_finance.services.statement_payout_coverage import internal_forecasts
+
+        exceptions = internal_forecasts(
+            session,
+            statement_accounts,
+            start_date,
+            end_date,
+            forecasts,
+            actual_income_rows,
+            net_receipts,
+        )
+    for row in forecasts:
         if scope is PerformanceScope.PORTFOLIO:
             membership = _membership_at(rows_by_account.get(row.account_id, []), row.payment_date)
             if membership is False:
@@ -782,7 +801,7 @@ def _calendar_payout_reason_codes(
             ),
             [],
         )
-        if len(actuals) != 1:
+        if len(actuals) != 1 and row.id not in exceptions:
             reasons.add(AvailabilityReasonCode.EXTERNAL_FLOWS_INCOMPLETE.value)
     return reasons
 
@@ -926,6 +945,7 @@ def _external_flow_coverage(
     reasons.update(
         _calendar_payout_reason_codes(
             session,
+            statement_accounts=statement_accounts,
             scope=scope,
             account_id=account_id,
             start_date=start_date,

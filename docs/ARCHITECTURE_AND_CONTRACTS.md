@@ -6434,7 +6434,17 @@ ambiguous holding provenance remains fail-closed.
 Expected cash flows and provider payout calendar rows do not become realised
 performance flows. Without one valid actual income event for the same
 account/holding/kind/settlement date, the affected interval remains
-`not_computable_external_flows_incomplete`.
+`not_computable_external_flows_incomplete`, subject to one narrow exception
+for approximate provider dates (#1432). In a complete calendar month with
+current v5 source cash coverage and a confirmed absence of owner movements,
+a unique approximate T-Invest forecast may have a different day from the
+sole accepted net broker credit for the same account, instrument, RUB and
+income kind. Repeated snapshots must agree on provider identity, event,
+scheduled date and per-unit amount. The credit must be inside that same
+month, linked to the current money receipt and specifically classified as
+internal coupon or dividend cash in that coverage. Only the actual posting
+is used. No forecast is linked, marked paid, moved or counted by this rule.
+Ambiguous events, missing credits and manual calendar rows retain the original checks.
 
 
 <a id="c7-r08-01c-performance-availability-12-xirr-and-twrr-prerequisites"></a>
