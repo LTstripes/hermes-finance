@@ -44,6 +44,7 @@ from hermes_finance.services.performance_availability import (
     _history_covers_interval,
 )
 from hermes_finance.services.portfolio_twrr import twrr_for_interval
+from hermes_finance.services.statement_endpoints import account_total_covers
 from hermes_finance.services.statement_top_ups import statement_top_up_totals
 from hermes_finance.statement_import.mybroker import MyBrokerError
 
@@ -101,7 +102,7 @@ def _positions(session, start, end, accounts):
         if row.account_id not in checked:
             continue
         _, reason = position_value(session, row, month)
-        if reason:
+        if reason and not account_total_covers(session, row, month, reason):
             yield dict(
                 day=str(month.snapshot_date),
                 account_id=row.account_id,

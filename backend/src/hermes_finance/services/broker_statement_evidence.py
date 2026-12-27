@@ -12,6 +12,7 @@ from hermes_finance.services.broker_statement_money import (
     plan_statement_money,
     statement_proof_blockers,
 )
+from hermes_finance.services.broker_statement_recheck import legacy_rechecks
 from hermes_finance.statement_import.mybroker import MyBrokerError, digest
 
 
@@ -24,10 +25,22 @@ def _plan(session, base_request_id, original, broker_bonuses=()):
         raise MyBrokerError("reporting_month_closed")
     # Payouts already have separate v1/v2 ownership. This operation cannot add,
     # reaffirm, replace or reclassify a payout or an Owner capital event.
-    intent, plan = plan_statement_money(
-        session, base, original, payouts=[], broker_bonuses=broker_bonuses
-    )
-    if existing := _current_statement_receipt(session, base, plan):
+    intent, plan = plan_statement_money(session, base, original, payouts=[])
+    existing = _current_statement_receipt(session, base, plan)
+    rechecks = legacy_rechecks(session, base, plan, broker_bonuses)
+    if rechecks:
+        if existing:
+            # No new trade confirmation or revision when the current physical
+            # document already covers the rest of this statement.
+            plan["decisions"] = []
+            plan["statement_groups"] = []
+            intent = intent.model_copy(update={"money_decisions": []})
+        for model, decision in rechecks:
+            intent.money_decisions.append(model)
+            plan["decisions"].append(decision)
+        plan.pop("confirmation_digest")
+        plan["confirmation_digest"] = digest([intent.model_dump(mode="json"), plan])
+    elif existing:
         return base, intent, {**plan, "existing_request_id": existing.request_id}
     typed = plan["statement_evidence"]["typed_evidence"]
     if not plan["decisions"] and not typed["ignored_money"] and not typed.get("internal_funding"):
@@ -40,12 +53,15 @@ def _current_statement_receipt(session, base, plan):
         return None
     statement = plan["statement_evidence"]
     latest = broker_money.latest_proofs(session)
+    required_trades = {d["target_id"] for d in plan["decisions"]}
     for receipt, proof in broker_money.receipts(session):
         accepted = proof.get("statement_evidence", {})
         if (
             proof["contract_version"] == broker_money.CONTRACT_V3
             and proof["base_request_id"] == base.request_id
             and proof["operation"] != "retire"
+            and required_trades
+            <= {t["target_id"] for t in proof["targets"] if t["role"] == "trade"}
             and proof.get("physical_incarnation") == plan["physical_incarnation"]
             and accepted.get("typed_evidence") == statement["typed_evidence"]
             and accepted.get("trade_only_bindings") == statement.get("trade_only_bindings")

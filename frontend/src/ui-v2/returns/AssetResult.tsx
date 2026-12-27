@@ -166,7 +166,7 @@ function Item({ item, back }: { item: Position; back: string }) {
           to={`/v2/returns/instrument/${item.isin}?${detail}`}
           onClick={rememberInstrumentScroll}
         >
-          Карточка бумаги →
+          Карточка бумаги и результат покупок →
         </Link>
       )}
     </div>

@@ -1,11 +1,14 @@
 """H2-A2 v5. Consume typed Money ownership, never descriptions or amounts alone."""
 
+from decimal import DecimalException
+
 from hermes_finance.services import broker_money
 from hermes_finance.services.broker_money_ownership import owners
 from hermes_finance.services.broker_statement_money import (
     effective_internal_funding,
     ignored_statement_reason,
 )
+from hermes_finance.services.broker_statement_recheck import confirmed_line_history
 from hermes_finance.statement_import.mybroker import digest
 
 
@@ -37,6 +40,7 @@ def excluded_role(session, source, row):
 def extra_authority(session, account_id, scoped):
     latest = broker_money.latest_proofs(session)
     by_key = {}
+    history = None
     for source, row in scoped:
         key = (source, "money", row["ordinal"])
         occurrence = dict(import_id=source, section="money", ordinal=row["ordinal"])
@@ -45,12 +49,24 @@ def extra_authority(session, account_id, scoped):
             role = excluded_role(session, source, row)
             if role:
                 by_key[key] = dict(role=role, target=None, proof=digest(row))
-        if len(found) != 1 or found[0]["row_fingerprint"] != digest(row):
+        if not found or found[0]["row_fingerprint"] != digest(row):
             continue
         role = found[0]["role"]
+        if len(found) != 1 and (
+            role not in {"account_fee", "broker_bonus"} or any(o != found[0] for o in found)
+        ):
+            continue
         if role not in {"dividend", "broker_bonus", "account_fee"}:
             continue
         target = found[0]["target_id"]
+        if role == "account_fee" or (role == "broker_bonus" and len(found) > 1):
+            if history is None:
+                history = broker_money.receipts(session)
+            try:
+                if not confirmed_line_history(history, account_id, source, row, target, role=role):
+                    continue
+            except (KeyError, TypeError, ValueError, AttributeError, DecimalException):
+                continue
         proof = latest.get((role, target))
         if (
             not proof

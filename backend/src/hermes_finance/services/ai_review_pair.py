@@ -100,10 +100,8 @@ def _pair_guide(context: dict, *, include_purchases: bool) -> str:
     )
     if context["mode"] == "overview":
         purchases = (
-            "Краткая пара. Сохранены итоги позиций и сведения об ожидаемых поставках. "
-            "Список операций, исполнения, партии покупок и подробный справочник "
-            "исключены по выбору пользователя. "
-            "Для проверки отдельных строк сформируйте полную пару."
+            "Краткая пара. Сравните покупки в purchase_results, итоги позиций в position_results. "
+            "Подробности расчёта, исполнения и список операций доступны в полной паре."
         )
     return (
         "Проверьте совпадение export_pair_id, pair_scope и времени формирования "
@@ -128,13 +126,14 @@ def assemble_review_pair(
     evaluated_on: date,
     prices: ClosePrices | None = None,
     include_purchases: bool = False,
+    card_rights: tuple = (),
     detailed_reference: bool = False,
     benchmark_selection: ExportInput | None = None,
     overview: bool = False,
     drop_threshold_percent: DropThreshold = None,
 ) -> tuple[str, bytes]:
     if overview:
-        include_purchases = detailed_reference = False
+        detailed_reference = False
     inputs = ReviewInputs(session)
     # Bundle, instrument results and reconciliation read the same source views.
     # Share their prepared inputs, retaining each projection's own period and flags.
@@ -144,7 +143,8 @@ def assemble_review_pair(
             prices=prices,
             _inputs=inputs,
             evaluated_on=evaluated_on,
-            include_purchases=include_purchases,
+            include_purchases=overview or include_purchases,
+            card_rights=card_rights,
             detailed_reference=detailed_reference,
             benchmark_selection=benchmark_selection,
             drop_threshold_percent=drop_threshold_percent,

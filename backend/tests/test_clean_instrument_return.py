@@ -1112,6 +1112,429 @@ def holding_analysis(events, *, days=600, quantity="1", closing=120000):
     )
 
 
+def _lot_credit(kind, amount, day, *, tax=0, ref="credit"):
+    return replace(
+        cash(kind, amount),
+        isin=ISIN,
+        event_key=ref,
+        native_source_account="synthetic",
+        source_references=(ref,),
+        event_date=day,
+        attribution_basis="current_source_proof",
+        gross_payout_kopecks=amount + tax,
+        withheld_tax_kopecks=tax,
+        net_payout_kopecks=amount,
+        cash_legs=(CashLeg(kind.lower(), day, amount, -amount, (ref,), ref),),
+    )
+
+
+def _purchase_card(
+    monkeypatch, analysis, *, kind="stock", terms=(), views=(), account="synthetic", income=()
+):
+    from hermes_finance.services import purchase_rights
+    from hermes_finance.services.purchase_totals import card_purchases
+
+    monkeypatch.setattr(purchase_rights, "_cash_rows", lambda *a, **kw: income)
+    clean = project_clean_analysis(analysis, ISIN, instrument_type=kind)
+    link = {"status": "linked", "source_account_id": account, "financial_account_id": 7}
+    return card_purchases(None, analysis, clean, ISIN, kind, link, views, terms)
+
+
+def _reviewed_dividend(tmp_path, *, unit=1000, dates=("2028-02-01",)):
+    import json
+
+    from hermes_finance.services.purchase_rights import dividend_terms
+
+    path = tmp_path / "review.json"
+    term = dict(
+        isin=ISIN,
+        credit_dates=dates,
+        record_date="2028-01-15",
+        unit_kopecks=unit,
+        source="https://example.org/issuer",
+    )
+    path.write_text(json.dumps(dict(version="dividend_rights_rub_v1", dividends=[term])))
+    return dividend_terms(path)
+
+
+def _concurrent_fills():
+    first, last = date(2028, 1, 3), date(2028, 1, 17)
+    return [
+        replace(
+            buy(key, price * abs(units), str(units), day),
+            native_identity=key,
+            trade_time=f"{day}T10:00:00",
+            kind="BUY" if units > 0 else "SELL",
+            unit_price=Decimal(price) / 100,
+            commission_kopecks=fee,
+            accrued_interest_kopecks=0,
+        )
+        for key, day, units, price, fee in (
+            ("a", first, 2, 1000, 5),
+            ("b", first, 1, 1000, 3),
+            ("x", last, -1, 1200, 3),
+            ("y", last, -2, 1200, 5),
+        )
+    ]
+
+
+def test_card_one_fully_matched_exit_conserves_all_fills_and_fees(monkeypatch):
+    events = _concurrent_fills()
+    analysis = holding_analysis(events, quantity="0", closing=0)
+    rows = _purchase_card(monkeypatch, analysis)
+    assert [r["sale_proceeds_kopecks"] for r in rows] == ["2400", "1200"]
+    assert [r["price_result_kopecks"] for r in rows] == ["400", "200"]
+    clean = project_clean_analysis(analysis, ISIN, instrument_type="stock")
+    legacy = clean_purchase_price_contributions(analysis, clean, ISIN, instrument_type="stock")
+    assert all(r["price_result_kopecks"] is None and "total" not in r for r in legacy)
+    assert [r["total"]["sell_fee_kopecks"] for r in rows] == ["5", "3"]
+    assert [r["total"]["result_kopecks"] for r in rows] == ["390", "194"]
+    assert rows == _purchase_card(
+        monkeypatch, holding_analysis(reversed(events), quantity="0", closing=0)
+    )
+    # A supplied empty batch is conclusive. No per-issue query is allowed.
+    from hermes_finance.services import purchase_rights, purchase_totals
+
+    monkeypatch.setattr(purchase_rights, "_cash_rows", lambda *a, **kw: pytest.fail("extra read"))
+    link = {"status": "linked", "source_account_id": "synthetic", "financial_account_id": 7}
+    assert (
+        purchase_totals.card_purchases(
+            None, analysis, clean, ISIN, "stock", link, (), (), cash_rows=[]
+        )
+        == rows
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        dict(native_trade_amount_kopecks=2401),
+        dict(unit_price=Decimal("12.01")),
+        dict(trade_time=None),
+        dict(depository_settlement_date=date(2028, 1, 18)),
+        dict(cash_settlement_date=date(2028, 1, 18)),
+        dict(commission_kopecks=20),
+        dict(commission_kopecks=None),
+        dict(native_identity=None),
+        dict(native_source_account="other"),
+        dict(native_identity="x"),
+    ],
+)
+def test_card_simultaneous_fills_do_not_hide_ambiguities(monkeypatch, change):
+    events = _concurrent_fills()
+    events[-1] = replace(events[-1], **change)
+    rows = _purchase_card(monkeypatch, holding_analysis(events, quantity="0", closing=0))
+    assert rows and all(row["total"]["result_kopecks"] is None for row in rows)
+
+
+@pytest.mark.parametrize("second_units, second_fee", [(2, 4), (1, 2)])
+def test_card_simultaneous_fees_require_a_common_half_open_rate(
+    monkeypatch, second_units, second_fee
+):
+    # For 3 kopecks on one unit the rate is at least 2.5. The other fill
+    # requires a rate strictly below 2.25 or strictly below 2.5 respectively.
+    events = _concurrent_fills()
+    events[0] = replace(
+        events[0],
+        quantity_delta=Decimal(second_units),
+        native_trade_amount_kopecks=1000 * second_units,
+    )
+    events[-1] = replace(
+        events[-1],
+        quantity_delta=Decimal(-second_units),
+        native_trade_amount_kopecks=1200 * second_units,
+        commission_kopecks=second_fee,
+    )
+    rows = _purchase_card(monkeypatch, holding_analysis(events, quantity="0", closing=0))
+    assert [row["price_result_kopecks"] for row in rows] == [str(second_units * 200), "200"]
+    for row in rows:
+        assert row["total"]["reason"] == "commission"
+        assert row["total"]["sell_fee_kopecks"] is None
+        assert row["total"]["result_kopecks"] is None
+        assert row["total"]["return_fraction"] is None
+
+
+@pytest.mark.parametrize("late", ["contract", "posting", "delivery"])
+def test_simultaneous_exit_needs_settled_purchases(monkeypatch, late):
+    events = _concurrent_fills()
+    day = date(2028, 1, 18)
+    if late == "posting":
+        events[0] = replace(
+            events[0], cash_legs=(CashLeg("principal", day, -2000, 2000, ("price",), "debit"),)
+        )
+    elif late == "delivery":
+        events[0] = replace(events[0], depository_settlement_date=day)
+    else:
+        events[0] = replace(events[0], cash_settlement_date=day)
+    rows = _purchase_card(monkeypatch, holding_analysis(events, quantity="0", closing=0))
+    assert rows and all(row["total"]["result_kopecks"] is None for row in rows)
+
+
+def test_card_simultaneous_fills_cannot_be_pooled_for_partial_exit(monkeypatch):
+    events = _concurrent_fills()
+    events[-1] = replace(
+        events[-1],
+        quantity_delta=Decimal(-1),
+        native_trade_amount_kopecks=1200,
+        commission_kopecks=3,
+    )
+    rows = _purchase_card(monkeypatch, holding_analysis(events))
+    assert rows and all(row["total"]["result_kopecks"] is None for row in rows)
+
+
+def test_card_totals_fifo_net_cash_fees_and_rights_use_actual_delivery(monkeypatch, tmp_path):
+    first = date(2028, 1, 3)
+    cutoff = date(2028, 1, 15)
+    # A sale between record and credit preserves the former holder's income.
+    # A buy on the record date that delivers later gets no income.
+    events = [
+        replace(buy("a", 20000, "2", first), commission_kopecks=30),
+        replace(buy("b", 16000, "2", first + timedelta(days=1)), commission_kopecks=20),
+        replace(buy("part", 12000, "-1", cutoff), kind="SELL", commission_kopecks=4),
+        replace(
+            buy("late", 7000, "1", cutoff + timedelta(days=1)),
+            commission_kopecks=0,
+            execution_date=cutoff,
+            trade_time="2028-01-15T17:00:00",
+        ),
+        replace(
+            buy("rest", 24000, "-2", cutoff + timedelta(days=2)), kind="SELL", commission_kopecks=5
+        ),
+        _lot_credit("DIVIDEND", 2600, date(2028, 2, 1), tax=400),
+    ]
+    events[2] = replace(events[2], trade_time="2028-01-15T10:00:00")
+    analysis = holding_analysis(events, quantity="2", closing=26000)
+    rows = _purchase_card(monkeypatch, analysis, terms=_reviewed_dividend(tmp_path))
+    assert [r["remaining_quantity"] for r in rows] == ["0", "1", "1"]
+    totals = [r["total"] for r in rows]
+    assert [r["payout_kopecks"] for r in totals] == ["867", "1733", "0"]
+    assert [r["buy_fee_kopecks"] for r in totals] == ["30", "20", "0"]
+    assert [r["sell_fee_kopecks"] for r in totals] == ["7", "2", "0"]
+    assert [r["result_kopecks"] for r in totals] == ["4830", "10711", "6000"]
+    assert sum(int(r["result_kopecks"]) for r in totals) == 26000 + 36000 + 2600 - 43000 - 59
+    assert Decimal(totals[1]["return_fraction"]) * 16020 == 10711
+    assert totals[2]["status"] == "supported"
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "missing",
+        "wrong_units",
+        "partial",
+        "tax",
+        "other_account",
+        "duplicate",
+        "after_payment",
+        "missing_history",
+        "issuer",
+    ],
+)
+def test_card_rights_require_complete_same_issue_coverage(monkeypatch, tmp_path, failure):
+    day = date(2028, 1, 3)
+    event = _lot_credit("DIVIDEND", 870, date(2028, 2, 1), tax=130)
+    if failure == "tax":
+        event = replace(event, withheld_tax_kopecks=None)
+    if failure == "issuer":
+        event = replace(event, attribution_basis="analytical_dividend_issuer")
+    if failure == "after_payment":
+        event = _lot_credit("DIVIDEND", 870, date(2028, 1, 9), tax=130)
+    terms = _reviewed_dividend(
+        tmp_path,
+        unit=500 if failure == "wrong_units" else 1000,
+        dates=("2028-02-01", "2028-02-02")
+        if failure == "partial"
+        else (event.event_date.isoformat(),),
+    )
+    if failure == "missing":
+        terms = ()
+    if failure == "duplicate":
+        terms *= 2
+    analysis = holding_analysis(
+        [replace(buy("a", 10000, "1", day), commission_kopecks=0), event], closing=11200
+    )
+    if failure == "missing_history":
+        analysis.coverage["payouts"] = Coverage(False, ("paid_income_incomplete",))
+    (row,) = _purchase_card(
+        monkeypatch,
+        analysis,
+        terms=terms,
+        account="other" if failure == "other_account" else "synthetic",
+    )
+    assert row["price_result_kopecks"] == "1200"
+    assert row["total"]["reason"] == "rights"
+    assert row["total"]["payout_kopecks"] is None and row["total"]["return_fraction"] is None
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "valid",
+        "other_account",
+        "other_issue",
+        "date_conflict",
+        "tax",
+        "qty",
+        "malformed",
+        "duplicate",
+        "retract",
+    ],
+)
+def test_card_receipt_from_dated_active_statement(monkeypatch, tmp_path, change):
+    from hermes_finance.statement_import.dto import ALFA_DEPOSITORY_INCOME_PROVIDER
+
+    day = date(2028, 2, 1)
+    flow = SimpleNamespace(
+        account_id=8 if change == "other_account" else 7,
+        instrument_id=1,
+        flow_type="dividend",
+        amount_basis="broker_statement_net_v1",
+        event_date=day,
+        currency="RUB",
+        net_amount_kopecks=870,
+    )
+    instrument = SimpleNamespace(
+        isin="other" if change == "other_issue" else ISIN, currency="RUB", instrument_type="stock"
+    )
+    month = SimpleNamespace(period_start=day, period_end=date(2028, 2, 29))
+    identity = dict(
+        account_id=7,
+        instrument_id=1,
+        event_kind="dividend",
+        isin=ISIN,
+        record_date=date(2028, 1, 16) if change == "date_conflict" else date(2028, 1, 15),
+        natural_identity="row",
+        material_fingerprint="v1",
+        document_sha256="source",
+    )
+    proof = SimpleNamespace(
+        **identity, provider=ALFA_DEPOSITORY_INCOME_PROVIDER, link_mode="linked_existing"
+    )
+    rev = SimpleNamespace(
+        **identity,
+        revision_kind="retract" if change == "retract" else "apply",
+        event_date=day,
+        quantity={"qty": "2", "malformed": "?"}.get(change, "1"),
+        per_unit="5" if change == "qty" else "10",
+        net_amount_kopecks=870,
+        net_currency="RUB",
+        gross_currency="RUB",
+        gross_amount_kopecks=1000,
+        tax_available=True,
+        tax_amount_kopecks=128 if change == "tax" else 130,
+    )
+    rows = [(flow, month, instrument, proof, rev)] * (2 if change == "duplicate" else 1)
+    analysis = holding_analysis(
+        [
+            replace(buy("lot", 10000, "1", date(2028, 1, 3)), commission_kopecks=2),
+            _lot_credit("DIVIDEND", 870, day, tax=130),
+        ],
+        closing=10000,
+    )
+    terms = _reviewed_dividend(tmp_path) if change == "date_conflict" else ()
+    (row,) = _purchase_card(monkeypatch, analysis, income=rows, terms=terms)
+    if change == "valid":
+        assert row["total"]["result_kopecks"] == "868"
+    else:
+        assert row["total"]["reason"] == "rights"
+        assert row["total"]["result_kopecks"] is None
+
+
+def test_card_dividend_split_credits_share_one_record_quantity(monkeypatch, tmp_path):
+    day = date(2028, 1, 3)
+    events = [
+        replace(buy("a", 10000, "3", day), commission_kopecks=0),
+        _lot_credit("DIVIDEND", 1750, date(2028, 2, 1), tax=250),
+        _lot_credit("DIVIDEND", 875, date(2028, 2, 2), tax=125, ref="second"),
+    ]
+    (row,) = _purchase_card(
+        monkeypatch,
+        holding_analysis(events, quantity="3", closing=10000),
+        terms=_reviewed_dividend(tmp_path, dates=("2028-02-01", "2028-02-02")),
+    )
+    assert row["total"]["result_kopecks"] == "2625"
+
+
+def test_card_coupon_payment_after_full_redemption_includes_nkd_once(monkeypatch):
+    analysis = redeemed_analysis()
+    entry, sale, payment = analysis.events
+    net = _lot_credit("COUPON", 15000, payment.cash_legs[0].date)
+    analysis.events = (replace(entry, commission_kopecks=75), sale, net)
+    day = (sale.event_date - timedelta(days=1)).strftime("%d.%m.%y")
+    row = {
+        "source_reference": "credit",
+        "operation": "Перевод",
+        "narrative": f'погашение купона 4B02-01-12345-A (Биржевые облигации ПАО "Тест") д.ф.{day}',
+    }
+    (lot,) = _purchase_card(
+        monkeypatch, analysis, kind="bond", views=[{"money_classifications": [row]}]
+    )
+    assert lot["cost_kopecks"] == "102000"
+    assert lot["sale_proceeds_kopecks"] == "100000"
+    assert lot["price_result_kopecks"] == "-2000"
+    assert lot["total"]["payout_kopecks"] == "15000"
+    assert lot["total"]["result_kopecks"] == "12925"
+
+
+@pytest.mark.parametrize("fee", [None, 0, 37])
+def test_card_observed_buy_preserves_its_fee_without_inferring_fifo(monkeypatch, fee):
+    entry = replace(
+        buy("a", 10000, "1", date(2028, 1, 2)), native_identity="native-a", commission_kopecks=fee
+    )
+    duplicate = replace(entry, event_key="b", native_identity="native-b", commission_kopecks=99)
+    analysis = holding_analysis([entry, duplicate, replace(duplicate, event_key="c")])
+    analysis.opening = replace(analysis.opening, quantity=None)
+    (row,) = _purchase_card(monkeypatch, analysis)
+    assert row["reason_codes"] == ["purchase_allocation_unproven"]
+    assert row["total"] == {
+        "status": "unavailable",
+        "reason": "history",
+        "buy_fee_kopecks": None if fee is None else str(fee),
+        "sell_fee_kopecks": None,
+        "payout_kopecks": None,
+        "result_kopecks": None,
+        "return_fraction": None,
+    }
+
+
+@pytest.mark.parametrize("side", ["buy", "sell"])
+def test_card_missing_trade_fee_preserves_price_only(monkeypatch, side):
+    events = [
+        replace(
+            buy("b", 10000, "1", date(2028, 1, 2)), commission_kopecks=None if side == "buy" else 0
+        ),
+        replace(
+            buy("s", 10100, "-1", date(2028, 1, 3)),
+            kind="SELL",
+            commission_kopecks=None if side == "sell" else 0,
+        ),
+    ]
+    (row,) = _purchase_card(monkeypatch, holding_analysis(events, quantity="0", closing=0))
+    assert row["price_result_kopecks"] == "100" and row["total"]["payout_kopecks"] == "0"
+    assert row["total"][side + "_fee_kopecks"] is None
+    assert row["total"]["reason"] == "commission"
+    assert row["total"]["result_kopecks"] is None
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "{}",
+        '{"version":1,"version":2}',
+        "[",
+        "null",
+        pytest.param("x" * (256 * 1024 + 1), id="oversize"),
+    ],
+)
+def test_card_optional_rights_file_never_makes_the_card_fail(tmp_path, raw):
+    from hermes_finance.services.purchase_rights import dividend_terms
+
+    f = tmp_path / "input.json"
+    assert dividend_terms(f) == ()
+    f.write_text(raw)
+    assert dividend_terms(f) == ()
+
+
 def test_token_early_purchase_cannot_make_recent_capital_eligible_for_xirr():
     first = date(2028, 1, 2)
     analysis = holding_analysis(
@@ -2592,6 +3015,48 @@ def test_blank_nkd_keeps_the_statement_total():
     assert trade_amount_with_nkd(event) == 102050
     assert cost_only_trade(event)
     assert calc((event,)).buys.value == 102050
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["ok", "synthetic", "missing_fee", "fee_conflict", "duplicate", "delayed", "missing_link"],
+)
+def test_blank_nkd_purchase_cost_requires_independent_total_and_fee(monkeypatch, change):
+    price = CashLeg("principal", DAY, -98010, 98010, ("paid",), "paid")
+    fee = CashLeg("commission", DAY, -150, 150, ("fee",), "fee")
+    if change == "synthetic":
+        price = replace(price, ownership="trade:11:principal")
+    if change == "fee_conflict":
+        fee = CashLeg("commission", DAY, -155, 155, ("fee",), "fee")
+    if change == "duplicate":
+        fee = replace(fee, ownership=price.ownership)
+    if change == "delayed":
+        fee = replace(fee, date=DAY + timedelta(days=1))
+    event = blank_nkd_trade(
+        isin=ISIN,
+        unit_price=Decimal("98.01"),
+        native_trade_amount_kopecks=98010,
+        commission_kopecks=150,
+        attribution_basis=None if change == "missing_link" else "matched_money",
+        cash_legs=(price,) if change == "missing_fee" else (price, fee),
+    )
+    analysis = holding_analysis([event], days=850, closing=100000)
+    (row,) = _purchase_card(monkeypatch, analysis, kind="bond")
+    if change == "ok":
+        assert row["total"]["buy_fee_kopecks"] == "150"
+        assert row["price_result_kopecks"] == "1990"
+        clean = project_clean_analysis(analysis, ISIN, instrument_type="bond")
+        (legacy,) = clean_purchase_price_contributions(
+            analysis, clean, ISIN, instrument_type="bond"
+        )
+        assert "purchase_nkd_basis_unknown" in legacy["reason_codes"]
+        assert legacy["price_result_kopecks"] == row["price_result_kopecks"]
+        assert row["total"]["result_kopecks"] == "1840"
+        assert "purchase_nkd_basis_unknown" not in row["reason_codes"]
+        assert event.accrued_interest_kopecks is None
+    else:
+        assert row["total"]["result_kopecks"] is None
+        assert "purchase_nkd_basis_unknown" in row["reason_codes"]
 
 
 @pytest.mark.parametrize(

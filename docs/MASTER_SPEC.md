@@ -648,14 +648,21 @@ backend-результат на дату снимка и ведёт к инст�
 
 Должно быть видно, рассчитана цена вручную или получена из источника.
 
-В карточке доходности показывается доступный результат отдельных покупок:
-дата, купленное и оставшееся количество, сумма покупки с НКД без комиссии,
-выручка от продажи, стоимость остатка и результат в рублях и процентах.
-Продажи распределяются на самые ранние покупки (FIFO); процент относится к
-первоначальной стоимости без годового пересчёта. Это аналитика приложения, не
-налоговый учёт брокера. Выплаты остаются отдельно по инструменту, если право
-для конкретной покупки не подтверждено. Без доказанных остатка, порядка или
-движений отдельный результат не выдумывается; исходные операции доступны.
+Из шапки карточки бумаги можно перейти к покупкам без нового запроса и
+потери выбранного счёта. Раздел «Результат покупок» показывает по каждому счёту
+дату, купленное и оставшееся количество, сумму покупки с НКД без комиссии,
+выручку от продажи или погашения и стоимость остатка. Сначала видны пять
+покупок. Продажи относятся к самым ранним покупкам (FIFO).
+
+Рядом можно сравнить изменение цены и итог за срок владения в рублях и
+процентах. Процент по цене относится к стоимости покупки, процент итога —
+к затратам на покупку с её комиссией. Оба показателя даны без пересчёта на год.
+Нажатие на итог раскрывает точные суммы, распределённые чистые купоны или
+дивиденды и привязанные комиссии покупки и продажи. Общие расходы счёта
+между покупками не делятся. При неполной истории, неподтверждённых правах
+на выплату, комиссии или оценке остаются доступные суммы и объяснение
+пропуска. Это аналитика приложения для сравнения покупок. Для налогового
+учёта используются документы брокера.
 
 
 <a id="p2-master_spec-931-118-доходы"></a>
@@ -1649,8 +1656,12 @@ months without changing either download.
 
 «Краткая пара» и «Полная пара» сохраняют ZIP с финансовым обзором и расходами за одно чтение.
 Краткая пара содержит основные показатели, структуру портфеля, сверку потоков,
-обзор облигаций, крупные траты и ограничения. Полная добавляет детализацию по
+обзор облигаций, крупные траты и ограничения. Для каждой покупки бумаги даётся
+строка сравнения по счёту и выпуску. Доступны результат по цене, выплаты,
+комиссии и итог за срок владения. Полная пара добавляет детализацию по
 операциям и бумагам, включая историю партий без дополнительной настройки.
+В обеих парах неизвестные показатели остаются пустыми с причиной. Результат
+покупок раскрывает состав результата бумаги, повторно его не прибавляют.
 Скачивание не передаёт данные модели. Каждый архив используют отдельно.
 Проверь одинаковые номер пары и время. Сравнивай только месяцы из
 `pair_scope.comparable_months`, отдельно учитывая охват счетов. В каждом JSON архива есть общая памятка в `pair_scope.guide`. Она указывает число сопоставимых месяцев и выбранный режим истории покупок. Правила чтения финансов находятся в `reading_notes.guide`, а расходов в `notes`. В полной паре
@@ -1705,7 +1716,8 @@ already saved XML for a closed month and confirm the evidence. A price gap
 leaves the reminder unavailable. No new evidence is required to import or
 close a month. The comparison changes neither holdings nor investment results.
 
-The recommended portfolio JSON is a full-history financial review in format `3.24.0`,
+The recommended portfolio JSON is a full-history financial review in format `3.26.0`
+(`3.27.0` with a selected benchmark),
 served by `GET /api/export/ai-financial-review/json`. Both variants include all
 accounts, active instruments and archived cards with an ISIN or saved references. The
 default keeps the same financial totals, dates, units and coverage,
@@ -1722,7 +1734,11 @@ The separate `capital_flow_twrr` section provides the existing exact period retu
 portfolio and each catalogue account between the selected and previous closed snapshots.
 Both AI pairs include Portfolio's statement calendar by linked account and together.
 Year-to-date, quarterly and monthly rows distinguish estimated daily TWRR, period
-XIRR and Modified Dietz. Available results remain visible when an intermediate
+XIRR and Modified Dietz. A separate exact TWRR column appears for an account
+with verified continuous, flow-free statement intervals. It covers a longer
+window only if each constituent month qualifies and all shared endpoints match.
+Other rows retain a dash. Never infer an exact portfolio return from one account.
+Available results remain visible when an intermediate
 price is missing. The monthly stock and bond price contributions identify whether
 they reconcile with the market step or are available only for comparison.
 Accounts frozen or closed later retain their historical period result.

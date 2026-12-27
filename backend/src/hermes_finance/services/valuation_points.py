@@ -43,6 +43,7 @@ from hermes_finance.persistence import (
 from hermes_finance.services.external_flows import classify_external_flow
 from hermes_finance.services.flow_values import position_value
 from hermes_finance.services.reporting_months import ReportingMonthNotFoundError
+from hermes_finance.services.statement_endpoints import account_total_covers, confirms_opening
 
 
 def _coerce_scope(scope: PerformanceScope | str) -> PerformanceScope:
@@ -269,7 +270,14 @@ def valuation_point_for_month(
         )
     )
     position_ids = [row.id for row in positions]
-    values = {r.id: position_value(session, r, month)[0] for r in positions}
+    values = {}
+    # Used exclusively for the aggregate below. A confirmed account close
+    # does not unlock the price, accrued interest or yield of a single bond.
+    for row in positions:
+        value, reason = position_value(session, row, month)
+        if account_total_covers(session, row, month, reason):
+            value = row.market_value_kopecks
+        values[row.id] = value
     invalid_positions = [key for key, amount in values.items() if amount is None]
     if positions:
         components.append(
@@ -400,8 +408,18 @@ def valuation_point_for_month(
         for account_id in selected_account_ids
         if account_evidence[account_id] != required_components
         and not (
-            account_id in native_accounts
-            and account_evidence[account_id] == {"positions", "performance_cash"}
+            account_evidence[account_id] == {"positions", "performance_cash"}
+            and (
+                account_id in native_accounts
+                or confirms_opening(
+                    session,
+                    month,
+                    account_id,
+                    [p for p in positions if p.account_id == account_id],
+                    [c for c in relevant_cash if c.account_id == account_id],
+                    values,
+                )
+            )
         )
     )
     if incomplete_accounts:

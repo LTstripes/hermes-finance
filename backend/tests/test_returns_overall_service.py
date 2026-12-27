@@ -1275,6 +1275,7 @@ def test_clean_card_returns_no_sale_purchase_contributions_from_same_source(db):
         assert rows is not None, response.json()["accounts"][0]["clean"]
         assert [row["cost_kopecks"] for row in rows] == ["10000", "20000"]
         assert [row["price_result_kopecks"] for row in rows] == ["5000", "-5000"]
+        assert [row["total"]["result_kopecks"] for row in rows] == ["4700", "-5700"]
     assert snapshot(db) == before
 
 
@@ -1362,6 +1363,7 @@ def test_clean_card_fifo_sale_matches_clean_instrument_result(db):
     account = card["accounts"][0]
     rows = account["purchases"]
     assert [row["price_result_kopecks"] for row in rows] == ["8000", "-5000"]
+    assert [row["total"]["result_kopecks"] for row in rows] == ["6800", "-5700"]
     assert [row["return_fraction"] for row in rows] == ["0.8", "-0.25"]
     assert sum(int(row["price_result_kopecks"]) for row in rows) == int(
         account["clean"]["valuation_and_trades"]["value"]
@@ -1395,6 +1397,8 @@ def test_clean_card_closed_fifo_purchase_survives_missing_open_valuation(db):
     account = card["accounts"][0]
     rows = account["purchases"]
     assert rows[0]["price_result_kopecks"] == "8000" and rows[0]["return_fraction"] == "0.8"
+    assert rows[0]["total"]["result_kopecks"] == "6800"
+    assert rows[1]["total"]["reason"] == "valuation"
     assert rows[1]["cost_kopecks"] == "20000" and rows[1]["value_kopecks"] is None
     assert rows[1]["price_result_kopecks"] is None
 

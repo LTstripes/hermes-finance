@@ -3389,14 +3389,17 @@ def test_saved_proof_repo_custody_readback(database, monkeypatch, safe, card_fir
                 date(2030, 1, 31),
                 isin="RU000A000000",
                 include_purchases=True,
+                card_rights=(),
             )
     validate_ai_financial_review(ai)
     rows = result["instruments"][0]["purchases"]
     if safe:
         assert rows and rows[0]["price_result_kopecks"] == "8000"
+        assert rows[0]["total"]["result_kopecks"] == "8000"
     else:
         assert "historical_result" not in result["instruments"][0]
         assert rows is None or all(row["price_result_kopecks"] is None for row in rows)
+        assert rows is None or all(row["total"]["reason"] == "history" for row in rows)
     assert card["accounts"][0]["purchases"] == rows
     exported = ai["sections"]["clean_returns"]["data"]["accounts"][0]
     from fastapi.encoders import jsonable_encoder

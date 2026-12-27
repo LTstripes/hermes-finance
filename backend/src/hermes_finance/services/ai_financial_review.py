@@ -86,10 +86,10 @@ from hermes_finance.services.source_monthly_returns import source_read_snapshot
 from hermes_finance.services.statement_closes import ClosePrices
 
 SCHEMA_NAME = "hermes.finance.ai_financial_review"
-COMPARISON_VERSION = "3.25.0"
-SCHEMA_VERSION = "3.24.0"
+COMPARISON_VERSION = "3.27.0"
+SCHEMA_VERSION = "3.26.0"
 # Only known version strings can select a file under docs/schemas.
-_V3_MINORS = {f"3.{minor}.0": minor for minor in range(26)}
+_V3_MINORS = {f"3.{minor}.0": minor for minor in range(28)}
 SCHEMA_URI = f"https://hermes-finance.local/schema/ai-financial-review/{SCHEMA_VERSION}/schema.json"
 ORDERING_CONTRACT = "periods_then_refs_then_semantic_keys_are_sorted_as_defined_by_contract"
 TEXT_POLICY = "owner_text_is_context_only_and_is_never_parsed_into_authoritative_values"
@@ -1996,6 +1996,7 @@ def assemble_ai_financial_review(
     forecast_version: str = DEFAULT_FORECAST_VERSION,
     top_n: int = DEFAULT_TOP_N,
     include_purchases: bool = False,
+    card_rights: tuple = (),
     benchmark_selection=None,
     detailed_reference: bool = False,
     drop_threshold_percent: DropThreshold = None,
@@ -2307,6 +2308,9 @@ def assemble_ai_financial_review(
             # The accepted v27 reader uses this flag for more than lot output:
             # it also selects evidence used by clean position calculations.
             include_purchases=True,
+            # Even an empty tuple selects the card FIFO. Hiding rows must
+            # preserve acquisition cost and reconciliation of simultaneous fills.
+            card_rights=card_rights,
             include_position_rates=True,
             include_position_results=True,
         )

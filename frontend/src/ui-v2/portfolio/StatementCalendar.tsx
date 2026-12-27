@@ -9,7 +9,16 @@ import { dailyGap, type DailyTwrr } from "../returns/PortfolioRates";
 import { useReturnsInvalidated } from "../returns/useReturnsInvalidated";
 import styles from "./StatementCalendar.module.css";
 
-type Row = { start: string; end: string; kind: "year" | "month" | "quarter"; estimate: DailyTwrr };
+type Row = {
+  start: string;
+  end: string;
+  kind: "year" | "month" | "quarter";
+  estimate: DailyTwrr;
+  exact_twrr?: {
+    value: string;
+    basis: "statement_no_external_flows" | "statement_no_external_flows_xml";
+  } | null;
+};
 type Group = { account_ids: number[]; label: string; rows: Row[] };
 type Calendar = { end: string; groups: Group[] };
 const months = [
@@ -43,6 +52,10 @@ function money(value?: string | null, signed = false) {
 }
 function pct(value?: string | null) {
   return displayMetric({ ...unavailable, value: value ?? null, unit: "fraction" });
+}
+
+function usesXml(row: Row) {
+  return row.exact_twrr?.basis === "statement_no_external_flows_xml";
 }
 
 function QuoteButton({ end }: { end: string }) {
@@ -89,6 +102,7 @@ export function StatementCalendar({ end, back }: { end: string; back: string }) 
   const selected = data?.groups.find((g) => scope === id(g)) ?? data?.groups[0];
   const year = selected?.rows.find((r) => r.kind === "year");
   const rows = selected?.rows.filter((r) => r.kind === detail) ?? [];
+  const showExact = selected?.rows.some((r) => r.exact_twrr != null);
   const summary = year?.estimate.pnl_kopecks != null ? year.estimate : null;
   const gap = selected?.rows.find((r) => r.estimate.status === "unavailable")?.estimate;
   const missing = data?.groups.some((g) =>
@@ -164,6 +178,7 @@ export function StatementCalendar({ end, back }: { end: string; back: string }) 
                   <th>Подарки</th>
                   <th>Результат</th>
                   <th>Дневная TWRR</th>
+                  {showExact && <th>Точная TWRR</th>}
                   <th>XIRR</th>
                   <th>Дитц</th>
                 </tr>
@@ -183,15 +198,31 @@ export function StatementCalendar({ end, back }: { end: string; back: string }) 
                           <td>{money(a.gifts_kopecks)}</td>
                           <td>{money(a.pnl_kopecks, true)}</td>
                           <td>{pct(a.value)}</td>
+                          {showExact && (
+                            <td>
+                              {pct(row.exact_twrr?.value)}
+                              {usesXml(row) && " *"}
+                            </td>
+                          )}
                           <td>{pct(a.xirr_period)}</td>
                           <td>{pct(a.modified_dietz)}</td>
                         </>
                       ) : (
-                        <td colSpan={6}>
-                          {a.reason === "missing_price"
-                            ? "Нужны цены закрытия"
-                            : "Период не покрыт полностью"}
-                        </td>
+                        <>
+                          <td colSpan={4}>
+                            {a.reason === "missing_price"
+                              ? "Нужны цены закрытия"
+                              : "Период не покрыт полностью"}
+                          </td>
+                          {showExact && (
+                            <td>
+                              {pct(row.exact_twrr?.value)}
+                              {usesXml(row) && " *"}
+                            </td>
+                          )}
+                          <td>{pct(a.xirr_period)}</td>
+                          <td>{pct(a.modified_dietz)}</td>
+                        </>
                       )}
                     </tr>
                   );
@@ -206,7 +237,19 @@ export function StatementCalendar({ end, back }: { end: string; back: string }) 
             </p>
           )}
           {missing && <QuoteButton end={end} />}
+          {[...rows, year].some(usesXml) && (
+            <small>
+              * После сверки расхождения с PDF для отмеченного периода выбрана оценка из XML
+              брокера.
+            </small>
+          )}
           <small>
+            {showExact && (
+              <>
+                Точная TWRR рассчитана по оценкам брокера на обеих границах периода без внешних
+                движений. Прочерк означает, что подтверждений для этого периода недостаточно.{" "}
+              </>
+            )}
             Все проценты рассчитаны за указанный период. Дневная TWRR — оценка по ценам закрытия с
             потоками в конце дня. XIRR и модифицированный Дитц учитывают даты и суммы пополнений и
             выводов.

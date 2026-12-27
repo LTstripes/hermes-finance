@@ -37,6 +37,18 @@ class CleanDietzMetric(CleanMetric):
     for_position_comparison: Literal[False]
 
 
+class PurchaseTotal(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["supported", "unavailable"]
+    reason: Literal["rights", "commission", "history", "valuation"] | None
+    payout_kopecks: Annotated[str | None, Field(pattern=r"^[0-9]+$")]
+    buy_fee_kopecks: Annotated[str | None, Field(pattern=r"^[0-9]+$")]
+    sell_fee_kopecks: Annotated[str | None, Field(pattern=r"^[0-9]+$")]
+    result_kopecks: Annotated[str | None, Field(pattern=r"^-?[0-9]+$")]
+    return_fraction: Annotated[str | None, Field(pattern=r"^-?[0-9]+(?:\.[0-9]+)?$")]
+
+
 class CleanPurchase(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -52,6 +64,7 @@ class CleanPurchase(BaseModel):
     return_fraction: Annotated[str | None, Field(pattern=r"^-?[0-9]+(?:\.[0-9]+)?$")]
     status: Literal["supported", "partial"]
     reason_codes: tuple[str, ...]
+    total: PurchaseTotal | None = None
 
 
 class ClosedHistoryResult(BaseModel):

@@ -1,6 +1,6 @@
 import { Segmented } from "../SelectionIndicator";
 import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import { ApiClientError } from "../../api/client";
 import { formatQuantity } from "../../lib/format";
@@ -23,7 +23,6 @@ import { InstrumentReferencePanel } from "./InstrumentReferencePanel";
 import { InstrumentResultCheck } from "./InstrumentResultCheck";
 import { ExecutionCheck, IsinOverview } from "./InvestmentReconciliation";
 import {
-  compareDecimal,
   dateLabel,
   displayCompactRate,
   displayMetric,
@@ -37,6 +36,7 @@ import {
 } from "./model";
 import { canonicalId } from "./navigation";
 import { accountHref } from "./overall";
+import { PurchaseTable } from "./PurchaseTable";
 import { MissingName } from "./ReturnsAvailable";
 import {
   Explanation,
@@ -58,16 +58,6 @@ const kindLabel = (kind: string | null) =>
       : kind === "gold"
         ? "Золото"
         : "Ценная бумага";
-
-/** Sign colour for an exact kopeck string; geometry and arithmetic stay elsewhere. */
-const amountTone = (value: string | null) =>
-  value === null || !/^-?\d+$/.test(value)
-    ? undefined
-    : compareDecimal(value, "0") > 0
-      ? "positive"
-      : compareDecimal(value, "0") < 0
-        ? "negative"
-        : undefined;
 
 /** Exact kopecks for an equality check only; never a displayed or derived amount. */
 const exactKopecks = (metric: Metric) =>
@@ -136,8 +126,8 @@ export function ReturnsInstrumentCard({
   initialName?: string;
 }) {
   const queryClient = useQueryClient();
+  const purchases = useRef<HTMLElement>(null);
   const fetching = useIsFetching();
-  const [expandedPurchases, setExpandedPurchases] = useState<string[]>([]);
   const options = instrumentCardQuery(isin, revision);
   const query = useQuery(options);
   const requestError =
@@ -284,8 +274,9 @@ export function ReturnsInstrumentCard({
       purchase.reason_codes.includes("account_money_unattributed"),
     ),
   );
-  const purchaseMoney = (value: string | null, signed = false) =>
-    displayWhole({ ...unavailable, value }, signed);
+  const hasTotals = data?.accounts.some((account) =>
+    account.purchases?.some((purchase) => purchase.total?.status === "supported"),
+  );
   const showAnnual = data?.accounts.some((account) => account.clean?.xirr?.value != null);
   const primaryCaveats =
     data?.summary.pnl.reason_codes.filter(
@@ -366,6 +357,19 @@ export function ReturnsInstrumentCard({
                   isin={data.isin}
                 />
               </Heading>
+              {data.accounts.some((account) => account.purchases?.length) && (
+                <button
+                  className={styles.back}
+                  type="button"
+                  onClick={() => {
+                    purchases.current?.focus({ preventScroll: true });
+                    purchases.current?.scrollIntoView?.({ block: "start" });
+                  }}
+                >
+                  {hasTotals ? "Доходность покупок" : "К покупкам"}{" "}
+                  <span aria-hidden="true">↓</span>
+                </button>
+              )}
               <button
                 type="button"
                 className={styles.refresh}
@@ -855,28 +859,48 @@ export function ReturnsInstrumentCard({
           )}
           {data.accounts.some(
             (account) =>
-              account.purchases != null ||
+              account.purchases?.length ||
               (account.clean?.buys.value != null && account.clean.buys.value !== "0"),
           ) && (
-            <section className={styles.section} aria-label="Результат сохранённых покупок">
+            <section
+              className={styles.section}
+              ref={purchases}
+              tabIndex={-1}
+              aria-label="Результат сохранённых покупок"
+            >
               <div className={styles.sectionHead}>
                 <div>
-                  <p className={sheet.eyebrow}>Без выплат · FIFO</p>
+                  <p className={sheet.eyebrow}>По счетам · FIFO</p>
                   <h2>
                     Результат покупок{" "}
                     <Info label="Результат покупок">
                       <p>
-                        Это аналитика приложения, не налоговый учёт брокера. Процент от
-                        первоначальной стоимости покупки, без годового пересчёта. Выплаты показаны
-                        выше по инструменту.
+                        Изменение цены показано в процентах от суммы покупки. Суммы сделок по
+                        облигациям включают НКД. В выбытие входят продажи и погашения.
+                      </p>
+                      {hasTotals && (
+                        <p>
+                          Итог включает зачисленные дивиденды и купоны, распределённые по количеству
+                          бумаг на дату фиксации права. Из него вычтены комиссии сделок. Общие
+                          комиссии счёта остаются отдельно. Когда весь остаток продан одновременно
+                          по одной цене, общая комиссия продажи делится между покупками
+                          пропорционально количеству бумаг. Процент итога рассчитан от суммы покупки
+                          с её комиссией за весь срок владения.
+                        </p>
+                      )}
+                      <p>
+                        Проценты не пересчитываются на год. Для налогового учёта используй документы
+                        брокера.
                       </p>
                     </Info>
                   </h2>
                 </div>
               </div>
               <p className={sheet.muted}>
-                Стоимость и продажи с НКД, без выплат, комиссий и налогов. При продаже первыми
-                считаются проданными самые ранние покупки (FIFO).
+                {hasTotals
+                  ? "Итог за срок учитывает выплаты и комиссии сделок. Нажми на итог для разбивки."
+                  : "По цене показано изменение без выплат и комиссий."}{" "}
+                Продажи относятся к самым ранним покупкам (FIFO).
               </p>
               {unattributedPurchases && (
                 <p role="note" className={styles.caveat}>
@@ -884,7 +908,7 @@ export function ReturnsInstrumentCard({
                 </p>
               )}
               {data.accounts.map((account) =>
-                account.purchases ? (
+                account.purchases?.length ? (
                   <div className={styles.scroll} key={account.scope}>
                     <h3 className={styles.tableTitle}>
                       <span>{accountName(account.scope, account.label)}</span>
@@ -895,110 +919,16 @@ export function ReturnsInstrumentCard({
                         </span>
                       )}
                     </h3>
-                    <table
-                      aria-label="Покупки инструмента"
-                      className={`${styles.table} ${styles.lots}`}
-                    >
-                      <thead>
-                        <tr>
-                          <th scope="col">Дата покупки</th>
-                          <th scope="col">Куплено / осталось</th>
-                          <th scope="col">Вложено</th>
-                          <th scope="col">Продажи / остаток</th>
-                          <th scope="col">Результат без выплат</th>
-                          <th scope="col">К первоначальной стоимости</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {(expandedPurchases.includes(account.scope)
-                          ? account.purchases
-                          : account.purchases.slice(0, 5)
-                        ).map((purchase) => (
-                          <tr key={purchase.id}>
-                            <td>{dateLabel(purchase.date)}</td>
-                            <td>
-                              {formatQuantity(purchase.quantity)} /{" "}
-                              {purchase.remaining_quantity === null
-                                ? "—"
-                                : formatQuantity(purchase.remaining_quantity)}
-                            </td>
-                            <td title={money(purchase.cost_kopecks)}>
-                              {purchaseMoney(purchase.cost_kopecks)}
-                            </td>
-                            <td>
-                              {purchase.sale_proceeds_kopecks !== "0" && (
-                                <span title={money(purchase.sale_proceeds_kopecks)}>
-                                  {purchaseMoney(purchase.sale_proceeds_kopecks)}
-                                  <small>продажи</small>
-                                </span>
-                              )}
-                              {purchase.value_kopecks !== "0" && (
-                                <span title={money(purchase.value_kopecks)}>
-                                  {purchaseMoney(purchase.value_kopecks)}
-                                  <small>остаток</small>
-                                </span>
-                              )}
-                              {purchase.sale_proceeds_kopecks === "0" &&
-                              purchase.value_kopecks === "0"
-                                ? purchaseMoney("0")
-                                : null}
-                            </td>
-                            <td
-                              data-tone={amountTone(purchase.price_result_kopecks)}
-                              title={money(purchase.price_result_kopecks)}
-                            >
-                              {purchaseMoney(purchase.price_result_kopecks, true)}
-                              {purchase.status === "partial" &&
-                                purchase.reason_codes.join() !== "account_money_unattributed" && (
-                                  <small>Данные неполные</small>
-                                )}
-                              {purchase.reason_codes.includes("source_nkd_conflict") && (
-                                <small>Расхождение по НКД</small>
-                              )}
-                            </td>
-                            <td data-tone={amountTone(purchase.price_result_kopecks)}>
-                              {purchase.return_fraction === null ? (
-                                <span>
-                                  —{" "}
-                                  <small>
-                                    {purchase.cost_kopecks === "0"
-                                      ? "Нулевая стоимость покупки"
-                                      : "Недостаточно данных"}
-                                  </small>
-                                </span>
-                              ) : (
-                                displayCompactRate({
-                                  ...unavailable,
-                                  value: purchase.return_fraction,
-                                  unit: "fraction",
-                                })
-                              )}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                    {account.purchases.length > 5 && (
-                      <button
-                        className={styles.more}
-                        type="button"
-                        onClick={() =>
-                          setExpandedPurchases((shown) =>
-                            shown.includes(account.scope)
-                              ? shown.filter((scope) => scope !== account.scope)
-                              : [...shown, account.scope],
-                          )
-                        }
-                      >
-                        {expandedPurchases.includes(account.scope)
-                          ? "Свернуть покупки"
-                          : `Показать все ${account.purchases.length}`}
-                      </button>
-                    )}
+                    <PurchaseTable
+                      key={`${data.isin}:${account.period?.start}:${account.period?.end}`}
+                      account={accountName(account.scope, account.label)}
+                      purchases={account.purchases}
+                      kind={data.kind}
+                    />
                   </div>
                 ) : null,
               )}
-              {data.accounts.some((account) => account.clean && account.purchases == null) && (
+              {data.accounts.some((account) => account.clean && !account.purchases?.length) && (
                 <p className={sheet.muted}>
                   Если история, порядок сделок или остаток не подтверждены, отдельный результат пока
                   недоступен.

@@ -137,9 +137,28 @@ def _at(document: dict[str, Any], path: tuple[str, ...]) -> dict[str, Any]:
 
 
 def test_every_v3_download_selects_its_original_schema():
-    for minor in range(16):
+    for minor in range(28):
         version = f"3.{minor}.0"
         assert _schema(version)["properties"]["schema_version"] == {"const": version}
+
+
+@pytest.mark.parametrize("version", ["3.26.0", "3.27.0"])
+def test_statement_calendar_exact_twrr_is_nullable_and_strict(version):
+    row = _schema(version)["$defs"]["statement_period_row"]
+    assert "exact_twrr" in row["required"]
+    validator = Draft202012Validator(row["properties"]["exact_twrr"])
+    exact = {"value": "0.001234", "basis": "statement_no_external_flows"}
+    validator.validate(exact)
+    validator.validate(None)
+    for invalid in (
+        {"value": "0"},
+        exact | {"value": None},
+        exact | {"value": 0},
+        exact | {"value": "0.0000001"},
+        exact | {"basis": "estimated"},
+        exact | {"account_id": 2},
+    ):
+        assert not validator.is_valid(invalid)
 
 
 def test_current_compact_example_validates_and_keeps_new_sections_strict():

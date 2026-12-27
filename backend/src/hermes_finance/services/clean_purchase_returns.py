@@ -7,6 +7,7 @@ from datetime import datetime
 from decimal import ROUND_FLOOR, ROUND_HALF_UP, Decimal, localcontext
 
 from hermes_finance.domain.clean_instrument_return import (
+    _bond_total_with_blank_nkd,
     clean_trade_assumptions,
     cost_only_trade,
     trade_amount_with_nkd,
@@ -28,12 +29,40 @@ def purchase_cost_nkd_basis(lot, instrument_type):
     return "included" if reasons is not None and UNKNOWN_PURCHASE_NKD not in reasons else "unknown"
 
 
-def _purchase_nkd_basis(event, instrument_type):
+def _matched_bond_cost(event):
+    """Prove total cost, not an assumed zero NKD, from two actual debits."""
+    if (
+        event.kind != "BUY"
+        or event.attribution_basis != "matched_money"
+        or event.commission_kopecks is None
+        or event.commission_kopecks <= 0
+        or event.cash_settlement_date != event.depository_settlement_date
+        or not _bond_total_with_blank_nkd(event)
+        or len(event.cash_legs) != 2
+    ):
+        return False
+    paid = {
+        leg.role: leg.account_cash_kopecks
+        for leg in event.cash_legs
+        if leg.date == event.cash_settlement_date
+        and leg.ownership
+        and not leg.ownership.startswith("trade:")
+        and leg.source_references
+    }
+    return event.cash_legs[0].ownership != event.cash_legs[1].ownership and paid == {
+        "principal": -event.native_trade_amount_kopecks,
+        "commission": -event.commission_kopecks,
+    }
+
+
+def _purchase_nkd_basis(event, instrument_type, *, verify_debits=False):
     if instrument_type != "bond":
         return None
     if "source_nkd_conflict" in clean_trade_assumptions(event):
         return "unknown"
-    if event.native_total_basis == "includes_paid_nkd":
+    if event.native_total_basis == "includes_paid_nkd" or (
+        verify_debits and _matched_bond_cost(event)
+    ):
         return "included"
     if event.native_total_basis == "excludes_paid_nkd":
         accrued = event.accrued_interest_kopecks
@@ -119,6 +148,60 @@ def _lot_settlement(analysis, event, execution):
     ):
         return dates[1]
     return None
+
+
+def _single_exit(trades):
+    """One fully settled liquidation. No tie-break on execution identifiers.
+
+    Called only for reconciled zero-to-zero holdings. Every lot is sold in
+    the same instant and its principal and accrued interest per unit are
+    invariant under every permutation of the fills.
+    """
+    sales = [t for t in trades if t[0].kind == "SELL"]
+    buys = [t for t in trades if t[0].kind == "BUY"]
+    if len(sales) < 2 or not buys or len(sales) + len(buys) != len(trades):
+        return trades, ()
+    first, day, instant, settlement, units, amount = sales[0]
+    if (
+        instant is None
+        or not first.native_source_account
+        or not first.native_total_basis
+        or first.accrued_interest_kopecks is None
+        or first.unit_price is None
+        or amount is None
+        # Contractual cash date, actual posting and delivery are all
+        # established by _lot_settlement. Do not pool an unsettled entry.
+        or any(b[1] >= day or max(trade_settlement_dates(b[0])) > day for b in buys)
+        or any(
+            not event.native_identity
+            or event.native_source_account != first.native_source_account
+            or event.provider != first.provider
+            or not event.counted
+            or event.reason_codes
+            for event, *_ in trades
+        )
+    ):
+        return trades, ()
+    dates = trade_settlement_dates(first)
+    for event, when, time, _, q, value in sales:
+        if (
+            (when, time) != (day, instant)
+            or trade_settlement_dates(event) != dates
+            or event.native_total_basis != first.native_total_basis
+            or event.price_unit != first.price_unit
+            or (len(buys) > 1 and event.unit_price != first.unit_price)
+            or value is None
+            or value * units != amount * q
+            or event.accrued_interest_kopecks is None
+            or event.accrued_interest_kopecks * units != first.accrued_interest_kopecks * q
+            or clean_trade_assumptions(event)
+        ):
+            return trades, ()
+    quantity = sum(row[4] for row in sales)
+    proceeds = sum(row[5] for row in sales)
+    return [*buys, (first, day, instant, settlement, quantity, proceeds)], tuple(
+        t[0] for t in sales
+    )
 
 
 def _observed_purchase_facts(analysis, isin, *, instrument_type):
@@ -212,7 +295,7 @@ def clean_weighted_holding_days(
 
 
 def _fifo_purchase_price_contributions(
-    analysis, clean, isin, *, instrument_type, include_redemptions=False
+    analysis, clean, isin, *, instrument_type, include_redemptions=False, disposals=None
 ):
     """FIFO price/sale contributions, exclusive of payouts and all costs.
 
@@ -375,6 +458,16 @@ def _fifo_purchase_price_contributions(
     native_ids = [row[0].native_identity for row in trades if row[0].native_identity]
     if len(native_ids) != len(set(native_ids)):
         return None
+    exit_fills = ()
+    if (
+        disposals is not None
+        and repo_barrier is None
+        and analysis.closing.quantity == clean.closing_value.value == 0
+        and clean.buys.status == clean.sells.status == "supported"
+    ):
+        with localcontext() as context:
+            context.prec = 200
+            trades, exit_fills = _single_exit(trades)
     by_day = defaultdict(list)
     for trade in trades:
         by_day[trade[1]].append(trade)
@@ -441,7 +534,9 @@ def _fifo_purchase_price_contributions(
                             "quantity": q,
                             "remaining": q if untouched else None,
                             "cost": amount,
-                            "cost_nkd_basis": _purchase_nkd_basis(event, instrument_type),
+                            "cost_nkd_basis": _purchase_nkd_basis(
+                                event, instrument_type, verify_debits=disposals is not None
+                            ),
                             "proceeds": 0 if untouched else None,
                             "assumptions": set(clean_trade_assumptions(event)),
                         }
@@ -457,7 +552,9 @@ def _fifo_purchase_price_contributions(
                         "remaining": q,
                         "quantity_days": Decimal(0),
                         "cost": amount,
-                        "cost_nkd_basis": _purchase_nkd_basis(event, instrument_type),
+                        "cost_nkd_basis": _purchase_nkd_basis(
+                            event, instrument_type, verify_debits=disposals is not None
+                        ),
                         "proceeds": 0,
                         "assumptions": set(clean_trade_assumptions(event)),
                     }
@@ -482,6 +579,11 @@ def _fifo_purchase_price_contributions(
                     break
             if pending != 0:
                 return None
+            if disposals is not None:
+                # Preserve FIFO's exact split for dated entitlement and sale fees.
+                disposals.append(
+                    (exit_fills or (event,), [(lot["key"], part) for lot, part in consumed])
+                )
             shares = (
                 _allocate(
                     amount, [part for _, part in consumed], [lot["key"] for lot, _ in consumed]

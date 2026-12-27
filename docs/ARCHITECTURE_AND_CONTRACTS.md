@@ -3060,7 +3060,7 @@ compatibility as well as the source-fact refusal.
 | Quote preview/apply, position/payout manual CRUD | Native facts cannot be overwritten; quote preview excludes native totals |
 | Month clone | Native EOD positions are not carried to a different source date; actual payouts were never cloned |
 | Monthly Close | See [user-decided Close](#c3-user-close-warnings); source authority remains separate |
-| Exact valuation / class eligibility / XIRR normal and historical fallback | Native totals do not establish exact economic basis or promote solver quality |
+| Exact valuation / class eligibility / XIRR normal and historical fallback | Native totals alone do not establish exact economic basis or promote solver quality. See #1432 for the separate XML and PDF control of the entire closed account. |
 
 No new source completeness assertion or source Close orchestration is supplied.
 Bookkeeping capital includes proven totals; amount-known is not cost-basis-known
@@ -6434,7 +6434,17 @@ ambiguous holding provenance remains fail-closed.
 Expected cash flows and provider payout calendar rows do not become realised
 performance flows. Without one valid actual income event for the same
 account/holding/kind/settlement date, the affected interval remains
-`not_computable_external_flows_incomplete`.
+`not_computable_external_flows_incomplete`, subject to one narrow exception
+for approximate provider dates (#1432). In a complete calendar month with
+current v5 source cash coverage and a confirmed absence of owner movements,
+a unique approximate T-Invest forecast may have a different day from the
+sole accepted net broker credit for the same account, instrument, RUB and
+income kind. Repeated snapshots must agree on provider identity, event,
+scheduled date and per-unit amount. The credit must be inside that same
+month, linked to the current money receipt and specifically classified as
+internal coupon or dividend cash in that coverage. Only the actual posting
+is used. No forecast is linked, marked paid, moved or counted by this rule.
+Ambiguous events, missing credits and manual calendar rows retain the original checks.
 
 
 <a id="c7-r08-01c-performance-availability-12-xirr-and-twrr-prerequisites"></a>
@@ -6456,7 +6466,9 @@ excluded from the investor schedule; opening PRE and closing POST flows are
 included once. Interior dates do not require TWRR PRE/POST observations.
 
 Exact TWRR additionally requires an explicit observed valuation boundary around
-every external flow. R08-03A persists an observed point with an exact
+every external flow. The account close control in #1432 only covers a calendar
+boundary. It never substitutes for an observation around a transfer.
+R08-03A persists an observed point with an exact
 performance-currency value, complete coverage, provenance and quality, and
 relates it explicitly to one flow or same-date flow group as
 `pre_external_flow` or `post_external_flow`. Each side's `observed_date` must
@@ -8394,7 +8406,7 @@ source-account set requires a fresh card and export before comparing them.
 
 The card may also show analytical `purchases` for a single source scope and EOD
 period. A supported FIFO result requires a proved zero opening position/value, complete source and
-quantity evidence, no redemption, current uniquely owned trades, and reconciled
+quantity evidence, current uniquely owned trades, and reconciled
 closing quantity. Each execution must precede or coincide with its actual
 settlement and delivery; both must fall within the period. Sales consume the
 earliest purchased remaining quantity first (FIFO). An ambiguous execution
@@ -8421,9 +8433,78 @@ value, result and percentage are unknown; observed sales remain at instrument
 level. Conflicting or duplicate identities do not establish separate purchases.
 An execution may precede the opening EOD when both its cash settlement and
 delivery are inside the selected period; preserve its actual execution date.
-This is Finance analysis, not broker tax accounting, and excludes payouts,
-fees, taxes and NKD. If no individual purchase can be proved, unsupported
-histories return `purchases=null`; underlying operations remain visible.
+These price-only figures exclude payouts, fees and taxes. Bond trade
+principal includes documented accrued interest (NKD) once. If no individual
+purchase can be proved, unsupported histories return `purchases=null` and
+underlying operations remain visible.
+
+The instrument card and full AI history share `purchases[].total` (#1595).
+The short pair projects the same results in `clean_returns.data.purchase_results`.
+A confirmed full
+redemption disposes of the remaining units and contributes to
+`sale_proceeds_kopecks`. The card adds credited net dividends and coupons
+(`payout_kopecks`) to the price result and deducts `buy_fee_kopecks` and
+`sell_fee_kopecks`, both positive costs or explicit zero. Sale commissions
+follow the same FIFO split and largest-remainder rule as proceeds. This
+excludes account-wide charges and taxes outside the credited payments.
+`result_kopecks` divided by principal plus purchase fee gives the holding-period
+`return_fraction` with no annualization. Amounts and fractions are strings.
+Unknown operands stay null. An unavailable result preserves known components
+and gives one `reason` (`history`, `commission`, `valuation`, or `rights`).
+Previously published files retain their original price-only contract.
+The lot projection can group a fully settled simultaneous exit only when
+every assignment gives the same principal and accrued interest per unit
+and all affected lots have already settled. Across several purchases the
+execution price must also match. Fees follow the sold quantity with exact
+kopeck conservation. Conflicting fees suppress the combined net result.
+When the statement leaves the bond's accrued interest blank, a validated
+trade total and independent matching principal and fee debits can establish
+the complete cost. They do not establish a separate accrued interest of zero.
+
+Allocation uses quantities actually delivered and still held at end of the
+record date in the same account and ISIN. For every credit the card checks
+the linked statement evidence, any active deposited-income revision and
+the coupon record date in the source text. Conflicts, missing dates or a
+quantity mismatch suppress allocation. Cumulative rounding in FIFO order
+preserves each receipt down to the kopeck. No entry is created or changed.
+
+A separate optional sibling `finance.statement-coverage.json` binds explicit
+owner confirmations of continuous participation without external cash or
+security movements to one linked account and its reviewed monthly documents.
+Version `statement_coverage_v1` requires `version` and `continuous_no_external_flows`,
+an array of lowercase SHA-256 keys produced by `statement_exact.evidence_key`
+from the account, document identities, manifests and classifications. It carries
+no prices or results. For a monthly PDF closing difference that is identical
+to the P&L difference, only explicit owner review can select the XML basis.
+The optional `reviewed_xml_priority` list binds the monthly identity, source
+and PDF hashes, XML close and both differences via `xml_priority_key`.
+The calendar marks that basis with an asterisk. AI reports use
+`statement_no_external_flows_xml` for each affected period. No tolerance is
+inferred. Adding or changing documents requires review. A missing
+or malformed file supplies no confirmations. These keys participate in the
+calendar cache selection. Never create them from a zero net cash balance.
+
+For this projection only, verify the current statement history, membership,
+absence of external flows and exact monthly cash and settled quantities.
+Require complete broker EOD totals, reconciled statements and continuous
+boundaries. An unclassified redemption requires independent matched full
+disposal evidence. The domain TWRR calculation uses these observed endpoints
+without price reconstruction. This additional read never creates valuation
+points, edits accepted history or establishes the whole portfolio's TWRR.
+
+An optional local sibling of the database (`finance.dividend-rights.json`
+for `finance.sqlite3`, up to 256 KiB) supports historical dividends missing
+the cutoff in those records. Version `dividend_rights_rub_v1` contains a
+`dividends` list. Each reviewed RUB dividend supplies its `isin`, ISO
+`record_date`, distinct ISO `credit_dates` for all its installments,
+positive integer `unit_kopecks` gross per share, and an HTTPS `source`
+reference. The app never accesses the URL. All dated credits must be
+unambiguous, gross must equal net plus withheld tax, and their combined
+gross must match the documented rate times the eligible shares. The file
+cannot override a conflicting date or quantity. Parsed terms participate
+in cache identity for the card and exports that use purchase results.
+Missing or malformed files leave the card usable.
+The calculation has no effect on imports, close checks or tax accounting.
 The additive account-level card field is also present in AI report 3.1.0 with
 file-local purchase references. Earlier report versions retain their contracts.
 
@@ -15965,13 +16046,13 @@ keeps spending lines with no purchase lots. `include_purchases=true` selects
 `full`. The explicit `overview=true` option takes precedence over purchase
 and reference options. It selects `overview`, reducing the same validated
 snapshot to headline sections, amounts, coverage, limits and large purchases.
-It omits free-form snapshot notes, the expense ledger, trade and lot history,
+It omits free-form snapshot notes, the expense ledger, trade and lot details,
 full return records and the detailed catalogue. In the overview,
 `coverage.domains_scope=full_report` means that `coverage.domains`, warnings and
 field states describe the source report. `coverage.omitted_sections` names the
 sections removed by selection. Omission alone implies no zero or data gap.
 
-The overview keeps three projections in `sections.clean_returns.data`.
+The overview keeps four projections in `sections.clean_returns.data`.
 `monthly_activity` summarizes executions, deliveries and proven closures by account and instrument.
 `position_results` retains the source account, exact ISIN, dates, whether
 the position remained open at `closing_date`, valuation, P&L and its limits.
@@ -15983,6 +16064,19 @@ an unconfirmed delivery (`unconfirmed`) and a recorded delivery after that
 cutoff (`delivered_later`). Quantities on these
 rows do not increase or reduce the settled inventory at `as_of`. An empty
 list retains the trade coverage limits.
+
+`purchase_results` uses a single ordered `columns` array for all `rows`.
+Each row represents one observed purchase in full-report order. Join to
+`position_results` by the same file's `account_ref` and `isin`. Keep equal
+purchases separate. `date` is the execution date, `closing_date` the end of
+the account observation period. Quantities are units bought and still held.
+The table's own `purchase_results.units` overrides the section's kopeck unit.
+`money=decimal_rubles` applies to `*_rub` strings with two decimal places.
+`rate=percentage_points` and `annualized=false` describe `return_percent`
+over the holding period (at most four places, half-up). `reason` carries
+the same missing input as the lot total, or `zero_basis` when only the
+percentage is undefined because its denominator is zero. Missing rows do
+not establish zero purchases.
 
 POST adds the same reviewed comparison selection and revision.
 One read transaction builds both JSON files. Only the complete archive is
@@ -16133,9 +16227,9 @@ Existing 3.20 and 3.21 files retain their original price-source enum.
 ### Financial review composition and consumer constraints
 
 **Current generation** uses `GET /api/export/ai-financial-review/json` for
-the ordinary read-only `3.24.0` download. With a selected [index comparison](#c7-single-account-comparison),
+the ordinary read-only `3.26.0` download. With a selected [index comparison](#c7-single-account-comparison),
 POST to the same route with the same input and `revision`. This emits
-[`3.25.0`](schemas/ai_financial_review.v3_25.schema.json) with
+[`3.27.0`](schemas/ai_financial_review.v3_27.schema.json) with
 `sections.returns_summary.data.benchmark` containing the same backend comparison
 and a file-local `account_ref`. The report excludes raw CSV, revision, database
 and source account IDs. Recompute in the report snapshot and return 409 when
@@ -16147,10 +16241,34 @@ falls back to the ordinary report with a visible warning. Both routes validate t
 removed the detail fields, whereas `included` with a null instrument
 `purchases` means historical detail cannot be verified. Both modes retain
 account and instrument totals, periods, coverage, and unknowns. Position simple
-return, position and portfolio/account annual XIRR, and purchase-return
+return, position and portfolio/account annual XIRR, and purchase price-return
 fractions in the AI JSON are rounded half-up to at most six decimal places
-(1 = 100%); the saved/read-model values, kopecks, and quantities are unchanged.
+(1 = 100%). The saved values, kopecks and quantities are unchanged.
 This presentation precision is not applied to percentage-point TWRR or to prices.
+
+In both full downloads, `accounts[].instruments[].purchases[].total` copies
+the instrument card result (#1595), including its full `return_fraction`.
+The existing `purchase_method`, `return_context` and top-level lot
+`return_fraction` describe price alone. The separate `total` uses price
+result plus credited net coupons and dividends less the two transaction
+fees, divided by cost plus purchase fee for the holding period. A zero
+base leaves that fraction null even with a known monetary result.
+Both pairs preserve known components when the total is unavailable due to
+`history`, `rights`, `commission` or `valuation`. Never add these results
+to position or account P&L, or combine rates across accounts.
+Only matched booked net credits qualify for `isin_summary.payouts`.
+A lot can include an `observed_only` credit when its entitlement is verified
+from the statement and record-date evidence. This does not book the payment.
+Every detail mode uses the same card FIFO for position cost and trade
+reconciliation, even when purchase rows are omitted from the download.
+
+For both pairs and the separate detailed report, read the same optional
+dividend terms as the card once per request. The snapshot cache key includes
+the parsed terms. Batch deposit evidence across issues per linked account,
+including receipts before the passive-income display boundary. The export
+omits source URLs, local paths, internal event keys and raw proof identities.
+This read imposes no import or Close requirements.
+
 The UI sends no `format_version`. That retired query parameter returns `422`
 (including an explicit `3.8.0`), with guidance on the applicable version.
 Omit the parameter. Validation occurs before assembly. The unsuffixed
@@ -16161,7 +16279,9 @@ No migration, provider refresh, cloud upload, LLM call or persisted export is ad
 
 **Schema name:** `hermes.finance.ai_financial_review`
 
-**Ordinary download schema** [`3.24.0`](schemas/ai_financial_review.v3_24.schema.json).
+**Ordinary download schema** [`3.26.0`](schemas/ai_financial_review.v3_26.schema.json).
+Saved [3.24.0](schemas/ai_financial_review.v3_24.schema.json) and
+[3.25.0](schemas/ai_financial_review.v3_25.schema.json) keep the price-only lot format.
 Earlier [3.22.0](schemas/ai_financial_review.v3_22.schema.json) and
 [3.23.0](schemas/ai_financial_review.v3_23.schema.json) retain their original contracts.
 Saved [3.18.0](schemas/ai_financial_review.v3_18.schema.json),
@@ -16224,8 +16344,13 @@ Saved [3.18.0](schemas/ai_financial_review.v3_18.schema.json),
   account refs joined via `account_links`.
   Use the combined group as supplied. Year and quarter stop at the report end.
   Opening and closing amounts, net funding excluding gifts, broker gifts and
-  P&L are nullable integer kopeck strings. Daily TWRR, period XIRR and Modified
-  Dietz are fractions rounded half-up to six decimal places. The status and
+  P&L are nullable integer kopeck strings. TWRR, period XIRR and Modified
+  Dietz are period fractions rounded half-up to at most six decimal places.
+  Each row keeps `exact_twrr` separate from `daily_twrr`. For a single account,
+  `exact_twrr.value` copies the nonannualized result supplied by the calendar
+  with `basis=statement_no_external_flows` for verified endpoints and holdings
+  without external movements. A null object means the exact rate is unavailable,
+  including for the combined scope. Never substitute an estimate. The status and
   reason under `daily_twrr` apply only to that estimate. Period warnings retain
   direct Dietz and period XIRR reason codes from the domain. Keep available
   endpoint results when intermediate prices are missing. Preserve the exact portfolio
@@ -17225,9 +17350,32 @@ write invalidation covers the summary and cancels inactive neighbour prefetches.
   В расчёте доходности отрицательный идентификатор обозначает принятую ревизию H2
   только в проекции чтения. Для всех движений дня режим `observation` связывает пару
   фактических оценок с ревизиями и составом. Разница оценок должна совпасть с чистым потоком.
+- В H2-A2 v5 принятые связи выплат и сделок проверяются по своей версии журнала.
+  НКД по группе требует точного состава исполненных сделок, знака, суммы и связи всех
+  исходных строк. Повторное подтверждение одной комиссии оставляет одно списание.
+  На восстановленной копии сверка исходного XML может повторить прежние подтверждения
+  комиссий. Для бонуса дополнительно нужно то же явное решение владельца с прежней
+  ссылкой. Повторная сверка создаёт подтверждение в текущей базе, сохраняет ручную
+  классификацию и не создаёт новые денежные операции. Отозванные и неоднозначные связи
+  не подтверждают движение. Эти условия не добавляют шагов к импорту или закрытию.
 - Для позиции из выписки проверяются действующий источник на дату снимка, весь состав,
   валюта, количество, денежный остаток и стоимость. Для облигации требуется установленная
   база НКД и подтверждённая полная стоимость. Цена единицы из итога не выводится.
+- Отдельная сверка всего счёта для TWRR и XIRR возможна на конец закрытого месяца.
+  Нужны единственная действующая месячная выписка с явными границами, подтверждённая
+  привязка к счёту, исполненные поставки, отсутствие РЕПО, совпадение всех количеств
+  и рублёвых сумм по ISIN с актуальным PDF за тот же период. Остаток рублей берётся
+  из XML и сверяется со снимком. Итог счёта из заголовка PDF должен совпасть до копейки
+  с суммой позиций и денег без аналитических поправок к результату. Пустой контроль,
+  устаревший документ, иной итог известной позиции или конфликт котировки исключают
+  это основание. Сверка применяется только к агрегату счёта. Она не даёт оснований
+  определять НКД, цену, доходность отдельной бумаги либо подтверждать движение денег.
+- На предыдущей границе уже оценённые на эту дату позиции Т-Инвестиций и рублёвый
+  остаток можно сопоставить с полным входящим составом следующего календарного дня
+  в такой же однозначной закрытой выписке. Все положительные количества и суммы
+  должны совпасть. Отдельная нулевая запись вклада при этом не создаётся.
+  История состава, денежные и неденежные границы требуют самостоятельных подтверждений.
+  При внешних потоках по-прежнему нужны наблюдения до и после каждого движения.
 - Поле `flow_review` в новой версии отчёта содержит обезличенные суммы в целых копейках
   строкой или null, полноту по месяцу и счёту, состав и основания расчёта за окно.
   `twrr_percentage_points` выражено в процентных пунктах, `xirr_fraction` в долях.

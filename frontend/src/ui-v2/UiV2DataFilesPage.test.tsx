@@ -506,6 +506,8 @@ describe("UI v2 Data files", () => {
     mount();
     localStorage.setItem("hermes.bonds.ratingCheckDrop", "5");
     await user.click(await screen.findByRole("button", { name: "Полная пара" }));
+    expect(screen.getByText(/доходность отдельных покупок бумаг/)).toBeVisible();
+    expect(screen.getByText(/комиссии по каждой покупке бумаги/)).toBeVisible();
     expect(await screen.findByText(/hermes-pair.zip/)).toBeInTheDocument();
     expect(anchor).toHaveBeenCalledTimes(1);
     expect(anchor.mock.instances[0]).toHaveAttribute("download", "hermes-pair.zip");

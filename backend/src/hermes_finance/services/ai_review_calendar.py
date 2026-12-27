@@ -14,7 +14,8 @@ from hermes_finance.services.statement_closes import ClosePrices
 
 def _period(row, refs):
     estimate = row["estimate"]
-    # A missing intermediate close can leave the other three results intact.
+    exact = row.get("exact_twrr")
+    # Missing intermediate prices only limit the daily estimate.
     daily = {
         "status": estimate["status"],
         "value": display_fraction(estimate["value"]),
@@ -38,6 +39,11 @@ def _period(row, refs):
             )
         },
         "daily_twrr": daily,
+        "exact_twrr": (
+            {"value": display_fraction(exact["value"]), "basis": exact["basis"]}
+            if exact is not None
+            else None
+        ),
         "xirr_period": display_fraction(estimate.get("xirr_period")),
         "modified_dietz": display_fraction(estimate.get("modified_dietz")),
         "warnings": estimate["warnings"],

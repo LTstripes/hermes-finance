@@ -44,7 +44,9 @@ def _cash_signature(key):
     return account, kind, day, net
 
 
-def _cash_rows(session, month_ids=None, account_id=None):
+def _cash_rows(
+    session, month_ids=None, account_id=None, *, whole_history_isin=None, whole_history=False
+):
     """Keep the ICF as the sole economic row even if revision evidence is missing."""
     flow, event, revision = InvestmentCashFlow, AppliedStatementEvent, AppliedStatementEventRevision
     latest = (
@@ -66,6 +68,10 @@ def _cash_rows(session, month_ids=None, account_id=None):
         query = query.where(flow.reporting_month_id.in_(month_ids))
     if account_id is not None:
         query = query.where(flow.account_id == account_id)
+        if whole_history_isin is not None:
+            query = query.where(Instrument.isin == whole_history_isin)
+        if whole_history or whole_history_isin is not None:
+            return session.execute(query).all()
         settings = session.get(AppSettings, APP_SETTINGS_ID)
         if settings and settings.passive_income_history_start_month:
             query = query.where(
@@ -73,6 +79,17 @@ def _cash_rows(session, month_ids=None, account_id=None):
                 >= settings.passive_income_history_start_month
             )
     return session.execute(query).all()
+
+
+def purchase_cash_by_isin(session, link):
+    """All dated evidence for one account, even before the passive-income chart starts."""
+    rows = defaultdict(list)
+    if link and link.get("status") == "linked" and link.get("financial_account_id"):
+        for row in _cash_rows(session, account_id=link["financial_account_id"], whole_history=True):
+            instrument = row[2]
+            if instrument and instrument.isin:
+                rows[instrument.isin].append(row)
+    return rows
 
 
 def _cash_gap(flow, month, instrument, event, revision):

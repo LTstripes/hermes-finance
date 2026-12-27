@@ -266,7 +266,19 @@ def review_clean_returns(
     data["reading_guide"] = {
         "scope": "Current available history; every account keeps its own dates. Invested means observed-period purchases with NKD, excluding fees; it is not acquisition cost of opening holdings.",
         "counting": "ISIN summaries, account rows, purchases and payments explain the same result; do not add them together. Redemption is principal, not coupon/dividend income.",
-        "rates": "Purchase return_fraction is simple price result on purchase cost, excludes payouts and is not annualized. Fractions use 1 = 100%, 0.1 = 10%. Position Modified Dietz is omitted. The separate statement_month estimate covers the accounts in one calendar-month reconciliation. Position simple_return is the whole position result on invested purchases, not annualized; position xirr is annualized and published only when the capital-weighted holding period is at least 365 days, otherwise null with a reason.",
+        "rates": (
+            "Purchase return_fraction uses price result on purchase cost, excluding payouts and fees. "
+            "For each purchase, total.result_kopecks includes price result, credited net dividends "
+            "and coupons less buy and sale fees. Redemption is included in sale proceeds. "
+            "total.return_fraction uses purchase cost plus buy fee and is null when this base "
+            "is zero, even if the amount is known. Both rates cover the holding "
+            "period without annualization. Fractions use 1 = 100%, 0.1 = 10%. "
+            "Position Modified Dietz is omitted. The separate statement_month estimate covers the "
+            "accounts in one calendar-month reconciliation. Position simple_return is the whole "
+            "position result on invested purchases, not annualized. Position xirr is annualized "
+            "and published only when the capital-weighted holding period is at least 365 days, "
+            "otherwise null with a reason."
+        ),
         "split": "Realized/unrealized values copy the backend FIFO decomposition, including received payouts; retain each unknown component and never infer missing cost or valuation.",
         "gold": "gold_snapshots shows the latest closed valuation at its price_date and saved average cost. history_link identifies the matching gold row by both refs. A later snapshot cannot extend the confirmed FIFO period.",
         "gold_decomposition": "Use clean_decomposition for realized and unrealized FIFO results in kopecks. split_status is a legacy field. Missing valuation can leave realized profit known. Unknown fees retain an estimate. Never add snapshot amounts to FIFO profit.",
