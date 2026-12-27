@@ -90,6 +90,23 @@ def _source(session, month, account_id):
     return source, doc
 
 
+def _linked_source(session, month, account_id):
+    from hermes_finance.services.returns_account_link import account_link
+
+    source = _source(session, month, account_id)
+    if not source:
+        return None
+    _, document = source
+    link = account_link(session, document["filename_account"])
+    if (
+        link["status"] != "linked"
+        or link["financial_account_id"] != account_id
+        or link["source_account_id"] != document["rub_money"][0]["source_account"]
+    ):
+        return None
+    return source
+
+
 def _inventory_matches(document, positions, cash):
     from hermes_finance.services.broker_months import _minor
 
@@ -134,7 +151,7 @@ def confirms_opening(session, month, account_id, rows, balances, values):
         (nxt,) = session.scalars(
             select(ReportingMonth).where(ReportingMonth.period_start == day + timedelta(days=1))
         )
-        source = _source(session, nxt, account_id)
+        source = _linked_source(session, nxt, account_id)
         if not source:
             return False
         expected = {}
@@ -189,16 +206,12 @@ def _confirmed_account(session, month, account_id):
     from hermes_finance.services import source_investment_proofs as proofs
     from hermes_finance.services.bond_valuation import bond_price_basis
     from hermes_finance.services.broker_months import _minor
-    from hermes_finance.services.returns_account_link import account_link
 
-    confirmed = _source(session, month, account_id)
+    confirmed = _linked_source(session, month, account_id)
     if not confirmed:
         return False
     source, doc = confirmed
     account = doc["filename_account"]
-    link = account_link(session, account)
-    if link["status"] != "linked" or link["financial_account_id"] != account_id:
-        return False
     ((raw, plan),) = [
         (r, p)
         for r, p in proofs._report_rows(session, account)
@@ -207,7 +220,6 @@ def _confirmed_account(session, month, account_id):
     if (
         plan["source_sha256"] != source.document_sha256
         or plan["source_account"] != account
-        or plan["native_account"] != link["source_account_id"]
         or doc["rub_money"][0]["source_account"] != plan["native_account"]
     ):
         return False

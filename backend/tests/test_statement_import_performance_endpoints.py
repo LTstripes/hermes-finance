@@ -147,6 +147,44 @@ def test_account_total_excludes_analytical_adjustments_and_requires_all_controls
         assert not exact(i=interval | {"reconciliation": interval["reconciliation"] | invalid})
 
 
+def test_opening_requires_unique_account_link_and_alias(monkeypatch):
+    from hermes_finance.services import returns_account_link
+
+    document = _xml()
+    link = dict(status="linked", financial_account_id=2, source_account_id="1-000")
+    monkeypatch.setattr(endpoints, "_source", lambda *args: (_source(document), document))
+    monkeypatch.setattr(returns_account_link, "account_link", lambda *args: link)
+    day = date(2030, 1, 31)
+    month = Obj(period_end=day, snapshot_date=day, status="closed")
+    row = Obj(
+        id=1,
+        account_id=2,
+        instrument_id=3,
+        historical_instrument_type="bond",
+        price_source="t_invest",
+        price_date=day,
+        price_carry_reason=None,
+        quantity=Decimal(1),
+    )
+    session = Obj(
+        scalars=lambda stmt: [Obj(id=2)],
+        get=lambda model, key: Obj(isin="B", currency="RUB", instrument_type="bond"),
+    )
+
+    def covered():
+        return endpoints.confirms_opening(
+            session, month, 2, [row], [Obj(currency="RUB", amount_kopecks=100)], {1: 1000}
+        )
+
+    assert covered()
+    link["status"] = "unlinked"
+    assert not covered()
+    link.update(status="linked", source_account_id="1-001")
+    assert not covered()
+    link.update(financial_account_id=9, source_account_id="1-000")
+    assert not covered()
+
+
 def test_only_active_original_and_complete_unchanged_inventory_can_cover_bonds(monkeypatch):
     from hermes_finance.services import (
         bond_valuation,
