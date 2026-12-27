@@ -14,7 +14,10 @@ type Row = {
   end: string;
   kind: "year" | "month" | "quarter";
   estimate: DailyTwrr;
-  exact_twrr?: { value: string; basis: "statement_no_external_flows" } | null;
+  exact_twrr?: {
+    value: string;
+    basis: "statement_no_external_flows" | "statement_no_external_flows_xml";
+  } | null;
 };
 type Group = { account_ids: number[]; label: string; rows: Row[] };
 type Calendar = { end: string; groups: Group[] };
@@ -49,6 +52,10 @@ function money(value?: string | null, signed = false) {
 }
 function pct(value?: string | null) {
   return displayMetric({ ...unavailable, value: value ?? null, unit: "fraction" });
+}
+
+function usesXml(row: Row) {
+  return row.exact_twrr?.basis === "statement_no_external_flows_xml";
 }
 
 function QuoteButton({ end }: { end: string }) {
@@ -191,7 +198,12 @@ export function StatementCalendar({ end, back }: { end: string; back: string }) 
                           <td>{money(a.gifts_kopecks)}</td>
                           <td>{money(a.pnl_kopecks, true)}</td>
                           <td>{pct(a.value)}</td>
-                          {showExact && <td>{pct(row.exact_twrr?.value)}</td>}
+                          {showExact && (
+                            <td>
+                              {pct(row.exact_twrr?.value)}
+                              {usesXml(row) && " *"}
+                            </td>
+                          )}
                           <td>{pct(a.xirr_period)}</td>
                           <td>{pct(a.modified_dietz)}</td>
                         </>
@@ -202,7 +214,12 @@ export function StatementCalendar({ end, back }: { end: string; back: string }) 
                               ? "Нужны цены закрытия"
                               : "Период не покрыт полностью"}
                           </td>
-                          {showExact && <td>{pct(row.exact_twrr?.value)}</td>}
+                          {showExact && (
+                            <td>
+                              {pct(row.exact_twrr?.value)}
+                              {usesXml(row) && " *"}
+                            </td>
+                          )}
                           <td>{pct(a.xirr_period)}</td>
                           <td>{pct(a.modified_dietz)}</td>
                         </>
@@ -220,6 +237,12 @@ export function StatementCalendar({ end, back }: { end: string; back: string }) 
             </p>
           )}
           {missing && <QuoteButton end={end} />}
+          {[...rows, year].some(usesXml) && (
+            <small>
+              * После сверки расхождения с PDF для отмеченного периода выбрана оценка из XML
+              брокера.
+            </small>
+          )}
           <small>
             {showExact && (
               <>

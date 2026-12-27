@@ -170,7 +170,7 @@ def asset_result(
 
 
 class ExactStatementReturn(DTO):
-    basis: Literal["statement_no_external_flows"]
+    basis: Literal["statement_no_external_flows", "statement_no_external_flows_xml"]
     value: str
 
 

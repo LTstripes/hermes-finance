@@ -17437,7 +17437,10 @@
                   "pattern": "^-?[0-9]+(?:\\.[0-9]{1,6})?$"
                 },
                 "basis": {
-                  "const": "statement_no_external_flows"
+                  "enum": [
+                    "statement_no_external_flows",
+                    "statement_no_external_flows_xml"
+                  ]
                 }
               }
             },

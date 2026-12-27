@@ -8471,10 +8471,16 @@ preserves each receipt down to the kopeck. No entry is created or changed.
 A separate optional sibling `finance.statement-coverage.json` binds explicit
 owner confirmations of continuous participation without external cash or
 security movements to one linked account and its reviewed monthly documents.
-Version `statement_coverage_v1` has only `version` and `continuous_no_external_flows`,
+Version `statement_coverage_v1` requires `version` and `continuous_no_external_flows`,
 an array of lowercase SHA-256 keys produced by `statement_exact.evidence_key`
 from the account, document identities, manifests and classifications. It carries
-no prices or results. Adding or changing documents requires review. A missing
+no prices or results. For a monthly PDF closing difference that is identical
+to the P&L difference, only explicit owner review can select the XML basis.
+The optional `reviewed_xml_priority` list binds the monthly identity, source
+and PDF hashes, XML close and both differences via `xml_priority_key`.
+The calendar marks that basis with an asterisk. AI reports use
+`statement_no_external_flows_xml` for each affected period. No tolerance is
+inferred. Adding or changing documents requires review. A missing
 or malformed file supplies no confirmations. These keys participate in the
 calendar cache selection. Never create them from a zero net cash balance.
 

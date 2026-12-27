@@ -201,7 +201,7 @@ SEMANTIC_MODULES = (
 # the card and exports. Neither changes how V40 source reports are sealed.
 SEMANTICS_PIN = (
     "source_investment_semantics_v40",
-    "c63d50369e776f944a0512bf3a84e8475b0f3f0405f1afb92abb46fd010d29ca",
+    "5c8d970787a7638b1b1248581ea863293d9be3f5431350431c93e7234dc35158",
 )
 
 

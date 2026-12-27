@@ -323,7 +323,9 @@ def test_statement_exact_confirmation_scope_and_revocation(database, monkeypatch
         endpoint_blockers=[],
         endpoint_conflicts=[],
         money=[dict(date="2030-01-10", amount="1", currency="RUB")],
-        rub_money=[dict(currency="RUB", beginning_amount="100", ending_amount="101")],
+        rub_money=[
+            dict(currency="RUB", beginning_amount="100", ending_amount="101", source_account=native)
+        ],
         positions=[],
         trades=[],
     )
@@ -344,8 +346,14 @@ def test_statement_exact_confirmation_scope_and_revocation(database, monkeypatch
     monkeypatch.setattr(exact, "_check_scope", lambda *_: None)
     monkeypatch.setattr(exact, "_source_read_inputs", lambda *_: (inputs, {native}))
     history = SimpleNamespace(
-        at=lambda d: (10000 if d == START else 10100, {}), start=START, end=END
+        at=lambda d: (10000 if d == START else 10100, {}),
+        start=START,
+        end=END,
+        opening=(10000, {}, 10000),
+        closing=(10100, {}, 10100),
     )
+    marks = {START: [history.opening], END: [history.closing]}
+    monkeypatch.setattr(exact, "_marks", lambda *_: (marks, {}))
     monkeypatch.setattr(exact, "_series", lambda *_: ({native: [history]}, events, 0, set()))
     monkeypatch.setattr(
         calendar,
@@ -409,6 +417,57 @@ def test_statement_exact_confirmation_scope_and_revocation(database, monkeypatch
 
         keys = [exact.evidence_key(native, aid, [view])]
         assert months()
+        # Same balances and quantities, different total on the next opening.
+        marks[END].append((10100, {}, 10200))
+        assert not months()
+        history.closing = marks[END].pop()
+        assert not months()
+        history.closing = marks[END][0]
+        assert months()
+        doc["warnings"] = ["period_inferred_from_content"]
+        assert not months()
+        doc.pop("warnings")
+        doc["money"][0]["source_account"] = "another"
+        assert not months()
+        doc["money"][0]["source_account"] = native
+        reports = []
+        monkeypatch.setattr(
+            exact.proofs,
+            "_report_rows",
+            lambda *_: [
+                (SimpleNamespace(id=2), dict(native_account=native, source_sha256="b" * 64))
+            ],
+        )
+        monkeypatch.setattr(exact.proofs, "read_reports", lambda *a, **kw: reports)
+        rec = dict(pdf_closing_delta_kopecks="-1", pdf_pnl_delta_kopecks="-1")
+        reports.append(
+            dict(
+                proof_id=2,
+                status="current",
+                pdf_sha256="d" * 64,
+                interval=dict(
+                    opening_date=str(START),
+                    closing_date=str(END),
+                    closing_kopecks="10100",
+                    reconciliation=rec,
+                ),
+            )
+        )
+        assert not months()
+        priority = exact.xml_priority_key(session, native, START, END, keys[0])
+        keys.append("xml:" + priority)
+        assert (
+            exact.exact_return(months(), START, END, {})["basis"]
+            == "statement_no_external_flows_xml"
+        )
+        rec.update(pdf_closing_delta_kopecks="-2", pdf_pnl_delta_kopecks="-2")
+        assert not months()
+        rec.update(pdf_closing_delta_kopecks="-1")
+        assert not months()
+        rec.update(pdf_pnl_delta_kopecks="-1")
+        reports[0]["pdf_sha256"] = "e" * 64
+        assert not months()
+        reports.clear()
         assert not exact.verified_months(
             session, {native: aid, "second": 13}, list(calendar.windows(END)), keys
         )
@@ -449,7 +508,7 @@ def test_exact_chain_rechecks_contiguity_actual_boundaries_and_zero():
     last = date(2030, 2, 28)
     a = (100, {}, 100)
     b = (125, {}, 125)
-    chain = {(START, END): (a, b), (END, last): (b, a)}
+    chain = {(START, END): (a, b, False), (END, last): (b, a, False)}
     assert exact_return(chain, START, last, {}) == dict(
         basis="statement_no_external_flows", value="0"
     )
@@ -457,7 +516,10 @@ def test_exact_chain_rechecks_contiguity_actual_boundaries_and_zero():
     assert exact_return(chain, START, last, {"flow_dates": [str(MID)]}) is None
     assert exact_return(chain, START, last, {"gifts_kopecks": "10"}) is None
     assert exact_return(chain, START, last, {"reason": "missing_price"}) is not None
-    chain[END, last] = ((120, {"stock": 1}, 125), a)
+    assert exact_return(chain, START, last, {"reason": "incompatible_basis"}) is None
+    chain[END, last] = (b, a, True)
+    assert exact_return(chain, START, last, {})["basis"] == "statement_no_external_flows_xml"
+    chain[END, last] = ((120, {"stock": 1}, 125), a, False)
     assert exact_return(chain, START, last, {}) is None
     chain.pop((END, last))
     assert exact_return(chain, START, last, {}) is None

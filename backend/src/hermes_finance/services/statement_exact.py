@@ -12,14 +12,16 @@ from decimal import ROUND_HALF_UP, localcontext
 from pathlib import Path
 
 from hermes_finance.domain.twrr import calculate_twrr
+from hermes_finance.services import source_investment_proofs as proofs
 from hermes_finance.services.broker_statement_provisional import _minor
 from hermes_finance.services.portfolio_dietz import _Incomplete
 from hermes_finance.services.source_bond_valuation import _unique_object
-from hermes_finance.services.source_monthly_returns import _source_read_inputs
+from hermes_finance.services.source_monthly_returns import _native_scope, _source_read_inputs
 from hermes_finance.services.statement_daily_twrr import _check_scope
 from hermes_finance.services.statement_period import (
     _bounds,
     _endpoint,
+    _marks,
     _redemptions,
     _series,
     ledger,
@@ -36,15 +38,27 @@ def confirmations(path):
         if len(raw) > 65536:
             return ()
         data = json.loads(raw, object_pairs_hook=_unique_object)
-        if not isinstance(data, dict) or set(data) != {"version", "continuous_no_external_flows"}:
+        if not isinstance(data, dict) or set(data) - {
+            "version",
+            "continuous_no_external_flows",
+            "reviewed_xml_priority",
+        }:
             return ()
         keys = data["continuous_no_external_flows"]
-        if data["version"] != "statement_coverage_v1" or not isinstance(keys, list):
+        priority = data.get("reviewed_xml_priority", [])
+        if (
+            data["version"] != "statement_coverage_v1"
+            or not isinstance(keys, list)
+            or not isinstance(priority, list)
+        ):
             return ()
-        if any(not isinstance(k, str) or len(k) != 64 or bytes.fromhex(k).hex() != k for k in keys):
+        if any(
+            not isinstance(k, str) or len(k) != 64 or bytes.fromhex(k).hex() != k
+            for k in keys + priority
+        ):
             return ()
-        return tuple(sorted(set(keys)))
-    except (TypeError, OSError, ValueError, RecursionError):
+        return tuple(sorted(set(keys) | {"xml:" + k for k in priority}))
+    except (TypeError, KeyError, OSError, ValueError, RecursionError):
         return ()
 
 
@@ -84,6 +98,44 @@ def _internal_cash(session, native, account_id, view):
     return True
 
 
+def xml_priority_key(session, native, start, end, identity):
+    """A discrepancy on another date cannot authorize this boundary or veto it."""
+    applicable = {r.id: p for r, p in proofs._report_rows(session) if p["native_account"] == native}
+    conflicts = []
+    for report in proofs.read_reports(session, include_xirr=False):
+        plan = applicable.get(report["proof_id"])
+        if not plan or report["status"] != "current":
+            continue
+        interval = report["interval"]
+        if not interval or interval["closing_date"] not in (str(start), str(end)):
+            continue
+        rec = interval["reconciliation"]
+        closing = rec["pdf_closing_delta_kopecks"]
+        pnl = rec["pdf_pnl_delta_kopecks"]
+        whole = interval["opening_date"] == str(start) and interval["closing_date"] == str(end)
+        if closing not in (None, "0") or whole and pnl not in (None, "0"):
+            # A reviewed XML priority can only cover a single closing
+            # difference reflected identically in the month's P&L.
+            if not whole or not closing or pnl != closing or not report["pdf_sha256"]:
+                raise _Incomplete("incompatible_basis")
+            conflicts.append(
+                (
+                    plan["source_sha256"],
+                    report["pdf_sha256"],
+                    interval["closing_kopecks"],
+                    closing,
+                    pnl,
+                )
+            )
+    if not conflicts:
+        return None
+    if len(conflicts) != 1:
+        raise _Incomplete("incompatible_basis")
+    return hashlib.sha256(
+        json.dumps(["reviewed_xml_priority", identity, conflicts]).encode()
+    ).hexdigest()
+
+
 def _verified_month(session, native, aid, start, end, views, keys):
     if not views or evidence_key(native, aid, views) not in keys:
         return None
@@ -91,6 +143,10 @@ def _verified_month(session, native, aid, start, end, views, keys):
     parts, movements, gifts, _ = _series(session, {native: aid}, start, end, set())
     if movements or gifts:
         return None
+    priority = xml_priority_key(session, native, start, end, evidence_key(native, aid, views))
+    if priority and "xml:" + priority not in keys:
+        return None
+    marks, _ = _marks(session, native, {start, end})
     endpoints = None
     for view in views:
         doc = view["document"]
@@ -99,6 +155,10 @@ def _verified_month(session, native, aid, start, end, views, keys):
             != {"beginning_value": "previous_day_eod", "ending_value": "covered_to_eod"}
             or doc["endpoint_blockers"]
             or doc["endpoint_conflicts"]
+            or _native_scope(doc) != {native}
+            or {"period_inferred_from_content", "filename_period_mismatch"}.intersection(
+                doc.get("warnings", [])
+            )
             or doc["document_sha256"] != view["document_sha256"]
             or not _internal_cash(session, native, aid, view)
         ):
@@ -110,13 +170,22 @@ def _verified_month(session, native, aid, start, end, views, keys):
         # Compare cash and delivered quantities with the independently
         # reconciled history, including when the history spans several months.
         for d, point in ((start, left), (end, right)):
-            segment = next((p for p in parts[native] if p.start <= d <= p.end), None)
-            if segment is None or segment.at(d) != point[:2]:
+            # Include the adjoining monthly statement and every history
+            # anchor. Equal holdings can still carry incompatible RUB values.
+            if not marks.get(d) or any(m != point for m in marks[d]):
+                return None
+            segments = [p for p in parts[native] if p.start <= d <= p.end]
+            if not segments or any(
+                part.at(d) != point[:2]
+                or (d == part.start and part.opening != point)
+                or (d == part.end and part.closing != point)
+                for part in segments
+            ):
                 return None
         if endpoints is not None and endpoints != (left, right):
             return None
         endpoints = left, right
-    return endpoints
+    return (*endpoints, bool(priority))
 
 
 def verified_months(session, accounts, periods, keys):
@@ -152,10 +221,15 @@ def verified_months(session, accounts, periods, keys):
 
 
 def exact_return(months, start, end, estimate):
-    if not months or estimate.get("flow_dates"):
+    if (
+        not months
+        or estimate.get("flow_dates")
+        or estimate.get("reason") not in (None, "missing_price", "invalid_prices")
+    ):
         return None
     edges = list(_bounds(start, end))
     first = last = None
+    reviewed = False
     for a, b in zip(edges, edges[1:]):
         points = months.get((a, b))
         if not points or last is not None and last != points[0]:
@@ -163,6 +237,7 @@ def exact_return(months, start, end, estimate):
         if first is None:
             first = points[0]
         last = points[1]
+        reviewed |= points[2]
     # Never label a reconstructed/quoted endpoint as observed.
     if any(
         estimate.get(k) not in (None, str(v))
@@ -178,4 +253,7 @@ def exact_return(months, start, end, estimate):
     result = calculate_twrr(first[2], last[2], ())
     if not result.is_available:
         return None
-    return {"basis": "statement_no_external_flows", "value": format(result.rate, "f")}
+    return {
+        "basis": "statement_no_external_flows_xml" if reviewed else "statement_no_external_flows",
+        "value": format(result.rate, "f"),
+    }
