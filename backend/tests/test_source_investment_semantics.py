@@ -188,7 +188,7 @@ SEMANTIC_MODULES = (
 # project proven disposals. V40 proof operands and acceptance remain unchanged.
 SEMANTICS_PIN = (
     "source_investment_semantics_v40",
-    "c9077f59bf06107b6d7088a2f628e0c0afe4d9b86c23262f56c341465e0afb8d",
+    "e2352de550bbcb2e207d4f7ed7dc7efe6448a9b1de1dd1f0aec18597b4acb00e",
 )
 
 

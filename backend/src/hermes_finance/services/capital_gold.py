@@ -143,11 +143,19 @@ def gold_revaluation(endpoints, current, previous, histories, account_names, ins
         if (position.historical_instrument_type or instrument.instrument_type) == "gold"
     }
     start, end = str(previous.snapshot_date), str(current.snapshot_date)
-    keys.update(
-        key
-        for key, history in histories.items()
-        if any(start < event["event_date"] <= end for event in history["declaration"]["events"])
-    )
+    for key, history in histories.items():
+        declaration = history["declaration"]
+        if key in keys or declaration["covered_from"] > end:
+            continue
+        if any(start < event["event_date"] <= end for event in declaration["events"]):
+            keys.add(key)
+            continue
+        # With no trades and no snapshots, a previously held balance still
+        # needs two prices. A sale in a later month must not erase that balance.
+        day = min(current.snapshot_date, date.fromisoformat(declaration["covered_to"]))
+        prefix = gold_boundary_result(declaration, [], day)
+        if prefix["valuation_basis"] != "owner_declared_zero_quantity":
+            keys.add(key)
     items, checks = [], []
     for key in sorted(keys):
         before, after = endpoints[previous.id].get(key), endpoints[current.id].get(key)

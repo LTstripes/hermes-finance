@@ -2124,7 +2124,18 @@ def test_gold_bridge_uses_only_attested_calendar_movements(client, case):
 
 @pytest.mark.parametrize(
     "case",
-    ["round_trip", "unproven", "missing_quote", "conflict", "brokerage", "iis", "excluded", "past"],
+    [
+        "round_trip",
+        "unproven",
+        "missing_quote",
+        "held",
+        "sold_later",
+        "conflict",
+        "brokerage",
+        "iis",
+        "excluded",
+        "past",
+    ],
 )
 def test_gold_bridge_checks_trades_even_without_positions(client, case):
     from test_owner_manual_gold_history_service import confirm
@@ -2153,7 +2164,7 @@ def test_gold_bridge_checks_trades_even_without_positions(client, case):
     events = [
         dict(
             event_id=side,
-            event_date=f"2031-{'01' if case == 'past' else '02'}-{day}",
+            event_date=f"2031-{'01' if case in {'past', 'held', 'sold_later'} else '02'}-{day}",
             side=side,
             grams="1",
             amount_basis="actual",
@@ -2162,6 +2173,11 @@ def test_gold_bridge_checks_trades_even_without_positions(client, case):
         )
         for side, day, amount in (("BUY", "10", "100"), ("SELL", "20", "120"))
     ]
+    covered_to = "2031-02-28"
+    holding = case in {"missing_quote", "held"}
+    if case == "sold_later":
+        events[1]["event_date"] = "2031-03-20"
+        covered_to = "2031-03-31"
     with client.app.state.database.session_factory() as session:
         confirm(
             session,
@@ -2169,13 +2185,13 @@ def test_gold_bridge_checks_trades_even_without_positions(client, case):
                 **key,
                 expected_revision=0,
                 covered_from="2031-01-01",
-                covered_to="2031-02-28",
-                current_quantity_date="2031-02-28",
-                current_quantity="1" if case == "missing_quote" else "0",
+                covered_to=covered_to,
+                current_quantity_date=covered_to,
+                current_quantity="1" if holding else "0",
                 complete=True,
                 zero_start=case != "unproven",
                 provenance_reference="Synthetic",
-                events=events[:1] if case == "missing_quote" else events,
+                events=events[:1] if holding else events,
             ),
         )
     flow = _comparison(client)["capital_change"]["flow_breakdown"]
