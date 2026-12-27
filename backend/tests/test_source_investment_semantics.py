@@ -22,6 +22,9 @@ SEMANTIC_MODULES = (
     "services/ai_review_clean_returns.py",
     "services/ai_review_calendar.py",
     "services/ai_capital_evidence.py",
+    "services/monthly_capital_change.py",
+    "services/capital_broker.py",
+    "services/capital_gold.py",
     "services/ai_statement_cash.py",
     "services/ai_review_overview.py",
     "services/investment_reconciliation.py",
@@ -181,9 +184,11 @@ SEMANTIC_MODULES = (
 # evaluated. Proof operands, confirmations and the result calculation are unchanged.
 # #1588 discloses the existing fee adjustment without altering classifications,
 # investment proofs, external flows or valuation operands.
+# #1582–1584 reconcile account movements, compare dated gold values and
+# project proven disposals. V40 proof operands and acceptance remain unchanged.
 SEMANTICS_PIN = (
     "source_investment_semantics_v40",
-    "76e14898998e4f760b0c041858beb31a15d492cc7768dbc400b068f82baf960f",
+    "c9077f59bf06107b6d7088a2f628e0c0afe4d9b86c23262f56c341465e0afb8d",
 )
 
 
