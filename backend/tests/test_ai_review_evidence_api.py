@@ -138,6 +138,18 @@ def test_cashback_can_settle_after_the_last_diary_only_month(db):
             assert spending["months"][0]["bank_credits"][0]["posting_date"] == "2030-11-01"
 
 
+def test_new_year_cashback_posting_does_not_absorb_a_partial_or_different_record():
+    credit = dict(kind="reward_candidate", posting_date="2031-01-02", amount="7.00")
+    checks = _candidates(
+        {"2030-12": [credit]},
+        {"7.00": [("2030-12", None)], "6.99": [("2031-01", None)]},
+    )
+    assert credit["reward_status"] == "adjacent_month"
+    assert credit["check"] == "review"
+    assert credit["report_month_candidates"] == ["2030-12"]
+    assert checks["2031-01", "6.99", None]["status"] == "record_only"
+
+
 def test_duplicate_credits_or_records_do_not_prove_any_match():
     period, day = "2030-12", "2031-01-01"
     row = dict(kind="reward_candidate", posting_date=day, amount="5.00")
