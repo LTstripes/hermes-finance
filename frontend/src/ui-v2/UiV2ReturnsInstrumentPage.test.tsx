@@ -563,6 +563,7 @@ test("purchase results compare price with total and open only the chosen account
   fireEvent.click(screen.getByRole("button", { name: "Доходность покупок" }));
   expect(screen.getByRole("region", { name: "Результат сохранённых покупок" })).toHaveFocus();
   expect(screen.getByTestId("location").textContent).toBe(route);
+  expect(region.getByText(/Итог за срок учитывает выплаты и комиссии сделок/)).toBeVisible();
   const expand = first.getByRole("button", { name: /Расчёт.*Учебный счёт А/ });
   expect(first.getByText("−1,0%")).toBeVisible();
   expect(expand).toHaveTextContent("+4 ₽");
@@ -733,6 +734,7 @@ test("a shared gap keeps the known amounts accessible for each purchase", async 
   expect(buttons).toHaveLength(2);
   for (const button of buttons) fireEvent.click(button);
   expect(region.getByText(/комиссию по сделке/)).toBeVisible();
+  expect(region.getByText(/изменение без выплат и комиссий/)).toBeVisible();
   expect(region.getAllByText("Дивиденды")[0].parentElement).toHaveTextContent("5,25 ₽");
   expect(region.getAllByText("Дивиденды")[1].parentElement).toHaveTextContent("0 ₽");
   for (const fee of region.getAllByText(/Комиссия покупки|Комиссия продажи/))
