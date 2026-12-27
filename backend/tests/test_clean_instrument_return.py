@@ -1351,6 +1351,27 @@ def test_card_coupon_payment_after_full_redemption_includes_nkd_once(monkeypatch
     assert lot["total"]["result_kopecks"] == "12925"
 
 
+@pytest.mark.parametrize("fee", [None, 0, 37])
+def test_card_observed_buy_preserves_its_fee_without_inferring_fifo(monkeypatch, fee):
+    entry = replace(
+        buy("a", 10000, "1", date(2028, 1, 2)), native_identity="native-a", commission_kopecks=fee
+    )
+    duplicate = replace(entry, event_key="b", native_identity="native-b", commission_kopecks=99)
+    analysis = holding_analysis([entry, duplicate, replace(duplicate, event_key="c")])
+    analysis.opening = replace(analysis.opening, quantity=None)
+    (row,) = _purchase_card(monkeypatch, analysis)
+    assert row["reason_codes"] == ["purchase_allocation_unproven"]
+    assert row["total"] == {
+        "status": "unavailable",
+        "reason": "history",
+        "buy_fee_kopecks": None if fee is None else str(fee),
+        "sell_fee_kopecks": None,
+        "payout_kopecks": None,
+        "result_kopecks": None,
+        "return_fraction": None,
+    }
+
+
 @pytest.mark.parametrize("side", ["buy", "sell"])
 def test_card_missing_trade_fee_preserves_price_only(monkeypatch, side):
     events = [

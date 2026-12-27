@@ -116,17 +116,18 @@ def card_purchases(session, analysis, clean, isin, kind, link, views, terms):
         include_redemptions=bool(clean.redemption.value and not clean.redemption.reason_codes),
         disposals=disposals,
     )
-    if fifo is None:
-        rows = _observed_purchase_facts(analysis, isin, instrument_type=kind)
-        for row in rows or ():
-            row["total"] = _total(row, None, [], None)
-        return rows
-    rows = fifo[0]
     orders = {
         purchase_identity(e.event_key): e
         for e in analysis.events
         if e.kind == "BUY" and e.isin == isin
     }
+    if fifo is None:
+        # Observed rows already require a unique event key and native identity.
+        rows = _observed_purchase_facts(analysis, isin, instrument_type=kind)
+        for row in rows or ():
+            row["total"] = _total(row, orders[row["id"]], [], None)
+        return rows
+    rows = fifo[0]
     buys = {row["id"]: orders[row["id"]] for row in rows}
     with localcontext() as ctx:
         ctx.prec = 200
