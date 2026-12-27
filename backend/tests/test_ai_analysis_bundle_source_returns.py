@@ -637,6 +637,11 @@ def test_pair_purchase_results_follow_current_rights_and_batch_two_issues(databa
 
         def table(report):
             output = report["sections"]["clean_returns"]["data"]["purchase_results"]
+            assert output["units"] == {
+                "money": "decimal_rubles",
+                "rate": "percentage_points",
+                "annualized": False,
+            }
             return [dict(zip(output["columns"], row, strict=True)) for row in output["rows"]]
 
         missing, _ = _read_zip(client.get(url + "overview=true"))
@@ -690,7 +695,12 @@ def test_pair_purchase_results_follow_current_rights_and_batch_two_issues(databa
         instrument = invalid["sections"]["clean_returns"]["data"]["accounts"][0]["instruments"][0]
         assert instrument["purchases"][0]["total"]["reason"] == "rights"
     assert snapshot(database) == before
-    brief["sections"]["clean_returns"]["data"]["purchase_results"]["rows"][0].append("extra")
+    purchases = brief["sections"]["clean_returns"]["data"]["purchase_results"]
+    purchases["units"]["money"] = "integer_kopecks"
+    with pytest.raises(AiFinancialReviewValidationError):
+        validate_ai_financial_review(brief)
+    purchases["units"]["money"] = "decimal_rubles"
+    purchases["rows"][0].append("extra")
     account["instruments"][0]["purchases"][0]["total"]["source"] = term["source"]
     for report in (brief, full):
         with pytest.raises(AiFinancialReviewValidationError):

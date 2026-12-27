@@ -16046,8 +16046,10 @@ Each row represents one observed purchase in full-report order. Join to
 `position_results` by the same file's `account_ref` and `isin`. Keep equal
 purchases separate. `date` is the execution date, `closing_date` the end of
 the account observation period. Quantities are units bought and still held.
-The table uses decimal strings in RUB (`*_rub`, two places) and percentage
-points (`return_percent`, at most four places, half-up). `reason` carries
+The table's own `purchase_results.units` overrides the section's kopeck unit.
+`money=decimal_rubles` applies to `*_rub` strings with two decimal places.
+`rate=percentage_points` and `annualized=false` describe `return_percent`
+over the holding period (at most four places, half-up). `reason` carries
 the same missing input as the lot total, or `zero_basis` when only the
 percentage is undefined because its denominator is zero. Missing rows do
 not establish zero purchases.

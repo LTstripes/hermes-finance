@@ -18012,10 +18012,18 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
+        "units",
         "columns",
         "rows"
       ],
       "properties": {
+        "units": {
+          "const": {
+            "money": "decimal_rubles",
+            "rate": "percentage_points",
+            "annualized": false
+          }
+        },
         "columns": {
           "const": [
             "account_ref",

@@ -90,7 +90,11 @@ def _purchase_results(accounts):
                         or ("zero_basis" if total["return_fraction"] is None else None),
                     ]
                 )
-    return {"columns": columns, "rows": rows}
+    return {
+        "units": {"money": "decimal_rubles", "rate": "percentage_points", "annualized": False},
+        "columns": columns,
+        "rows": rows,
+    }
 
 
 def _position_result(account_ref, position):
