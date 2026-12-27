@@ -2,6 +2,7 @@ import type {
   InvestmentAmount,
   InvestmentAssetClass,
   InvestmentPosition,
+  InvestmentTotals,
   InvestmentWindow,
 } from "../../api/investmentResults";
 import type { ReportingMonth } from "../../api/types";
@@ -39,6 +40,14 @@ export function amountNote(amount?: InvestmentAmount) {
   if (amount?.coverage === "partial") notes.push("известная часть");
   if (amount?.estimate) notes.push("оценка");
   return notes.join(" · ");
+}
+export function resultLabel(totals: InvestmentTotals, full = "Результат за период") {
+  if (totals.result.known_kopecks === null) return full;
+  if (totals.price_change.known_kopecks === null)
+    return totals.price_change.coverage === "not_applicable"
+      ? "Проценты по вкладам"
+      : "Выплаты за доступные даты";
+  return totals.result.coverage === "partial" ? "Часть результата" : full;
 }
 export function resultHref(id: number, months: number, extra: Record<string, string> = {}) {
   return `/v2/returns?${new URLSearchParams({ view: "results", month: String(id), months: String(months), ...extra })}`;

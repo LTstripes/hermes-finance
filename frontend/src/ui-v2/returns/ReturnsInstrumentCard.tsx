@@ -232,6 +232,19 @@ export function ReturnsInstrumentCard({
         ).map((event) => ({ account: account.label, scope: account.scope, event })),
       )
       .sort((a, b) => (b.event.event_date ?? "").localeCompare(a.event.event_date ?? "")) ?? [];
+  // The count and subtotal always refer to the cash legs in this table.
+  const listed = payouts.reduce<bigint | null>((sum, { event }) => {
+    const value = event.net_payout_kopecks;
+    if (
+      sum === null ||
+      value === null ||
+      (typeof value === "number" && !Number.isSafeInteger(value)) ||
+      !/^-?\d+$/.test(String(value))
+    )
+      return null;
+    return sum + BigInt(value);
+  }, 0n);
+  const calculated = data ? exactKopecks(data.summary.payouts) : null;
   // Caveats of the shown total are explained once beside it; rows below do not repeat them.
   const shownCaveats = new Set(data?.summary.pnl.reason_codes ?? []);
   const partialTotal = data
@@ -1100,8 +1113,18 @@ export function ReturnsInstrumentCard({
             <details className={`${styles.section} ${styles.details}`}>
               <summary>
                 Выплаты · {payouts.length}
-                {data.summary.payouts.value !== null && ` · ${displayWhole(data.summary.payouts)}`}
+                {listed !== null && ` · ${money(listed.toString())}`}
               </summary>
+              <p>
+                Выплаты по выпискам за показанную историю владения. За выбранный период и по
+                подтверждённым зачислениям суммы могут отличаться.
+              </p>
+              {listed !== null && calculated !== null && listed !== calculated && (
+                <p>
+                  В расчёте выплат {money(calculated.toString())}. Разница с суммой строк{" "}
+                  {money((calculated - listed).toString())}.
+                </p>
+              )}
               <div className={styles.scroll}>
                 <table
                   aria-label="Выплаты инструмента"

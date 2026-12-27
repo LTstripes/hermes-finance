@@ -38,6 +38,22 @@ class ExcludedResult(DTO):
     reason_codes: list[str]
 
 
+class Credit(DTO):
+    line: int
+    date: date
+    kind: Literal["coupon", "dividend"]
+    amount_kopecks: str
+    booked: bool
+
+
+class IncomeSource(DTO):
+    known_kopecks: str | None
+    count: int | None
+    first: date | None
+    last: date | None
+    months: int | None
+
+
 class Position(DTO):
     id: str
     label: str
@@ -54,6 +70,7 @@ class Position(DTO):
     price_date: date | None
     method: Literal["clean_instrument_return_v1", "deposit_received_interest", "clean_gold_history"]
     totals: Totals
+    credits: list[Credit] | None = None
     excluded_result: ExcludedResult | None = None
     components: dict[
         Literal[
@@ -130,6 +147,7 @@ class Window(DTO):
     months: Literal[1, 3, 12]
     period: Period
     missing_closed_months: list[str]
+    income_sources: dict[Literal["statement", "booked", "deposit"], IncomeSource]
     reason_codes: list[str]
     totals: Totals
     class_results: dict[AssetClass, Amount]

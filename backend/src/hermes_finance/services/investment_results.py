@@ -126,6 +126,51 @@ def _leaders(instruments):
     }
 
 
+def _income_sources(positions):
+    """Explain existing amounts without treating cash dates as continuous coverage."""
+    groups = defaultdict(list)
+    for row in positions:
+        totals = row["totals"]
+        if row["asset_class"] == "deposit":
+            value = totals["payouts"]["known_kopecks"]
+            if value is not None:
+                # One actual-interest entry per placement, not an inferred bank transaction.
+                groups["deposit"].append((value, [row["period"]["end"]]))
+            continue
+        if row["asset_class"] == "gold":
+            continue
+        credits = row.get("credits", [])
+        for source in ("statement", "booked"):
+            if source == "statement":
+                if totals["result"]["known_kopecks"] is None:
+                    continue
+                value = _sum(
+                    row["components"].get(k) for k in ("observed_coupons", "observed_dividends")
+                )
+                entries = credits
+            else:
+                value = totals["payouts"]["known_kopecks"]
+                entries = [entry for entry in credits if entry["booked"]]
+            if value is not None:
+                # Do not certify a count by netting discrepancies across accounts.
+                matched = sum(int(entry["amount_kopecks"]) for entry in entries) == int(value)
+                groups[source].append(
+                    (value, [entry["date"] for entry in entries] if matched else None)
+                )
+    result = {}
+    for source, rows in groups.items():
+        complete = all(days is not None for _, days in rows)
+        dates = [day for _, days in rows for day in days] if complete else []
+        result[source] = {
+            "known_kopecks": _sum(value for value, _ in rows),
+            "count": len(dates) if complete else None,
+            "first": min(dates, default=None),
+            "last": max(dates, default=None),
+            "months": len({(day.year, day.month) for day in dates}) if complete else None,
+        }
+    return result
+
+
 def _window(session, inputs, months, *, capital, classes, scopes):
     end = inputs.month.period_end
     start = _start(end, months)
@@ -165,6 +210,7 @@ def _window(session, inputs, months, *, capital, classes, scopes):
         "months": months,
         "period": period,
         "missing_closed_months": missing,
+        "income_sources": _income_sources(positions),
         "reason_codes": sorted(reasons),
         "totals": totals,
         "class_results": {row["id"]: row["totals"]["result"] for row in class_rows},

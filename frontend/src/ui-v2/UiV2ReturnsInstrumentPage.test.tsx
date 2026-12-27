@@ -1355,6 +1355,7 @@ test("missing NKD and mismatched credited amounts prevent an affirmative check",
   detail.credited_payouts[0].net_payout_kopecks = "124";
   const check = await open();
   expect(check).toHaveTextContent("Не во всех сделках указан НКД");
+  expect(screen.getByText(/^Выплаты · 1 ·/)).toHaveTextContent("1,24 ₽");
   expect(check).toHaveTextContent(
     "Зачисления в списке (1,24 ₽) расходятся с выплатами в расчёте (1,25 ₽)",
   );

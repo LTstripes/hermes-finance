@@ -8022,6 +8022,25 @@ purchase or percentage histories.
   `unranked_count` identifies how many lacked comparable coverage. No
   remainder gives null. The leaders plus known remainder reproduce result.
 
+##### Reconciling payout windows (#1585)
+
+Both views expose `income_sources` for the selected window and filters.
+`statement` groups observed coupons and dividends included in known results,
+`booked` groups verified security credits in payouts, and `deposit` groups
+actual interest in both. Only sources with included amounts appear. Do not
+add the first two groups. Each carries `known_kopecks`, `count`, first and
+last dates (`first`, `last`) and distinct calendar `months` with entries.
+Dates are cash dates for securities and period ends for deposit snapshots.
+An explicit zero interest entry counts as a snapshot. Months with records
+do not guarantee continuous coverage. If a security subtotal cannot be tied
+to its lines, its source retains the amount with null count and dates.
+
+Detail positions expose `credits` for eligible security rows. Each uses
+the card's dated cash leg with a position-local line number, kind, signed
+kopecks and booking status. Equal payments stay separate. Redemptions do
+not qualify. These projections, and the guidance in both AI review modes,
+do not change any amount, confirmation, calendar return or export schema.
+
 ##### Comparing period and monthly results (#1543)
 
 `class_results` maps each represented asset class to exactly its

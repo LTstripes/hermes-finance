@@ -7,18 +7,19 @@ import { SidePanel } from "../../components/ui/SidePanel";
 import { MetricStrip } from "../MetricStrip";
 import sheet from "../ReportSheet.module.css";
 import { displayCompactRate, periodLabel, samePeriod, unavailable } from "../returns/model";
+import { accountHref } from "../returns/overall";
 import {
   estimatedTwrr,
   PortfolioRates,
-  selectedRateReason,
   type SelectedRates,
+  selectedRateReason,
 } from "../returns/PortfolioRates";
-import { StatementReturns, type StatementMonth } from "../returns/StatementReturns";
-import { accountHref } from "../returns/overall";
+import { type StatementMonth, StatementReturns } from "../returns/StatementReturns";
 import { useReturnsInvalidated } from "../returns/useReturnsInvalidated";
 import { UiV2WidgetState } from "../UiV2StateBlocks";
 import { CoverageDetails, CoverageLabel } from "./CapitalCoverage";
-import { amountNote, amountText } from "./investmentPresentation";
+import { IncomeSources } from "./IncomeSources";
+import { amountNote, amountText, resultLabel } from "./investmentPresentation";
 import styles from "./Portfolio.module.css";
 
 export function priceExplanation() {
@@ -55,7 +56,7 @@ export function ResultValue({
       }
       title={[amountText(amount, signed, true), note].filter(Boolean).join(" · ")}
     >
-      {amountText(amount, signed)}
+      {amountText(amount, signed, !compact)}
       {amount.estimate && <span className={sheet.visuallyHidden}> оценка</span>}
       {amount.coverage === "partial" &&
         (compact ? (
@@ -276,7 +277,7 @@ export function ResultFigures({
         label="Главные показатели доходности"
         items={[
           {
-            label: "Результат за период",
+            label: resultLabel(totals),
             icon: <span aria-hidden="true">›</span>,
             value: (
               <span
@@ -374,7 +375,7 @@ export function ResultFigures({
         open={panel !== null}
         title={
           panel === "result"
-            ? "Результат за период"
+            ? resultLabel(totals)
             : panel === "payouts"
               ? "Получено выплат"
               : panel === "coverage"
@@ -433,14 +434,17 @@ export function ResultFigures({
             </>
           ) : (
             <>
-              <p>{priceExplanation()}</p>
+              {totals.price_change.coverage !== "not_applicable" && (
+                <p>
+                  {totals.price_change.known_kopecks === null
+                    ? "Переоценка недоступна. Прибыль или убыток за период неизвестны."
+                    : priceExplanation()}
+                </p>
+              )}
               {(totals.result.estimate ||
                 totals.payouts.estimate ||
                 totals.price_change.estimate) && <p>≈ — оценка с допущениями.</p>}
-              <p>
-                В результате учтены купоны, дивиденды и проценты. «Получено выплат» показывает
-                подтверждённые зачисления. При разном охвате эти суммы могут отличаться.
-              </p>
+              <IncomeSources window={window} />
               <dl className={styles.facts}>
                 <div>
                   <dt>Получено выплат</dt>
@@ -457,7 +461,7 @@ export function ResultFigures({
                   </div>
                 )}
                 <div>
-                  <dt>Результат</dt>
+                  <dt>{resultLabel(totals, "Результат")}</dt>
                   <dd>
                     <ResultValue amount={totals.result} />
                   </dd>
