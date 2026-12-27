@@ -169,10 +169,9 @@ def _single_exit(trades):
         or first.accrued_interest_kopecks is None
         or first.unit_price is None
         or amount is None
-        or any(
-            b[1] >= day or b[0].depository_settlement_date > first.depository_settlement_date
-            for b in buys
-        )
+        # Contractual cash date, actual posting and delivery are all
+        # established by _lot_settlement. Do not pool an unsettled entry.
+        or any(b[1] >= day or max(trade_settlement_dates(b[0])) > day for b in buys)
         or any(
             not event.native_identity
             or event.native_source_account != first.native_source_account

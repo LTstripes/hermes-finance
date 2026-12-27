@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from decimal import ROUND_HALF_UP, Decimal, localcontext
+from fractions import Fraction
 
 from hermes_finance.services.clean_purchase_returns import (
     _allocate,
@@ -36,13 +37,13 @@ def _sales(disposals):
         fees = [_fee(event) for event in fills]
         fee = sum(fees) if None not in fees else None
         if fee is not None and len(fills) > 1 and len(parts) > 1:
-            # A common fee per unit may differ only by rounding a fill to
-            # kopecks. Never pool different tariffs across purchase lots.
-            units = sum(quantities)
-            if any(
-                abs(item * units + fee * event.quantity_delta) >= units
-                for item, event in zip(fees, fills, strict=True)
-            ):
+            # Each positive fill quantity q and fee f permits ROUND_HALF_UP
+            # rates [(2f-1)/(2q), (2f+1)/(2q)). Touching bounds never suffice.
+            bounds = []
+            for item, event in zip(fees, fills, strict=True):
+                denominator = -2 * Fraction(event.quantity_delta)
+                bounds.append(((2 * item - 1) / denominator, (2 * item + 1) / denominator))
+            if max(lo for lo, _ in bounds) >= min(hi for _, hi in bounds):
                 fee = None
         shares = _allocate(fee, quantities, keys) if fee is not None else [None] * len(parts)
         for (key, q), share in zip(parts, shares, strict=True):

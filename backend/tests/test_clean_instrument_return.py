@@ -1227,6 +1227,49 @@ def test_card_simultaneous_fills_do_not_hide_ambiguities(monkeypatch, change):
     assert rows and all(row["total"]["result_kopecks"] is None for row in rows)
 
 
+@pytest.mark.parametrize("second_units, second_fee", [(2, 4), (1, 2)])
+def test_card_simultaneous_fees_require_a_common_half_open_rate(
+    monkeypatch, second_units, second_fee
+):
+    # For 3 kopecks on one unit the rate is at least 2.5. The other fill
+    # requires a rate strictly below 2.25 or strictly below 2.5 respectively.
+    events = _concurrent_fills()
+    events[0] = replace(
+        events[0],
+        quantity_delta=Decimal(second_units),
+        native_trade_amount_kopecks=1000 * second_units,
+    )
+    events[-1] = replace(
+        events[-1],
+        quantity_delta=Decimal(-second_units),
+        native_trade_amount_kopecks=1200 * second_units,
+        commission_kopecks=second_fee,
+    )
+    rows = _purchase_card(monkeypatch, holding_analysis(events, quantity="0", closing=0))
+    assert [row["price_result_kopecks"] for row in rows] == [str(second_units * 200), "200"]
+    for row in rows:
+        assert row["total"]["reason"] == "commission"
+        assert row["total"]["sell_fee_kopecks"] is None
+        assert row["total"]["result_kopecks"] is None
+        assert row["total"]["return_fraction"] is None
+
+
+@pytest.mark.parametrize("late", ["contract", "posting", "delivery"])
+def test_simultaneous_exit_needs_settled_purchases(monkeypatch, late):
+    events = _concurrent_fills()
+    day = date(2028, 1, 18)
+    if late == "posting":
+        events[0] = replace(
+            events[0], cash_legs=(CashLeg("principal", day, -2000, 2000, ("price",), "debit"),)
+        )
+    elif late == "delivery":
+        events[0] = replace(events[0], depository_settlement_date=day)
+    else:
+        events[0] = replace(events[0], cash_settlement_date=day)
+    rows = _purchase_card(monkeypatch, holding_analysis(events, quantity="0", closing=0))
+    assert rows and all(row["total"]["result_kopecks"] is None for row in rows)
+
+
 def test_card_simultaneous_fills_cannot_be_pooled_for_partial_exit(monkeypatch):
     events = _concurrent_fills()
     events[-1] = replace(
