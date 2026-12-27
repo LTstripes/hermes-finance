@@ -17659,6 +17659,7 @@
         "gifts_kopecks",
         "pnl_kopecks",
         "daily_twrr",
+        "exact_twrr",
         "xirr_period",
         "modified_dietz",
         "warnings"
@@ -17716,6 +17717,30 @@
         },
         "daily_twrr": {
           "$ref": "#/$defs/statement_daily_estimate"
+        },
+        "exact_twrr": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "value",
+                "basis"
+              ],
+              "properties": {
+                "value": {
+                  "type": "string",
+                  "pattern": "^-?[0-9]+(?:\\.[0-9]{1,6})?$"
+                },
+                "basis": {
+                  "const": "statement_no_external_flows"
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "xirr_period": {
           "anyOf": [
@@ -17794,6 +17819,26 @@
               "portfolio_account_refs",
               "rows"
             ],
+            "if": {
+              "properties": {
+                "scope": {
+                  "const": "combined"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "rows": {
+                  "items": {
+                    "properties": {
+                      "exact_twrr": {
+                        "type": "null"
+                      }
+                    }
+                  }
+                }
+              }
+            },
             "properties": {
               "scope": {
                 "enum": [

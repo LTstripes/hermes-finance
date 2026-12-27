@@ -536,7 +536,11 @@ def test_export_keeps_partial_reference_clocks_and_hides_private_fields(
         with pytest.raises(AiFinancialReviewValidationError):
             validate_ai_financial_review(malformed)
 
-    # A report without purchase detail still reads in the previous paired formats.
+    # Previous paired formats had no separate exact return in their calendar.
+    summary = report["sections"]["returns_summary"]["data"]
+    for group in summary["statement_calendar"]["groups"]:
+        for row in group["rows"]:
+            del row["exact_twrr"]
     previous_pair = "3.25.0" if version == "3.27.0" else "3.24.0"
     validate_ai_financial_review(
         report
@@ -546,7 +550,6 @@ def test_export_keeps_partial_reference_clocks_and_hides_private_fields(
         }
     )
     # Earlier pair formats predate the statement calendar and class prices.
-    summary = report["sections"]["returns_summary"]["data"]
     summary.pop("statement_calendar")
     summary.pop("monthly_class_prices")
     old = "3.23.0" if version == "3.27.0" else "3.22.0"

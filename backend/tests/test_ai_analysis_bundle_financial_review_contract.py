@@ -142,6 +142,25 @@ def test_every_v3_download_selects_its_original_schema():
         assert _schema(version)["properties"]["schema_version"] == {"const": version}
 
 
+@pytest.mark.parametrize("version", ["3.26.0", "3.27.0"])
+def test_statement_calendar_exact_twrr_is_nullable_and_strict(version):
+    row = _schema(version)["$defs"]["statement_period_row"]
+    assert "exact_twrr" in row["required"]
+    validator = Draft202012Validator(row["properties"]["exact_twrr"])
+    exact = {"value": "0.001234", "basis": "statement_no_external_flows"}
+    validator.validate(exact)
+    validator.validate(None)
+    for invalid in (
+        {"value": "0"},
+        exact | {"value": None},
+        exact | {"value": 0},
+        exact | {"value": "0.0000001"},
+        exact | {"basis": "estimated"},
+        exact | {"account_id": 2},
+    ):
+        assert not validator.is_valid(invalid)
+
+
 def test_current_compact_example_validates_and_keeps_new_sections_strict():
     example = _load(SCHEMAS / "ai_financial_review.v3_6.synthetic.json")
     validate_ai_financial_review(example)

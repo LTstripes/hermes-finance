@@ -16320,8 +16320,13 @@ Saved [3.18.0](schemas/ai_financial_review.v3_18.schema.json),
   account refs joined via `account_links`.
   Use the combined group as supplied. Year and quarter stop at the report end.
   Opening and closing amounts, net funding excluding gifts, broker gifts and
-  P&L are nullable integer kopeck strings. Daily TWRR, period XIRR and Modified
-  Dietz are fractions rounded half-up to six decimal places. The status and
+  P&L are nullable integer kopeck strings. TWRR, period XIRR and Modified
+  Dietz are period fractions rounded half-up to at most six decimal places.
+  Each row keeps `exact_twrr` separate from `daily_twrr`. For a single account,
+  `exact_twrr.value` copies the nonannualized result supplied by the calendar
+  with `basis=statement_no_external_flows` for verified endpoints and holdings
+  without external movements. A null object means the exact rate is unavailable,
+  including for the combined scope. Never substitute an estimate. The status and
   reason under `daily_twrr` apply only to that estimate. Period warnings retain
   direct Dietz and period XIRR reason codes from the domain. Keep available
   endpoint results when intermediate prices are missing. Preserve the exact portfolio

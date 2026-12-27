@@ -631,7 +631,7 @@ def _read_zip(response):
 def test_pair_calendar_uses_portfolio_scopes_and_local_prices(db, monkeypatch, tmp_path):
     from test_ai_analysis_bundle_export import _seed_history
 
-    from hermes_finance.services import statement_calendar
+    from hermes_finance.services import ai_review_calendar, statement_calendar
     from hermes_finance.services.ai_financial_review import (
         AiFinancialReviewValidationError,
         validate_ai_financial_review,
@@ -674,6 +674,32 @@ def test_pair_calendar_uses_portfolio_scopes_and_local_prices(db, monkeypatch, t
 
         monkeypatch.setattr(statement_calendar, "_selections", scopes)
         monkeypatch.setattr(statement_calendar, "statement_daily_twrr", read)
+
+        def calendar_with_exact(session, end, prices):
+            result = statement_calendar.read_calendar(session, end, prices)
+            combined, a, b = result["groups"]
+            for row in combined["rows"]:
+                row["exact_twrr"] = None
+            for row in b["rows"]:
+                row.pop("exact_twrr", None)
+            for row in a["rows"]:
+                missing_price = row["estimate"]["status"] == "unavailable"
+                row["estimate"].update(
+                    warnings=[],
+                    net_funding_kopecks="0",
+                    gifts_kopecks="0",
+                    opening_kopecks="2000000",
+                    closing_kopecks="1975309" if missing_price else "2000000",
+                    pnl_kopecks="-24691" if missing_price else "0",
+                )
+                row["exact_twrr"] = {
+                    "value": "-0.0123455" if missing_price else "0",
+                    "basis": "statement_no_external_flows",
+                    "account_id": "private-A",
+                }
+            return result
+
+        monkeypatch.setattr(ai_review_calendar, "read_calendar", calendar_with_exact)
         with _forbid_sql_writes(db.engine):
             full, _ = _read_zip(client.get("/api/export/ai-reviews/zip?include_purchases=true"))
             brief, _ = _read_zip(client.get("/api/export/ai-reviews/zip?overview=true"))
@@ -681,6 +707,9 @@ def test_pair_calendar_uses_portfolio_scopes_and_local_prices(db, monkeypatch, t
     summary = full["sections"]["returns_summary"]["data"]
     calendar = summary["statement_calendar"]
     assert calendar == brief["sections"]["returns_summary"]["data"]["statement_calendar"]
+    for report in (full, brief):
+        assert "exact_twrr" in report["reading_notes"]["guide"]
+        assert "daily_twrr" in report["reading_notes"]["guide"]
     assert calendar["end"] == "2026-04-30" and calendar["rate_unit"] == "fraction"
     assert "private-" not in str(calendar) and "account_id" not in str(calendar)
     combined, a, b = calendar["groups"]
@@ -693,7 +722,16 @@ def test_pair_calendar_uses_portfolio_scopes_and_local_prices(db, monkeypatch, t
     assert [year["kind"], q1["kind"], q2["kind"]] == ["year", "quarter", "quarter"]
     assert len(months) == 4 and q2["end"] == months[-1]["end"] == calendar["end"]
     assert year["daily_twrr"]["value"] == "0.012346"
-    assert year["pnl_kopecks"] == "0" and a["rows"][0]["pnl_kopecks"] == "-17"
+    assert year["pnl_kopecks"] == "0" and b["rows"][0]["pnl_kopecks"] == "-17"
+    assert all(row["exact_twrr"] is None for group in (combined, b) for row in group["rows"])
+    assert a["rows"][0]["exact_twrr"] == {"basis": "statement_no_external_flows", "value": "0"}
+    assert a["rows"][0]["daily_twrr"]["value"] == "0.012346"
+    assert a["rows"][2]["exact_twrr"] == {
+        "basis": "statement_no_external_flows",
+        "value": "-0.012346",
+    }
+    assert a["rows"][2]["daily_twrr"]["value"] is None
+    assert a["rows"][2]["daily_twrr"]["reason"] == "missing_price"
     assert year["warnings"] == ["assumed_flow"]
     assert q2["daily_twrr"] == {
         "value": None,
@@ -705,6 +743,10 @@ def test_pair_calendar_uses_portfolio_scopes_and_local_prices(db, monkeypatch, t
     assert q2["xirr_period"] == "0" and q2["modified_dietz"] == "-0.000001"
     assert q2["net_funding_kopecks"] == "100" and q2["gifts_kopecks"] == "7"
     assert q2["opening_kopecks"] is None
+    q2["exact_twrr"] = a["rows"][2]["exact_twrr"]
+    with pytest.raises(AiFinancialReviewValidationError):
+        validate_ai_financial_review(full)
+    q2["exact_twrr"] = None
     q2["daily_twrr"]["value"] = "0"
     with pytest.raises(AiFinancialReviewValidationError):
         validate_ai_financial_review(full)
