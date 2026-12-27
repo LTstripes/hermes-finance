@@ -3262,7 +3262,17 @@ def test_paid_nkd_v4_opaque_money_does_not_inherit_disposition(database):
 
 @pytest.mark.parametrize(
     "change",
-    ["reaccepted", "retired", "fork", "duplicate", "partial", "fee_mismatch", "orphan"],
+    [
+        "reaccepted",
+        "retired",
+        "fork",
+        "duplicate",
+        "partial",
+        "fee_mismatch",
+        "orphan",
+        "unrelated_retirement",
+        "incomplete_retirement",
+    ],
 )
 def test_v5_anonymous_nkd_and_repeated_account_fee_need_current_complete_claims(database, change):
     import json
@@ -3310,8 +3320,15 @@ def test_v5_anonymous_nkd_and_repeated_account_fee_need_current_complete_claims(
         # immutable claims on both accepted versions of this same document.
         for field in ("targets", "occurrences"):
             retired[field] = [t for t in retired[field] if t["role"] == "trade"]
+        if change == "unrelated_retirement":
+            retired["targets"] = [{"role": "broker_bonus", "target_id": "99:1"}]
+            retired["occurrences"] = []
+        elif change == "incomplete_retirement":
+            retained_id = retired["targets"][0]["target_id"]
+            for field in ("targets", "occurrences"):
+                retired[field] = [t for t in retired[field] if t["target_id"] == retained_id]
         append(retired, "retirement")
-        if change != "retired":
+        if change not in {"retired", "unrelated_retirement", "incomplete_retirement"}:
             proof["journal_revision"] += 2
             group = proof["statement_groups"][0]
             if change == "fork":
@@ -3331,6 +3348,10 @@ def test_v5_anonymous_nkd_and_repeated_account_fee_need_current_complete_claims(
         result = inventory(session, account_id, opening, closing)
         assert before == _all_month_tables(database)
         dispositions = [o["disposition"] for o in result["money_dispositions"]]
+        if change in {"unrelated_retirement", "incomplete_retirement"}:
+            assert "paid_nkd_money_journal_invalid" in result["blockers"]
+            assert "accepted_non_owner_grouped_nkd" not in dispositions
+            return
         if change != "reaccepted":
             assert "money_disposition_unresolved" in result["blockers"]
             if change in {"fork", "fee_mismatch", "orphan"}:

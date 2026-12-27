@@ -58,6 +58,39 @@ def _typed_trade_links_match(proof, by_key):
     return trade_ids == set(targets)
 
 
+def _typed_group_links_match(proof, source):
+    """A retirement cannot leave anonymous NKD legs without their own trade targets."""
+    groups = proof.get("statement_groups", [])
+    if proof["contract_version"] != money.CONTRACT_V3:
+        return not groups
+    by_id = {g["group_id"]: g for g in groups}
+    if len(by_id) != len(groups):
+        return False
+    identities = defaultdict(set)
+    for target in proof["targets"]:
+        cp = target.get("cash_proof") or {}
+        if cp.get("proof_variant") != BOND:
+            continue
+        group = cp["cohort"]
+        group_id, identity = group["group_id"], cp["source_identity"]
+        if (
+            target["role"] != "trade"
+            or target["facts"]["source_identity"] != identity
+            or by_id.get(group_id) != group
+            or identity in identities[group_id]
+        ):
+            return False
+        identities[group_id].add(identity)
+    return all(
+        g["import_id"] == source
+        and g["group_id"] == digest([source, g["cohort_digest"]])
+        and g["trade_identities"]
+        and sorted(identities[g["group_id"]]) == g["trade_identities"]
+        and len(g["occurrences"]) == len(g["trade_identities"])
+        for g in groups
+    )
+
+
 def _checked_group(receipt, proof, cp, rows, claims):
     """Only a complete typed set can stand in for the anonymous cash legs."""
     group = cp["cohort"]
@@ -190,8 +223,7 @@ def authority(session, account_id, a, b, scoped_money, *, retained=None, allow_g
                     or kind != money.CONTRACT
                     and not _typed_trade_links_match(payload, by_key)
                     or allow_groups
-                    and payload.get("statement_groups")
-                    and (kind != money.CONTRACT_V3 or not payload["targets"])
+                    and not _typed_group_links_match(payload, receipt.import_id)
                 ):
                     invalid_journal = True
                 raw_journal.append(money.material(receipt))
