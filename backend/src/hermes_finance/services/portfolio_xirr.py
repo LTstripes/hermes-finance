@@ -209,9 +209,12 @@ def scope_cash_flows(
             .exists()
         )
     from hermes_finance.services.flow_values import position_value
+    from hermes_finance.services.statement_endpoints import account_total_covers
 
     if any(
-        position_value(session, row, month)[0] is None for row, month in session.execute(native)
+        (reason := position_value(session, row, month)[1])
+        and not account_total_covers(session, row, month, reason)
+        for row, month in session.execute(native)
     ):
         return _unavailable(
             scope=scope,

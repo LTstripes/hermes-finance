@@ -3060,7 +3060,7 @@ compatibility as well as the source-fact refusal.
 | Quote preview/apply, position/payout manual CRUD | Native facts cannot be overwritten; quote preview excludes native totals |
 | Month clone | Native EOD positions are not carried to a different source date; actual payouts were never cloned |
 | Monthly Close | See [user-decided Close](#c3-user-close-warnings); source authority remains separate |
-| Exact valuation / class eligibility / XIRR normal and historical fallback | Native totals do not establish exact economic basis or promote solver quality |
+| Exact valuation / class eligibility / XIRR normal and historical fallback | Native totals alone do not establish exact economic basis or promote solver quality. See #1432 for the separate XML and PDF control of the entire closed account. |
 
 No new source completeness assertion or source Close orchestration is supplied.
 Bookkeeping capital includes proven totals; amount-known is not cost-basis-known
@@ -6456,7 +6456,9 @@ excluded from the investor schedule; opening PRE and closing POST flows are
 included once. Interior dates do not require TWRR PRE/POST observations.
 
 Exact TWRR additionally requires an explicit observed valuation boundary around
-every external flow. R08-03A persists an observed point with an exact
+every external flow. The account close control in #1432 only covers a calendar
+boundary. It never substitutes for an observation around a transfer.
+R08-03A persists an observed point with an exact
 performance-currency value, complete coverage, provenance and quality, and
 relates it explicitly to one flow or same-date flow group as
 `pre_external_flow` or `post_external_flow`. Each side's `observed_date` must
@@ -17225,9 +17227,32 @@ write invalidation covers the summary and cancels inactive neighbour prefetches.
   В расчёте доходности отрицательный идентификатор обозначает принятую ревизию H2
   только в проекции чтения. Для всех движений дня режим `observation` связывает пару
   фактических оценок с ревизиями и составом. Разница оценок должна совпасть с чистым потоком.
+- В H2-A2 v5 принятые связи выплат и сделок проверяются по своей версии журнала.
+  НКД по группе требует точного состава исполненных сделок, знака, суммы и связи всех
+  исходных строк. Повторное подтверждение одной комиссии оставляет одно списание.
+  На восстановленной копии сверка исходного XML может повторить прежние подтверждения
+  комиссий. Для бонуса дополнительно нужно то же явное решение владельца с прежней
+  ссылкой. Повторная сверка создаёт подтверждение в текущей базе, сохраняет ручную
+  классификацию и не создаёт новые денежные операции. Отозванные и неоднозначные связи
+  не подтверждают движение. Эти условия не добавляют шагов к импорту или закрытию.
 - Для позиции из выписки проверяются действующий источник на дату снимка, весь состав,
   валюта, количество, денежный остаток и стоимость. Для облигации требуется установленная
   база НКД и подтверждённая полная стоимость. Цена единицы из итога не выводится.
+- Отдельная сверка всего счёта для TWRR и XIRR возможна на конец закрытого месяца.
+  Нужны единственная действующая месячная выписка с явными границами, подтверждённая
+  привязка к счёту, исполненные поставки, отсутствие РЕПО, совпадение всех количеств
+  и рублёвых сумм по ISIN с актуальным PDF за тот же период. Остаток рублей берётся
+  из XML и сверяется со снимком. Итог счёта из заголовка PDF должен совпасть до копейки
+  с суммой позиций и денег без аналитических поправок к результату. Пустой контроль,
+  устаревший документ, иной итог известной позиции или конфликт котировки исключают
+  это основание. Сверка применяется только к агрегату счёта. Она не даёт оснований
+  определять НКД, цену, доходность отдельной бумаги либо подтверждать движение денег.
+- На предыдущей границе уже оценённые на эту дату позиции Т-Инвестиций и рублёвый
+  остаток можно сопоставить с полным входящим составом следующего календарного дня
+  в такой же однозначной закрытой выписке. Все положительные количества и суммы
+  должны совпасть. Отдельная нулевая запись вклада при этом не создаётся.
+  История состава, денежные и неденежные границы требуют самостоятельных подтверждений.
+  При внешних потоках по-прежнему нужны наблюдения до и после каждого движения.
 - Поле `flow_review` в новой версии отчёта содержит обезличенные суммы в целых копейках
   строкой или null, полноту по месяцу и счёту, состав и основания расчёта за окно.
   `twrr_percentage_points` выражено в процентных пунктах, `xirr_fraction` в долях.
