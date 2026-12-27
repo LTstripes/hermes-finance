@@ -77,6 +77,7 @@ def test_legacy_v2_adapter_saves_eleven_coupons_two_dividends_without_cash_dupli
     )
     from hermes_finance.services.broker_money import apply_money, read_money
     from hermes_finance.services.mybroker_money_candidates import _narratives
+    from hermes_finance.services.source_cash_coverage import inventory
     from hermes_finance.services.statement_payout_adapter import reviewed_payout_intent
 
     root = ET.fromstring(
@@ -138,6 +139,11 @@ def test_legacy_v2_adapter_saves_eleven_coupons_two_dividends_without_cash_dupli
             confirmation_digest=plan["confirmation_digest"],
         )
         assert len(saved["targets"]) == 13 and all(t["effective"] for t in saved["targets"])
+        inv = inventory(session, intent.account_id, date(2029, 12, 31), date(2030, 1, 31))
+        authority = inv["paid_nkd_authority"]
+        assert [r["request_id"] for r in authority["raw_journal"]] == ["legacy-payouts-13"]
+        assert "paid_nkd_money_journal_invalid" not in inv["blockers"]
+        assert not authority["targets"]
         assert (
             session.get(BrokerMonthApply, "legacy-payouts-13").projection_json.find(
                 "broker_money_v3"

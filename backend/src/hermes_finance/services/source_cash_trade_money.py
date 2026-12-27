@@ -27,9 +27,38 @@ from hermes_finance.services.historical_owner_flows import _rows
 from hermes_finance.statement_import.mybroker import MyBrokerError, digest
 
 
+def _typed_trade_links_match(proof, by_key):
+    # latest_proofs indexes targets, not occurrences. An orphan occurrence in a
+    # newer receipt (including a retirement) must never expose an older proof.
+    targets = [t["target_id"] for t in proof["targets"] if t["role"] == "trade"]
+    if len(set(targets)) != len(targets) or any(type(t) is not int or t <= 0 for t in targets):
+        return False
+    seen = set()
+    trade_ids = set()
+    for row in proof["occurrences"]:
+        identity = key(row)
+        owner = by_key.get(identity)
+        if row["role"] != "trade":
+            if owner is not None:
+                return False
+            continue
+        if (
+            owner is None
+            or identity in seen
+            or type(row["target_id"]) is not int
+            or owner.trade_id != row["target_id"]
+            or owner.source_fingerprint != row["row_fingerprint"]
+        ):
+            return False
+        seen.add(identity)
+        trade_ids.add(row["target_id"])
+    return trade_ids == set(targets)
+
+
 def authority(session, account_id, a, b, scoped_money, *, retained=None):
     scoped_keys = {(sid, "money", row["ordinal"]) for sid, row in scoped_money}
     permanent = _rows(session, ExecutedTradeOccurrence)
+    by_key = {key(o): o for o in permanent if o.section == "money"}
     relevant = [o for o in permanent if key(o) in scoped_keys]
     target_ids = {o.trade_id for o in relevant} | {
         t["target_id"] for t in (retained or {}).get("targets", [])
@@ -68,6 +97,7 @@ def authority(session, account_id, a, b, scoped_money, *, retained=None):
                 and month.period_end > a
             )
             retained_receipt = receipt.request_id in retained_requests
+            relevant_receipt = False
             try:
                 payload = json.loads(receipt.projection_json)
                 from hermes_finance.services import broker_month_journal as journal_types
@@ -88,11 +118,15 @@ def authority(session, account_id, a, b, scoped_money, *, retained=None):
                 if kind in (journal_types.SOURCE, journal_types.SECTIONS, journal_types.DEPENDENCY):
                     if not retained_receipt:
                         continue
-                raw_journal.append(money.material(receipt))
-                if kind != money.CONTRACT:
+                # Use the same typed envelopes as the canonical Money reader.
+                # A known version still needs the full target and occurrence proof below.
+                if kind not in money.MONEY_CONTRACTS or (
+                    kind != money.CONTRACT and not _typed_trade_links_match(payload, by_key)
+                ):
                     invalid_journal = True
+                raw_journal.append(money.material(receipt))
             except (ValueError, TypeError, KeyError, AttributeError):
-                if scoped or retained_receipt:
+                if scoped or retained_receipt or relevant_receipt:
                     invalid_journal = True
                     raw_journal.append(money.material(receipt))
         result["raw_journal"] = raw_journal

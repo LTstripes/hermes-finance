@@ -2866,6 +2866,9 @@ def test_paid_nkd_v4_exact_partition_no_economic_writes(
         "proof_retired",
         "proof_role",
         "proof_claim",
+        "proof_unknown_contract",
+        "proof_malformed_v3",
+        "proof_v2_missing_incarnation",
         "receipt_account",
         "receipt_period",
     ],
@@ -2960,6 +2963,13 @@ def test_paid_nkd_v4_corrupt_support_fails_closed_no_read_repair(database, chang
                 proof["operation"] = "retire"
             elif change == "proof_role":
                 cp["nkd_leg"]["occurrences"][0]["ordinal"] = 0
+            elif change == "proof_unknown_contract":
+                proof["contract_version"] = "broker_money_future"
+            elif change == "proof_malformed_v3":
+                proof["contract_version"] = "broker_money_v3"
+                proof.pop("sources")
+            elif change == "proof_v2_missing_incarnation":
+                proof["contract_version"] = "broker_money_v2"
             else:
                 cp["claims"]["nkd_separately_posted"] = False
             session.execute(
@@ -2989,6 +2999,11 @@ def test_paid_nkd_v4_corrupt_support_fails_closed_no_read_repair(database, chang
         session.expire_all()
         before = _all_month_tables(database)
         inv = inventory(session, raw.account_id, raw.opening_date, raw.closing_date)
+        if change in {"proof_unknown_contract", "proof_malformed_v3"}:
+            assert "paid_nkd_money_journal_invalid" in inv["blockers"]
+        if change == "proof_v2_missing_incarnation":
+            (target,) = inv["paid_nkd_authority"]["targets"]
+            assert "money_database_incarnation_changed" in target["blockers"]
         assert not any(
             o["disposition"] == "accepted_non_owner_paid_nkd" for o in inv["money_dispositions"]
         )
@@ -3242,6 +3257,65 @@ def test_paid_nkd_v4_opaque_money_does_not_inherit_disposition(database):
                 session, request_id=intent.base_request_id, account_id=intent.account_id
             ).rate_fraction
             is None
+        )
+
+
+@pytest.mark.parametrize("version", ["broker_money_v2", "broker_money_v3"])
+@pytest.mark.parametrize(
+    "damage", ["orphan", "wrong_owner", "duplicate_target", "string_id", "cross_month"]
+)
+def test_typed_money_retirement_cannot_expose_previous_nkd_proof(database, version, damage):
+    import json
+    from datetime import UTC, datetime
+
+    from hermes_finance.persistence import BrokerMonthApply
+    from hermes_finance.services.reporting_months import create_reporting_month
+    from hermes_finance.services.source_cash_coverage import inventory
+    from hermes_finance.statement_import.mybroker import canonical
+
+    _, _, _, raw = paid_nkd_setup(database)
+    with database.session_factory() as session:
+        old = session.get(BrokerMonthApply, "paid-nkd")
+        header_month = old.reporting_month_id
+        proof = json.loads(old.projection_json)
+        proof.update(contract_version=version, operation="retire")
+        proof["journal_revision"] += 1
+        if damage == "orphan":
+            proof["targets"].clear()
+        elif damage == "cross_month":
+            header_month = create_reporting_month(
+                session, year=2030, month=2, snapshot_date=date(2030, 2, 28)
+            ).id
+            proof["targets"].clear()
+            proof["occurrences"][0].pop("row_fingerprint")
+        elif damage == "string_id":
+            for row in proof["targets"] + proof["occurrences"]:
+                row["target_id"] = str(row["target_id"])
+        elif damage == "wrong_owner":
+            proof["targets"][0]["target_id"] += 1
+            for occurrence in proof["occurrences"]:
+                occurrence["target_id"] += 1
+        else:
+            proof["targets"] *= 2
+        session.add(
+            BrokerMonthApply(
+                request_id="inconsistent-retirement",
+                request_fingerprint="a" * 64,
+                confirmation_digest="b" * 64,
+                account_id=old.account_id,
+                reporting_month_id=header_month,
+                import_id=old.import_id,
+                projection_json=canonical(proof),
+                accepted_at=datetime.now(UTC),
+            )
+        )
+        session.commit()
+        inv = inventory(session, raw.account_id, raw.opening_date, raw.closing_date)
+        assert "paid_nkd_money_journal_invalid" in inv["blockers"]
+        frozen = inv["paid_nkd_authority"]["raw_journal"]
+        assert sum(r["request_id"] == "inconsistent-retirement" for r in frozen) == 1
+        assert all(
+            row["disposition"] != "accepted_non_owner_paid_nkd" for row in inv["money_dispositions"]
         )
 
 
