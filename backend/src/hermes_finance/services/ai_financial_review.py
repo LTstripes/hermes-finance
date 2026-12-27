@@ -2308,7 +2308,9 @@ def assemble_ai_financial_review(
             # The accepted v27 reader uses this flag for more than lot output:
             # it also selects evidence used by clean position calculations.
             include_purchases=True,
-            card_rights=card_rights if include_purchases else None,
+            # Even an empty tuple selects the card FIFO. Hiding rows must
+            # preserve acquisition cost and reconciliation of simultaneous fills.
+            card_rights=card_rights,
             include_position_rates=True,
             include_position_results=True,
         )

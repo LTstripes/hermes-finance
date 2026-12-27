@@ -158,6 +158,69 @@ def test_two_simultaneous_executions_and_overlapping_documents_match_card(databa
     assert snapshot(database) == before
 
 
+def _same_sections_without_lots(session, month):
+    from hermes_finance.services.ai_review_presentation import present_clean_returns
+
+    standard = _report(session, month, purchases=False)
+    full = _report(session, month, purchases=True)
+    present_clean_returns(full["clean_returns"]["data"], include_purchases=False)
+    assert standard == full
+    return standard
+
+
+def test_omitting_lots_preserves_simultaneous_sale_reconciliation(database):
+    trades = [(9, "2", "200"), (9, "1", "100"), (11, "-1", "120"), (11, "-2", "240")]
+    root = ET.fromstring(_xml(trades, closing=("0", "0")))
+    for sale in root.findall(".//m:Details[@trade_no]", NS)[2:]:
+        sale.attrib.update(
+            db_time="20.04.2030 11:00:00\n20.04.2030 11:00:00",
+            save_settlement_date="22.04.2030",
+            save_depo_settlement_date="22.04.2030",
+            settlement_time="22.04.2030 10:00:00",
+        )
+    with database.session_factory() as session:
+        _accept(session, ET.tostring(root, encoding="utf-8"))
+        month = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        sections = _same_sections_without_lots(session, month)
+        item = sections["clean_returns"]["data"]["accounts"][0]["instruments"][0]
+        buys = [r for r in item["reconciliation"]["executions"] if r["side"] == "buy"]
+        assert [r["remaining_quantity"] for r in buys] == ["0", "0"]
+
+
+def test_omitting_lots_preserves_verified_bond_cost_with_blank_nkd(database):
+    from sqlalchemy import select
+
+    from hermes_finance.persistence import MyBrokerImport
+    from hermes_finance.services.instruments import update_instrument
+
+    root = ET.fromstring(_xml([(9, "1", "980.10")], closing=("1", "1000")))
+    root.find(".//m:Details[@ISIN1]", NS).attrib.update(active_type="Облигации", nominal="1000")
+    row = root.find(".//m:Details[@trade_no]", NS)
+    row.attrib.update(Price="98.01", nominal="1000", bank_tax="1.50")
+    row.attrib.pop("summ_nkd")
+    _add_money(root, "Расчеты по сделке 10000000001", "Principal", "-980.10", day="2030-04-17")
+    _add_money(root, "Комиссия по сделке 10000000001", "Fee", "-1.50", day="2030-04-17")
+    root.find(".//m:Details[@active_name='RUB']", NS).set("real_rest", "18.40")
+    with database.session_factory() as session:
+        update_instrument(session, 1, instrument_type="bond")
+        _accept(session, ET.tostring(root, encoding="utf-8"))
+        month = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        snap = _position(session, month, quantity="1", price="1000")
+        snap.price_source = "broker_statement_native"
+        snap.source_import_id = session.scalar(select(MyBrokerImport.id))
+        snap.source_row_key = "a" * 64
+        snap.native_contract_version = 1
+        snap.bond_nkd_basis = "unknown"
+        snap.historical_instrument_type = "bond"
+        snap.average_cost_per_unit_kopecks = snap.market_price_per_unit_kopecks = None
+        snap.cost_basis_kopecks = snap.unrealized_result_kopecks = None
+        session.commit()
+        sections = _same_sections_without_lots(session, month)
+        position = sections["current_portfolio"]["data"]["positions"][0]
+        assert position["cost_basis"]["value"]["amount"] == "980.10"
+        assert position["average_acquisition_cost_per_unit"]["value"]["amount"] == "980.10"
+
+
 def test_lost_execution_never_promotes_a_partial_purchase_to_profit(database):
     terms = [(9, "1", "100"), (10, "1", "100"), (11, "-1", "120")]
     with database.session_factory() as session:

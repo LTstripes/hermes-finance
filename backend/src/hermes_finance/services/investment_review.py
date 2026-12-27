@@ -621,7 +621,9 @@ def enrich_investment_review(
         clean["reading_guide"]["counting"] += (
             " ISIN totals repeat account rows. total_result.value is full clean P&L only."
             " known_kopecks is its available part, never an extra amount."
-            " Payouts include only matched booked net credits. Current value uses one snapshot date."
+            " isin_summary.payouts includes only matched booked net credits."
+            " purchases[].total.payout_kopecks may include observed_only credits with verified"
+            " entitlement. Current value uses one snapshot date."
             " Join source-account refs through portfolio_account_ref; null links are unconfirmed."
             " Snapshot-only account refs join via investment_coverage.snapshot_account_links."
             " Execution price and components are decimal source units in the execution currency"

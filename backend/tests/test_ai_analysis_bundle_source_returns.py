@@ -668,6 +668,10 @@ def test_pair_purchase_results_follow_current_rights_and_batch_two_issues(databa
             source = card["accounts"][0]
             assert account["account_ref"] == source["ai_account_ref"]
             assert item["purchases"][0]["total"] == source["purchases"][0]["total"]
+            assert item["actual_payments"][0]["cash_status"] == "observed_only"
+        clean = full["sections"]["clean_returns"]["data"]
+        assert all(s["payouts"]["value"] is None for s in clean["isin_summary"])
+        assert "isin_summary.payouts" in clean["reading_guide"]["counting"]
         assert table(brief) == [
             dict(
                 account_ref=account["account_ref"],
@@ -688,6 +692,7 @@ def test_pair_purchase_results_follow_current_rights_and_batch_two_issues(databa
             bond,
         ]
         for report in (brief, full):
+            assert "observed_only" in report["reading_notes"]["guide"]
             assert term["source"] not in canonical_json(report)
             assert ACCOUNT not in canonical_json(report)
         path.write_text("{}")

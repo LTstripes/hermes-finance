@@ -16232,6 +16232,11 @@ base leaves that fraction null even with a known monetary result.
 Both pairs preserve known components when the total is unavailable due to
 `history`, `rights`, `commission` or `valuation`. Never add these results
 to position or account P&L, or combine rates across accounts.
+Only matched booked net credits qualify for `isin_summary.payouts`.
+A lot can include an `observed_only` credit when its entitlement is verified
+from the statement and record-date evidence. This does not book the payment.
+Every detail mode uses the same card FIFO for position cost and trade
+reconciliation, even when purchase rows are omitted from the download.
 
 For both pairs and the separate detailed report, read the same optional
 dividend terms as the card once per request. The snapshot cache key includes
