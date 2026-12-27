@@ -38,6 +38,11 @@ const kinds = {
   one_off: "Разовая покупка",
   unknown: "Пока не разобрано",
 };
+const refundReasons = {
+  merchant: "совпадает получатель",
+  category_amount: "совпадают категория и остаток",
+  category_date: "совпадают категория и дата",
+};
 const mortgage = {
   payment: "Ежемесячный платёж",
   principal: "Только основной долг",
@@ -86,6 +91,8 @@ export function DiaryEditDialog({
   const hasRefund = Boolean(draft.refund_of);
   const isNegative = row?.amount.startsWith("-");
   const { editor, month } = initial;
+  const candidates = row?.refund_candidates ?? [];
+  const selectedHint = candidates.find((item) => item.ref === draft.refund_of);
 
   useLayoutEffect(() => {
     const node = dialog.current;
@@ -304,7 +311,27 @@ export function DiaryEditDialog({
                     onChange={(e) => setDraft({ ...clear, refund_of: e.target.value || null })}
                   >
                     <option value="">Не связывать</option>
+                    {candidates.length > 0 && (
+                      <optgroup label="Возможные покупки">
+                        {candidates.map((hint) => {
+                          const p = editor.purchases.find((item) => item.ref === hint.ref);
+                          return (
+                            p && (
+                              <option key={p.ref} value={p.ref}>
+                                {p.date
+                                  ? shortDate(p.date, true)
+                                  : formatMonthKey(p.ref.slice(0, 7))}{" "}
+                                · {p.category} · {formatMoney(p.amount)} · № {p.ref.split(":e")[1]}{" "}
+                                · {refundReasons[hint.reason]} · доступно{" "}
+                                {formatMoney(hint.available)}
+                              </option>
+                            )
+                          );
+                        })}
+                      </optgroup>
+                    )}
                     {editor.purchases
+                      .filter((p) => !candidates.some((hint) => hint.ref === p.ref))
                       .filter((p) => !p.date || !row.date || p.date <= row.date)
                       .map((p) => (
                         <option key={p.ref} value={p.ref}>
@@ -313,6 +340,17 @@ export function DiaryEditDialog({
                         </option>
                       ))}
                   </Select>
+                  {candidates.length > 0 && !hasRefund && (
+                    <small>
+                      В начале списка — возможные покупки. Проверь совпадение перед сохранением.
+                    </small>
+                  )}
+                  {selectedHint && (
+                    <small>
+                      Можно вернуть {formatMoney(selectedHint.available)}. После этого возврата
+                      останется {formatMoney(selectedHint.after)}.
+                    </small>
+                  )}
                   {hasRefund && (
                     <small>Разметка и событие берутся из покупки. Дата возврата сохранится.</small>
                   )}

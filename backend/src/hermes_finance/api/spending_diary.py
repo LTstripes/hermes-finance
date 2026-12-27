@@ -29,6 +29,7 @@ from hermes_finance.services import spending_insights as insights
 from hermes_finance.services import spending_payment_rules as payments
 from hermes_finance.services.diary_analysis import DiaryHistory
 from hermes_finance.services.diary_analysis_life import AnalysisId, AnalysisRubles, edit_analysis
+from hermes_finance.services.life_coverage import CoveragePercent, life_coverage
 from hermes_finance.services.spending_previews import PreviewStore
 from hermes_finance.spending_files import (
     MAX_HISTORY_STATEMENT_BYTES,
@@ -44,6 +45,11 @@ _analysis_writer = Lock()
 
 class StrictRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+@router.get("/life-coverage")
+def spending_life_coverage(session: SessionDep):
+    return _call(session, lambda: life_coverage(session))
 
 
 @router.get("/analysis/{month}")
@@ -259,7 +265,7 @@ def _private_response(session: Session, result):
     values.update(session.info.get("spending_redactions", set()))
 
     def scrub(value):
-        if isinstance(value, (AnalysisRubles, AnalysisId)):
+        if isinstance(value, (AnalysisRubles, AnalysisId, CoveragePercent)):
             # Coincidence with a card suffix does not turn money or generated IDs into source text.
             return str(value)
         if isinstance(value, str):

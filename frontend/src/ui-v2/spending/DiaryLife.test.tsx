@@ -616,6 +616,41 @@ it("keeps the subscription, event and individual group independent", async () =>
   });
 });
 
+it("offers a refund match with a remaining balance without preselecting or saving", async () => {
+  const { calls, user } = setup(
+    {
+      ...row,
+      amount: "-39.00",
+      selectable: false,
+      recurring_hint: false,
+      refund_candidates: [
+        { ref: "2025-12:e2", reason: "merchant", available: "40.00", after: "1.00" },
+      ],
+    },
+    null,
+    {
+      purchases: [
+        {
+          ref: "2025-12:e2",
+          date: "2025-12-31",
+          group: "Другое",
+          category: "Транспорт",
+          amount: "100.00",
+        },
+      ],
+    },
+  );
+  await user.click(screen.getByRole("button", { name: "Разобрать операцию 1" }));
+  const select = screen.getByLabelText("Вернули за покупку");
+  expect(select).toHaveValue("");
+  expect(screen.getByRole("option", { name: /совпадает получатель/ })).toHaveTextContent(
+    /доступно 40\s₽/,
+  );
+  await user.selectOptions(select, "2025-12:e2");
+  expect(screen.getByText(/Можно вернуть/)).toHaveTextContent(/останется 1\s₽/);
+  expect(calls).toHaveLength(0);
+});
+
 it("explains a disputed refund and lets the owner remove the suspended link", async () => {
   const { calls, user } = setup({
     ...row,

@@ -6,14 +6,17 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
+from _month_close_helpers import close_fixture_month
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from test_ai_analysis_bundle_export import _forbid_sql_writes
 from test_ai_spending_review_api import _read_zip
 from test_diary_mortgage_service import _house
+from test_passive_income_average_service import add_deposit_interest
 from test_spending_diary import MONTH, bank_row, csv_file, md_file, named_upload, upload
 from test_spending_diary import db as db
 
+from hermes_finance.domain import AccountType, InstrumentType, InvestmentCashFlowType
 from hermes_finance.main import create_app
 from hermes_finance.persistence import (
     MonthDiaryExpense,
@@ -23,6 +26,7 @@ from hermes_finance.persistence import (
 )
 from hermes_finance.services import diary_close
 from hermes_finance.services import spending_diary as diary
+from hermes_finance.services.accounts import create_account
 from hermes_finance.services.ai_spending_review import assemble_ai_spending_review
 from hermes_finance.services.cash_balance import cash_balance_for_month
 from hermes_finance.services.coverage_goals import coverage_and_goals
@@ -34,11 +38,15 @@ from hermes_finance.services.expenses import (
     expense_row_count,
     total_mandatory_expenses,
 )
+from hermes_finance.services.instruments import create_instrument
+from hermes_finance.services.investment_cash_flows import create_investment_cash_flow
 from hermes_finance.services.planned_budget import plan_vs_actual
 from hermes_finance.services.reporting_months import close_reporting_month, create_reporting_month
+from hermes_finance.services.settings import update_settings
 
 BASE = "/api/spending/analysis/"
 URL = BASE + MONTH
+COVERAGE = "/api/spending/life-coverage"
 
 
 def get(client, url=URL):
@@ -310,6 +318,158 @@ def test_impact_follows_valid_refunds_only_in_their_cash_month(db):
             total="50.00", covered="50.00", percent="100", remaining="0.00", remaining_count=0
         )
         assert not returned["life"]["ordinary_comparable"]
+
+
+def test_passive_coverage_uses_sums_for_the_same_complete_months_only(db):
+    with db.session_factory() as s:
+        deposit = create_account(s, name="Synthetic deposit", account_type=AccountType.DEPOSIT)
+        account = create_account(s, name="Synthetic broker", account_type=AccountType.BROKERAGE)
+        paper = create_instrument(s, name="Synthetic bond", instrument_type=InstrumentType.BOND)
+        update_settings(s, passive_income_history_start_month="2030-08")
+        for n in range(7, 13):
+            mid = create_reporting_month(s, year=2030, month=n, snapshot_date=date(2030, n, 1)).id
+            add_deposit_interest(s, mid, deposit.id, "10" if n in (8, 9, 10) else "900")
+            if n == 10:
+                for kind in (InvestmentCashFlowType.COUPON, InvestmentCashFlowType.REDEMPTION):
+                    create_investment_cash_flow(
+                        s,
+                        reporting_month_id=mid,
+                        account_id=account.id,
+                        instrument_id=paper.id,
+                        flow_type=kind,
+                        event_date=date(2030, n, 10),
+                        gross_amount="100.00",
+                        tax_amount="13.00",
+                        commission_amount="1.00",
+                        net_amount="86.00",
+                        source="synthetic",
+                    )
+            if n < 12:
+                close_fixture_month(s, mid)
+            last = {9: 30, 11: 15}.get(n, 31)
+            rows = [
+                bank_row(
+                    operationDate=f"03.{n:02d}.2030",
+                    transactionDate=f"05.{n:02d}.2030",
+                    amount=str(amount),
+                    accountNumber="SYNTHETIC-B" if n == 10 else "SYNTHETIC-A",
+                )
+                for amount in ([100, 200, 300] if n == 10 else [100])
+            ]
+            named_upload(
+                s,
+                csv_file(*rows),
+                month=f"2030-{n:02d}",
+                filename=f"Statement 01.{n:02d}.2030 - {last}.{n:02d}.2030.CSV",
+            )
+        s.commit()
+    with TestClient(create_app(db)) as client:
+        save(client, url=BASE + "2030-08", ref="e1", cadence="regular")
+        save(client, url=BASE + "2030-09", ref="e1", cadence="one_off")
+        save(client, ref="e1", cadence="subscription", expense_type="mandatory")
+        save(client, ref="e2", cadence="regular", event="Отпуск", expense_type="mandatory")
+        with _forbid_sql_writes(db.engine):
+            data = get(client, COVERAGE)
+        assert data["history_start"] == "2030-08"
+        assert [m["month"] for m in data["months"]] == ["2030-08", "2030-09", MONTH]
+        assert data["scope_changed"] and data["excluded"] == [
+            dict(month="2030-11", reasons=["partial_statement"])
+        ]
+        assert data["totals"] == dict(
+            passive="116.00",
+            expenses="800.00",
+            ordinary="200.00",
+            expenses_pct="14.50",
+            ordinary_pct="58.00",
+            remaining="300.00",
+            impact="800.00",
+            remaining_pct="37.50",
+            unknown="300.00",
+        )
+        assert data["peak"] == dict(month=MONTH, share="82.76")
+        assert data["months"][1]["ordinary_pct"] is None
+        assert data["groups"] == [dict(month=MONTH, category="Продукты", amount="300.00")]
+        assert "SYNTHETIC" not in json.dumps(data)
+
+
+def test_coverage_zero_refunds_and_competing_purchases_keep_their_dates(db):
+    with db.session_factory() as s:
+        for n in (10, 11):
+            mid = create_reporting_month(s, year=2030, month=n, snapshot_date=date(2030, n, 1)).id
+            close_fixture_month(s, mid)
+        s.commit()
+    with TestClient(create_app(db)) as client:
+        assert get(client, COVERAGE)["totals"] is None
+        with db.session_factory() as s:
+            for n, last in ((10, 31), (11, 30)):
+                day = f"03.{n}.2030"
+                named_upload(
+                    s,
+                    csv_file(
+                        bank_row(
+                            operationDate=day, transactionDate=day, category="Между своими счетами"
+                        )
+                    ),
+                    month=f"2030-{n}",
+                    filename=f"Statement 01.{n}.2030 - {last}.{n}.2030.CSV",
+                )
+            s.commit()
+        zero = get(client, COVERAGE)["totals"]
+        assert zero["expenses"] == "0.00" and zero["expenses_pct"] is None
+        with db.session_factory() as s:
+            upload(
+                s,
+                md_file(
+                    ("01.10", "100", "Поезд", "Первый", "нал"),
+                    ("01.10", "100", "Поезд", "Билет", "нал"),
+                    ("01.10", "-100", "Поезд", "Сторно", "нал"),
+                ),
+                source="manual_md",
+            )
+            upload(
+                s,
+                md_file(
+                    ("01.11", "-60", "Поезд", "Билет", "нал"),
+                    ("02.11", "-39", "Поезд", "Билет", "нал"),
+                    month="2030-11",
+                ),
+                source="manual_md",
+                month="2030-11",
+            )
+            s.commit()
+        unresolved = get(client, COVERAGE)
+        assert unresolved["excluded"] == [dict(month=MONTH, reasons=["unresolved"])]
+        assert unresolved["totals"]["expenses"] == "-99.00"
+        with db.session_factory() as s:
+            for row in diary.read_month(s, MONTH)["exceptions"]:
+                diary.decide_operation(
+                    s,
+                    row["id"],
+                    action="refund" if row["kind"] == "refund" else "expense",
+                    category="Поезд",
+                )
+            s.commit()
+        before = get(client, COVERAGE)["totals"]
+        assert before["remaining"] == "399.00" and before["unknown"] == "1.00"
+        save(client, ref="e1", cadence="regular")
+        save(client, ref="e2", cadence="regular", event="Поездка")
+        assert get(client, COVERAGE)["totals"]["unknown"] == "-199.00"
+        choices = get(client)["editor"]["rows"][2]
+        assert choices["edit"]["refund_of"] is None
+        assert {c["ref"] for c in choices["refund_candidates"]} == {MONTH + ":e1", MONTH + ":e2"}
+        save(client, ref="e3", refund_of=MONTH + ":e1")
+        later = BASE + "2030-11"
+        after_first = save(client, url=later, ref="e1", refund_of=MONTH + ":e2")
+        assert after_first["editor"]["rows"][1]["refund_candidates"] == [
+            dict(ref=MONTH + ":e2", reason="merchant", available="40.00", after="1.00")
+        ]
+        save(client, url=later, ref="e2", refund_of=MONTH + ":e2")
+        data = get(client, COVERAGE)
+        assert [m["expenses"] for m in data["months"]] == ["100.00", "-99.00"]
+        assert [m["ordinary"] for m in data["months"]] == ["0.00", "0.00"]
+        assert data["months"][1]["expenses_pct"] is None
+        assert data["totals"]["expenses"] == before["expenses"] == "1.00"
+        assert data["totals"]["expenses_pct"] == "0.00" and not data["groups"]
 
 
 def test_no_coverage_without_a_base_or_with_full_refund(db):

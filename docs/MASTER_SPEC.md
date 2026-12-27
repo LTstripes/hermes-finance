@@ -883,6 +883,16 @@ Statement dates alone do not establish complete expense classification.
 When diary expenses include other items, coverage refers only to those marked
 mandatory. Detail lists the reporting months, categories, matching monthly
 sources and annual forecast components as of the snapshot.
+The separate **Какую часть расходов покрыл пассивный доход** disclosure loads on
+request. It compares net receipts with ordinary spending and all diary
+spending over the same eligible closed months, independently of the chart
+range. It shows the months, account counts, skipped periods, changes in
+scope and the largest month's share of payouts. Partial classification
+limits the ordinary figure to marked spending. It shows the remaining review
+volume, signed effect of refunds and up to three links to unclassified rows.
+The figures describe observed months only. An unusual month is never projected
+forward and review is optional.
+
 The passive-income history retains its average and goal lines, month selection
 and sources. The selected payout total separates dated income from estimates included
 by the backend. Principal stays separate. The monthly forecast uses the ladder's
@@ -2194,6 +2204,10 @@ Desktop acceptance for these rules: readable at 1366/1024, a clean 760 fallback,
 в разных месяцах. Связанный возврат следует разметке покупки и уменьшает
 факт в месяце получения. Показатель обычных расходов сравнивается лишь
 после разбора всех строк сопоставимых месяцев.
+
+Для возврата без связи редактор предлагает до трёх покупок, показывает
+причину совпадения и доступный остаток. Можно выбрать другую покупку
+вручную. До сохранения виден остаток после возврата. Автоматической связи нет.
 
 У крупной покупки видны дата, исходная сумма, связанные возвраты и итоговая стоимость.
 Начальный порог до возврата — 25 000 ₽. Его можно изменить для всей

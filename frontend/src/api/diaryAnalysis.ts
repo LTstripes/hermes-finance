@@ -139,6 +139,12 @@ export type DiaryLine = {
   edit: Mark;
   recurring_hint: boolean;
   suggestions: string[];
+  refund_candidates?: {
+    ref: string;
+    reason: "merchant" | "category_amount" | "category_date";
+    available: string;
+    after: string;
+  }[];
 };
 type Dimension = { name: string; count: number; amount: string; refunds: string };
 export type Life = {
