@@ -75,7 +75,7 @@ def _receipt(month, item, op, frequencies):
 
 
 class AnalysisId(str):
-    """A server-generated revision or one-use identifier, never a source string."""
+    """A generated identifier or normalized ISO date, never a source string."""
 
 
 class AnalysisRubles(str):
@@ -92,7 +92,7 @@ def _sum(rows):
 
 
 def _ref(row):
-    return row["month"] + ":" + row["ref"]
+    return AnalysisId(row["month"] + ":" + row["ref"])
 
 
 def _refund_problem(purchase, claims):
@@ -378,7 +378,7 @@ class LifeLedger:
                 source=item["source"],
                 operation_id=None if report else item["id"],
                 entry_id=item["id"] if report else None,
-                date=item["date"].isoformat() if item["date"] else None,
+                date=AnalysisId(item["date"].isoformat()) if item["date"] else None,
                 value=value,
                 description=title,
                 base_category=item["category_name"],
@@ -707,7 +707,7 @@ class LifeLedger:
                     date=r["date"],
                     group=r["group"],
                     category=r["category"],
-                    amount=rub(r["value"]),
+                    amount=AnalysisRubles(r["value"]),
                 )
                 for r in reversed(list(self.receipts.values()))
                 if r["value"] > 0 and not r["pending"] and r["month"] <= key

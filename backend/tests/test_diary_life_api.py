@@ -407,7 +407,10 @@ def test_coverage_zero_refunds_and_competing_purchases_keep_their_dates(db):
                     s,
                     csv_file(
                         bank_row(
-                            operationDate=day, transactionDate=day, category="Между своими счетами"
+                            operationDate=day,
+                            transactionDate=day,
+                            category="Между своими счетами",
+                            cardNumber="2030",
                         )
                     ),
                     month=f"2030-{n}",
@@ -454,7 +457,10 @@ def test_coverage_zero_refunds_and_competing_purchases_keep_their_dates(db):
         save(client, ref="e1", cadence="regular")
         save(client, ref="e2", cadence="regular", event="Поездка")
         assert get(client, COVERAGE)["totals"]["unknown"] == "-199.00"
-        choices = get(client)["editor"]["rows"][2]
+        editor = get(client)["editor"]
+        assert editor["purchases"][0]["date"] == "2030-10-01"
+        assert editor["purchases"][0]["ref"] == MONTH + ":e2"
+        choices = editor["rows"][2]
         assert choices["edit"]["refund_of"] is None
         assert {c["ref"] for c in choices["refund_candidates"]} == {MONTH + ":e1", MONTH + ":e2"}
         save(client, ref="e3", refund_of=MONTH + ":e1")
