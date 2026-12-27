@@ -6,6 +6,7 @@ from decimal import ROUND_HALF_UP, Decimal, localcontext
 from hermes_finance.services.clean_purchase_returns import (
     _allocate,
     _fifo_purchase_price_contributions,
+    _matched_bond_cost,
     _observed_purchase_facts,
     purchase_identity,
 )
@@ -18,6 +19,8 @@ def _fee(event):
     if event.kind == "REDEMPTION":
         return 0
     fee = event.commission_kopecks
+    if _matched_bond_cost(event):
+        return fee
     if not event.current or not event.counted or event.reason_codes or fee is None or fee < 0:
         return None
     links = [leg for leg in event.cash_legs if leg.role == "commission"]
@@ -28,12 +31,22 @@ def _fee(event):
 
 def _sales(disposals):
     consumed = defaultdict(list)
-    for event, parts in disposals:
+    for fills, parts in disposals:
         keys, quantities = zip(*parts, strict=True)
-        fee = _fee(event)
+        fees = [_fee(event) for event in fills]
+        fee = sum(fees) if None not in fees else None
+        if fee is not None and len(fills) > 1 and len(parts) > 1:
+            # A common fee per unit may differ only by rounding a fill to
+            # kopecks. Never pool different tariffs across purchase lots.
+            units = sum(quantities)
+            if any(
+                abs(item * units + fee * event.quantity_delta) >= units
+                for item, event in zip(fees, fills, strict=True)
+            ):
+                fee = None
         shares = _allocate(fee, quantities, keys) if fee is not None else [None] * len(parts)
         for (key, q), share in zip(parts, shares, strict=True):
-            consumed[purchase_identity(key)].append((event.depository_settlement_date, q, share))
+            consumed[purchase_identity(key)].append((fills[0].depository_settlement_date, q, share))
     return consumed
 
 

@@ -1157,6 +1157,88 @@ def _reviewed_dividend(tmp_path, *, unit=1000, dates=("2028-02-01",)):
     return dividend_terms(path)
 
 
+def _concurrent_fills():
+    first, last = date(2028, 1, 3), date(2028, 1, 17)
+    return [
+        replace(
+            buy(key, price * abs(units), str(units), day),
+            native_identity=key,
+            trade_time=f"{day}T10:00:00",
+            kind="BUY" if units > 0 else "SELL",
+            unit_price=Decimal(price) / 100,
+            commission_kopecks=fee,
+            accrued_interest_kopecks=0,
+        )
+        for key, day, units, price, fee in (
+            ("a", first, 2, 1000, 5),
+            ("b", first, 1, 1000, 3),
+            ("x", last, -1, 1200, 3),
+            ("y", last, -2, 1200, 5),
+        )
+    ]
+
+
+def test_card_one_fully_matched_exit_conserves_all_fills_and_fees(monkeypatch):
+    events = _concurrent_fills()
+    analysis = holding_analysis(events, quantity="0", closing=0)
+    rows = _purchase_card(monkeypatch, analysis)
+    assert [r["sale_proceeds_kopecks"] for r in rows] == ["2400", "1200"]
+    assert [r["price_result_kopecks"] for r in rows] == ["400", "200"]
+    clean = project_clean_analysis(analysis, ISIN, instrument_type="stock")
+    legacy = clean_purchase_price_contributions(analysis, clean, ISIN, instrument_type="stock")
+    assert all(r["price_result_kopecks"] is None and "total" not in r for r in legacy)
+    assert [r["total"]["sell_fee_kopecks"] for r in rows] == ["5", "3"]
+    assert [r["total"]["result_kopecks"] for r in rows] == ["390", "194"]
+    assert rows == _purchase_card(
+        monkeypatch, holding_analysis(reversed(events), quantity="0", closing=0)
+    )
+    # A supplied empty batch is conclusive. No per-issue query is allowed.
+    from hermes_finance.services import purchase_rights, purchase_totals
+
+    monkeypatch.setattr(purchase_rights, "_cash_rows", lambda *a, **kw: pytest.fail("extra read"))
+    link = {"status": "linked", "source_account_id": "synthetic", "financial_account_id": 7}
+    assert (
+        purchase_totals.card_purchases(
+            None, analysis, clean, ISIN, "stock", link, (), (), cash_rows=[]
+        )
+        == rows
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        dict(native_trade_amount_kopecks=2401),
+        dict(unit_price=Decimal("12.01")),
+        dict(trade_time=None),
+        dict(depository_settlement_date=date(2028, 1, 18)),
+        dict(cash_settlement_date=date(2028, 1, 18)),
+        dict(commission_kopecks=20),
+        dict(commission_kopecks=None),
+        dict(native_identity=None),
+        dict(native_source_account="other"),
+        dict(native_identity="x"),
+    ],
+)
+def test_card_simultaneous_fills_do_not_hide_ambiguities(monkeypatch, change):
+    events = _concurrent_fills()
+    events[-1] = replace(events[-1], **change)
+    rows = _purchase_card(monkeypatch, holding_analysis(events, quantity="0", closing=0))
+    assert rows and all(row["total"]["result_kopecks"] is None for row in rows)
+
+
+def test_card_simultaneous_fills_cannot_be_pooled_for_partial_exit(monkeypatch):
+    events = _concurrent_fills()
+    events[-1] = replace(
+        events[-1],
+        quantity_delta=Decimal(-1),
+        native_trade_amount_kopecks=1200,
+        commission_kopecks=3,
+    )
+    rows = _purchase_card(monkeypatch, holding_analysis(events))
+    assert rows and all(row["total"]["result_kopecks"] is None for row in rows)
+
+
 def test_card_totals_fifo_net_cash_fees_and_rights_use_actual_delivery(monkeypatch, tmp_path):
     first = date(2028, 1, 3)
     cutoff = date(2028, 1, 15)
@@ -2890,6 +2972,48 @@ def test_blank_nkd_keeps_the_statement_total():
     assert trade_amount_with_nkd(event) == 102050
     assert cost_only_trade(event)
     assert calc((event,)).buys.value == 102050
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["ok", "synthetic", "missing_fee", "fee_conflict", "duplicate", "delayed", "missing_link"],
+)
+def test_blank_nkd_purchase_cost_requires_independent_total_and_fee(monkeypatch, change):
+    price = CashLeg("principal", DAY, -98010, 98010, ("paid",), "paid")
+    fee = CashLeg("commission", DAY, -150, 150, ("fee",), "fee")
+    if change == "synthetic":
+        price = replace(price, ownership="trade:11:principal")
+    if change == "fee_conflict":
+        fee = CashLeg("commission", DAY, -155, 155, ("fee",), "fee")
+    if change == "duplicate":
+        fee = replace(fee, ownership=price.ownership)
+    if change == "delayed":
+        fee = replace(fee, date=DAY + timedelta(days=1))
+    event = blank_nkd_trade(
+        isin=ISIN,
+        unit_price=Decimal("98.01"),
+        native_trade_amount_kopecks=98010,
+        commission_kopecks=150,
+        attribution_basis=None if change == "missing_link" else "matched_money",
+        cash_legs=(price,) if change == "missing_fee" else (price, fee),
+    )
+    analysis = holding_analysis([event], days=850, closing=100000)
+    (row,) = _purchase_card(monkeypatch, analysis, kind="bond")
+    if change == "ok":
+        assert row["total"]["buy_fee_kopecks"] == "150"
+        assert row["price_result_kopecks"] == "1990"
+        clean = project_clean_analysis(analysis, ISIN, instrument_type="bond")
+        (legacy,) = clean_purchase_price_contributions(
+            analysis, clean, ISIN, instrument_type="bond"
+        )
+        assert "purchase_nkd_basis_unknown" in legacy["reason_codes"]
+        assert legacy["price_result_kopecks"] == row["price_result_kopecks"]
+        assert row["total"]["result_kopecks"] == "1840"
+        assert "purchase_nkd_basis_unknown" not in row["reason_codes"]
+        assert event.accrued_interest_kopecks is None
+    else:
+        assert row["total"]["result_kopecks"] is None
+        assert "purchase_nkd_basis_unknown" in row["reason_codes"]
 
 
 @pytest.mark.parametrize(
