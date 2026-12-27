@@ -232,19 +232,22 @@ export function ReturnsInstrumentCard({
         ).map((event) => ({ account: account.label, scope: account.scope, event })),
       )
       .sort((a, b) => (b.event.event_date ?? "").localeCompare(a.event.event_date ?? "")) ?? [];
-  // The count and subtotal always refer to the cash legs in this table.
-  const listed = payouts.reduce<bigint | null>((sum, { event }) => {
-    const value = event.net_payout_kopecks;
-    if (
-      sum === null ||
-      value === null ||
-      (typeof value === "number" && !Number.isSafeInteger(value)) ||
-      !/^-?\d+$/.test(String(value))
-    )
-      return null;
-    return sum + BigInt(value);
-  }, 0n);
+  // The producer must permit a total before we can compare it with these legs.
   const calculated = data ? exactKopecks(data.summary.payouts) : null;
+  const listed = payouts.reduce<bigint | null>(
+    (sum, { event }) => {
+      const value = event.net_payout_kopecks;
+      if (
+        sum === null ||
+        value === null ||
+        (typeof value === "number" && !Number.isSafeInteger(value)) ||
+        !/^-?\d+$/.test(String(value))
+      )
+        return null;
+      return sum + BigInt(value);
+    },
+    calculated === null ? null : 0n,
+  );
   // Caveats of the shown total are explained once beside it; rows below do not repeat them.
   const shownCaveats = new Set(data?.summary.pnl.reason_codes ?? []);
   const partialTotal = data
@@ -294,6 +297,14 @@ export function ReturnsInstrumentCard({
   const singleClean = data?.accounts.length === 1 ? data.accounts[0].clean : null;
   const history = singleClean?.historical_result;
   const historyLead = history && singleClean.pnl.value === null ? history : null;
+  const payoutsOnly =
+    !historyLead &&
+    data?.aggregate?.pnl.value == null &&
+    singleClean?.pnl.value === null &&
+    singleClean.valuation_and_trades.value === null &&
+    singleClean.known_result.value !== null &&
+    singleClean.known_result.value === singleClean.payouts.value &&
+    data?.summary.pnl.value === singleClean.known_result.value;
   const Heading = standalone ? "h1" : "h2";
   return (
     <section className={styles.page} aria-label={`Карточка инструмента ${isin}`}>
@@ -385,7 +396,9 @@ export function ReturnsInstrumentCard({
                   <h2 className={sheet.eyebrow}>
                     {historyLead
                       ? "Закрытая позиция · известный результат"
-                      : "Результат за всю историю"}
+                      : payoutsOnly
+                        ? "Выплаты за доступные даты"
+                        : "Результат за всю историю"}
                   </h2>
                   {historyLead ? (
                     <strong className={sheet.hero}>
@@ -480,10 +493,17 @@ export function ReturnsInstrumentCard({
                         </small>
                       )}
                   </div>
-                  {partialTotal && !primaryCaveats.length && (
+                  {payoutsOnly ? (
                     <p className={styles.caveat}>
-                      В сумму входят только рассчитанные составляющие. Это не полный итог.
+                      Переоценка недоступна. Прибыль или убыток за период неизвестны.
                     </p>
+                  ) : (
+                    partialTotal &&
+                    !primaryCaveats.length && (
+                      <p className={styles.caveat}>
+                        В сумму входят только рассчитанные составляющие. Это не полный итог.
+                      </p>
+                    )
                   )}
                   <div className={styles.caveatGroup}>
                     {data.summary.pnl.value === null && (
@@ -1115,10 +1135,17 @@ export function ReturnsInstrumentCard({
                 Выплаты · {payouts.length}
                 {listed !== null && ` · ${money(listed.toString())}`}
               </summary>
-              <p>
-                Выплаты по выпискам за показанную историю владения. За выбранный период и по
-                подтверждённым зачислениям суммы могут отличаться.
-              </p>
+              {calculated === null ? (
+                <p>
+                  Общая сумма выплат не подтверждена. Строки выписок могут пересекаться или
+                  относиться к разным периодам.
+                </p>
+              ) : (
+                <p>
+                  Выплаты по выпискам за показанную историю владения. За выбранный период и по
+                  подтверждённым зачислениям суммы могут отличаться.
+                </p>
+              )}
               {listed !== null && calculated !== null && listed !== calculated && (
                 <p>
                   В расчёте выплат {money(calculated.toString())}. Разница с суммой строк{" "}

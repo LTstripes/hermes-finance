@@ -1362,6 +1362,51 @@ test("missing NKD and mismatched credited amounts prevent an affirmative check",
   expect(check).not.toHaveTextContent("сходятся до копейки");
 });
 
+test("unconfirmed payout aggregate keeps both statement rows without summing possible duplicates", async () => {
+  const card = instrumentCardFixture();
+  card.summary.payouts.value = null;
+  for (const account of card.accounts) {
+    if (!account.detail) throw new Error("missing detail");
+    account.detail.credited_payouts = [
+      {
+        event_key: "coupon/0",
+        kind: "COUPON",
+        event_date: "2030-04-30",
+        net_payout_kopecks: "125",
+      },
+    ];
+  }
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => response(card)),
+  );
+  setup("/v2/returns/instrument/RU000A000002");
+  const title = await screen.findByText(/^Выплаты ·/);
+  expect(title).toHaveTextContent(/^Выплаты · 2$/);
+  fireEvent.click(title);
+  expect(screen.getByText(/Общая сумма выплат не подтверждена/)).toBeVisible();
+  const table = within(screen.getByRole("table", { name: "Выплаты инструмента" }));
+  expect(table.getAllByText("1,25 ₽")).toHaveLength(2);
+});
+
+test("single-account coupon without price evidence is labelled as a payout", async () => {
+  const card = instrumentCardFixture();
+  const clean = card.accounts[0].clean;
+  if (!clean) throw new Error("missing clean");
+  clean.valuation_and_trades.value = clean.pnl.value = null;
+  clean.known_result.status = "partial";
+  clean.coupons.value = clean.payouts.value = clean.known_result.value = "12000";
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => response(card)),
+  );
+  setup("/v2/returns/instrument/RU000A000002?detail_scope=source%3ASYNTH-A");
+  const heading = await screen.findByRole("heading", { name: "Выплаты за доступные даты" });
+  expect(heading.closest("section")).toHaveTextContent("+120 ₽");
+  expect(heading.closest("section")).toHaveTextContent("Переоценка недоступна");
+  expect(screen.queryByRole("heading", { name: "Результат за всю историю" })).toBeNull();
+});
+
 test("unknown and genuine zero payout are not confused", async () => {
   const card = instrumentCardFixture();
   const clean = card.accounts[0].clean;
