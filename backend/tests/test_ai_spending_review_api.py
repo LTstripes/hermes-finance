@@ -893,6 +893,80 @@ def test_salary_sources_distinguish_payroll_from_bank(net, tax, tax_state, bank,
     assert _payroll_basis(facts) == expected
 
 
+def test_payroll_read_matches_both_reports_and_planner_even_when_the_bank_agrees(db):
+    from _statement_pdf import build_text_pdf
+
+    from hermes_finance.services.incomes import create_income_entry
+
+    with db.session_factory() as session:
+        month = create_reporting_month(session, year=2030, month=1, snapshot_date=date(2030, 1, 31))
+        create_income_entry(
+            session,
+            reporting_month_id=month.id,
+            income_type="salary",
+            name="Synthetic",
+            gross_amount="1050",
+            net_amount="1000",
+            tax_amount="1050.01",
+        )
+        lines = [
+            "СберБанк Онлайн",
+            "Выписка по платёжному счёту",
+            "Валюта Российский рубль",
+            "За период 01.01.2030 — 31.01.2030",
+            "Номер счёта 00000 000 0 0000 0000000",
+            "Остаток на 01.01.2030 0,00",
+            "Пополнение 1 150,00",
+            "Списание 0,00",
+            "Остаток на 31.01.2030 1 150,00",
+            "В валюте счёта",
+            "25.01.2030 10:00 Прочие операции +150,00 1 150,00",
+            "25.01.2030 123000 Премия. Операция по счету ****0000",
+            "21.01.2030 10:00 Прочие операции +100,00 1 000,00",
+            "21.01.2030 123001 Аванс по заработной плате. Операция по счету ****0000",
+            "10.01.2030 10:00 Прочие операции +200,00 900,00",
+            "10.01.2030 123002 Отпускные. Операция по счету ****0000",
+            "07.01.2030 10:00 Прочие операции +700,00 700,00",
+            "07.01.2030 123003 Заработная плата. Операция по счету ****0000",
+            "Дата формирования документа 01.02.2030",
+        ]
+        pdf = build_text_pdf([[(25, 800 - i * 20, line) for i, line in enumerate(lines)]])
+        upload(session, pdf, source="sber_pdf", month="2030-01")
+        month.status = "closed"
+        session.commit()
+        mid = month.id
+    with TestClient(create_app(db)) as client, _forbid_sql_writes(db.engine):
+        data = client.get(f"/api/incomes/payroll/{mid}").json()
+        assert data["payroll_check"] == "withheld_exceeds_gross"
+        assert data["salary_net_basis"] == "bank_total_matches"
+        assert data["bank_salary"] == "1000.00"
+        assert data["credits"] == [
+            dict(kind="salary", day="2030-01-07", amount="700.00"),
+            dict(kind="vacation", day="2030-01-10", amount="200.00"),
+            dict(kind="advance", day="2030-01-21", amount="100.00"),
+            dict(kind="bonus", day="2030-01-25", amount="150.00"),
+        ]
+        assert data["year_basis"] == "needs_review"
+        assert data["withheld"]["amount"] == "1050.01"
+        assert data["estimated_tax"] == "136.50"
+        assert data["rates_bps"] == [1300]
+        planner = client.get(f"/api/tax-iis-planner?reporting_month_id={mid}").json()
+        assert planner["salary_tax"]["taxable_gross_ytd"]["amount"] == data["gross"]["amount"]
+        assert data["gross"]["amount"] == "1050.00"
+        financial, spending = _read_zip(client.get("/api/export/ai-reviews/zip"))
+        (point,) = financial["sections"]["historical_dynamics"]["data"]["history"]
+        for field in ("payroll_check", "salary_net_basis"):
+            assert point[field] == data[field]
+        evidence = financial["expense_reconciliation"]["months"][0]["analysis"]["financial"]
+        for field in ("gross", "withheld", "net"):
+            assert evidence[field] == data[field]
+        assert evidence["estimated_tax"]["amount"] == data["estimated_tax"]
+        assert evidence["cash_flow"]["income"]["salary"]["used"] == "1000.00"
+        assert spending["months"][0]["statement_income"] == {
+            row["kind"]: row["amount"] for row in data["credits"]
+        }
+
+
 def test_monthly_income_details_distinguish_inclusion_posting_and_cashback_candidates(db):
     from hermes_finance.services.incomes import create_income_entry
 

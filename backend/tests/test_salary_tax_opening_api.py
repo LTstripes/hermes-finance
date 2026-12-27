@@ -79,6 +79,64 @@ def test_opening_context_rejects_nonzero_january_baseline(client: TestClient) ->
     assert "opening taxable gross must be zero" in response.json()["error"]["message"]
 
 
+@pytest.mark.parametrize(
+    "origin, state, check",
+    [
+        ("saved_actual_v1", "zero", "aligned"),
+        (None, "ambiguous_zero", "unverified"),
+        ("clone_template_v1", "missing", "unavailable"),
+    ],
+)
+def test_payroll_zero_provenance_and_opening_context(client, origin, state, check):
+    with client.app.state.database.session_factory() as session:
+        january = create_reporting_month(
+            session, year=2031, month=1, snapshot_date=date(2031, 1, 31)
+        )
+        february = create_reporting_month(
+            session, year=2031, month=2, snapshot_date=date(2031, 2, 28)
+        )
+        session.add(
+            IncomeEntry(
+                reporting_month_id=january.id,
+                income_type="salary",
+                name="Synthetic",
+                gross_amount_kopecks=10000,
+                tax_amount_kopecks=0,
+                net_amount_kopecks=10000,
+                actual_fact_origin=null() if origin is None else origin,
+            )
+        )
+        january.status = "closed"
+        session.commit()
+        create_income_entry(
+            session,
+            reporting_month_id=february.id,
+            income_type=IncomeType.SALARY,
+            name="Synthetic",
+            gross_amount="100",
+            tax_amount="13",
+            net_amount="87",
+        )
+        jan, feb = january.id, february.id
+    data = client.get(f"/api/incomes/payroll/{jan}").json()
+    assert data["withheld"]["state"] == state and data["payroll_check"] == check
+    assert data["withheld"]["amount"] == (None if state == "missing" else "0.00")
+    assert data["estimated_tax"] == (None if state == "missing" else "13.00")
+    assert data["bank_salary"] is data["credits"] is None
+    current = client.get(f"/api/incomes/payroll/{feb}").json()
+    assert (
+        current["year_basis"]
+        == {"zero": "salary_only", "ambiguous_zero": "needs_review", "missing": "history_gap"}[
+            state
+        ]
+    )
+    with client.app.state.database.session_factory() as session:
+        upsert_salary_tax_year_context(
+            session, tax_year=2031, effective_from_month=2, opening_taxable_gross="100"
+        )
+    assert client.get(f"/api/incomes/payroll/{feb}").json()["year_basis"] == "salary_only"
+
+
 def test_salary_tax_incomplete_error_has_contract_code(client: TestClient) -> None:
     month = client.post(
         "/api/months",
@@ -101,6 +159,12 @@ def test_salary_tax_incomplete_error_has_contract_code(client: TestClient) -> No
 
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "salary_tax_history_incomplete"
+    payroll = client.get(f"/api/incomes/payroll/{month['id']}").json()
+    assert payroll["year_basis"] == "history_gap"
+    assert payroll["estimated_tax"] is payroll["estimated_net"] is None
+    assert payroll["rates_bps"] == []
+    assert payroll["net"]["amount"] == "100000.00"
+    assert payroll["withheld"]["state"] == "zero"
 
 
 @pytest.mark.parametrize(

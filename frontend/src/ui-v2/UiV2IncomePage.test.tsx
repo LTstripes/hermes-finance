@@ -1,4 +1,5 @@
 import { incomeSeriesFixture } from "../test/totalIncomeFixture";
+import { payrollFixture } from "../test/monthSalaryTaxFixtures";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -224,6 +225,8 @@ function setup(path = "/v2/income") {
       if (url.pathname === "/api/months") {
         data = state.months;
         failed = state.monthsError;
+      } else if (url.pathname.startsWith("/api/incomes/payroll/")) {
+        data = payrollFixture(Number(url.pathname.split("/").at(-1)));
       } else if (url.pathname === "/api/months/91/income-plan-overview") {
         expect(url.searchParams.get("forecast_version")).toBe("v1");
         data = { summary: state.summary, ladder: state.ladder };
@@ -584,6 +587,9 @@ describe("UI v2 Income and plans", () => {
 
     expect(await screen.findByRole("heading", { name: "Доходы" })).toBeVisible();
     await screen.findByTestId("income-average");
+    expect(await screen.findByRole("region", { name: "Налог на зарплату" })).toHaveTextContent(
+      "Удержано по записи 14 000,01 ₽",
+    );
     const headlines = screen.getByRole("region", { name: "Главные показатели дохода" });
     expect(within(headlines).getByRole("button", { name: /Доход в месяц/ })).toHaveTextContent(
       "Среднее за 4 из 12 мес.",

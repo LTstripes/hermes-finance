@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -18,6 +19,7 @@ from hermes_finance.services.incomes import (
     replace_salary_entry,
     update_income_entry,
 )
+from hermes_finance.services.payroll import read_payroll
 from hermes_finance.services.sber_income import CreditKind, sber_credits
 
 router = APIRouter(prefix="/api/incomes", tags=["incomes"])
@@ -124,6 +126,40 @@ def list_incomes(
         entry for entry in list_income_entries(session) if entry.reporting_month_id == month_id
     ]
     return [_response(entry) for entry in entries]
+
+
+class PayrollFact(BaseModel):
+    amount: str | None
+    state: Literal["missing", "ambiguous_zero", "partial", "recorded", "zero"]
+    source: Literal["salary_rows"]
+
+
+class PayrollCredit(BaseModel):
+    kind: CreditKind
+    day: date
+    amount: str
+
+
+class PayrollResponse(BaseModel):
+    reporting_month_id: int
+    gross: PayrollFact
+    withheld: PayrollFact
+    net: PayrollFact
+    bank_salary: str | None
+    credits: list[PayrollCredit] | None
+    salary_net_basis: Literal["unavailable", "report_only", "bank_total_matches", "bank_differs"]
+    payroll_check: Literal[
+        "withheld_exceeds_gross", "components_conflict", "aligned", "unverified", "unavailable"
+    ]
+    estimated_tax: str | None
+    estimated_net: str | None
+    rates_bps: list[int]
+    year_basis: Literal["history_gap", "needs_review", "salary_only"]
+
+
+@router.get("/payroll/{month_id}", response_model=PayrollResponse)
+def payroll(month_id: int, session: Session = Depends(session_for_request)):
+    return read_payroll(session, month_id)
 
 
 class SberCreditResponse(BaseModel):

@@ -1,4 +1,5 @@
 import { incomeSeriesFixture } from "../src/test/totalIncomeFixture";
+import { payrollFixture } from "../src/test/monthSalaryTaxFixtures";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -423,6 +424,8 @@ async function installIncomeApi(page: Page, scene: IncomeScene = "normal") {
           : scene === "first-closed"
             ? [uiV2Months[0], uiV2Months[1]]
             : uiV2Months;
+    } else if (url.pathname.startsWith("/api/incomes/payroll/")) {
+      json = payrollFixture(Number(url.pathname.split("/").at(-1)));
     } else if (url.pathname === "/api/months/91/income-plan-overview") {
       expect(url.searchParams.get("forecast_version")).toBe("v1");
       json = { summary: state.summary, ladder: state.ladder };

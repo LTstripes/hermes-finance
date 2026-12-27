@@ -583,7 +583,7 @@ export default function UiV2ReportPage() {
           {CURRENT_METHODOLOGY_CAVEAT}
         </p>
         <ReportValues point={position.point} />
-        <MonthSalaryTax key={month.id} monthId={month.id} report />
+        <MonthSalaryTax key={month.id} monthId={month.id} view="report" />
         <Link to={`/v2/close?month=${month.id}&panel=close#diary-close`}>
           Сверить с дневником и проверить изменение капитала →
         </Link>

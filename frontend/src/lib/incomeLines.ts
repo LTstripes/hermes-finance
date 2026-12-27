@@ -73,8 +73,6 @@ type SalaryLine = {
   gross: string;
   actualNet: string;
   existing?: IncomeEntry;
-  /** Last known calculated tax from summary — stored on entry for bookkeeping only. */
-  calculatedTax?: string;
 };
 
 export async function upsertSalaryLine(monthId: number, line: SalaryLine): Promise<void> {
@@ -90,14 +88,10 @@ export async function upsertSalaryLine(monthId: number, line: SalaryLine): Promi
 
   const gross = rub(isBlankMoney(line.gross) ? "0" : line.gross);
   const net = rub(isBlankMoney(line.actualNet) ? "0" : line.actualNet);
-  const tax =
-    line.calculatedTax && !isBlankMoney(line.calculatedTax)
-      ? rub(line.calculatedTax)
-      : (line.existing?.tax_amount ?? zero);
-
   await replaceSalaryIncome(monthId, {
     gross_amount: gross,
-    tax_amount: tax,
+    // The estimate belongs to the previous read. It is never payroll evidence.
+    tax_amount: line.existing?.tax_amount ?? zero,
     net_amount: net,
   });
 }

@@ -61,13 +61,12 @@ describe("salary income helpers", () => {
     );
   });
 
-  it("preserves aggregated stored tax when calculated tax is temporarily unavailable", async () => {
+  it("preserves aggregated stored tax while changing the recorded pay", async () => {
     const aggregate = findIncome([existingSalary, duplicateSalary], "salary");
     await upsertSalaryLine(7, {
       gross: "260000.00",
       actualNet: "225000.00",
       existing: aggregate,
-      calculatedTax: "",
     });
 
     expect(replaceSalaryIncomeMock).toHaveBeenCalledWith(7, {
@@ -79,11 +78,10 @@ describe("salary income helpers", () => {
     expect(createIncomeMock).not.toHaveBeenCalled();
   });
 
-  it("uses zero tax for a new salary row until calculation becomes available", async () => {
+  it("keeps the initial stored zero for a new salary row without inferring tax", async () => {
     await upsertSalaryLine(7, {
       gross: "210000.00",
       actualNet: "180000.00",
-      calculatedTax: "",
     });
 
     expect(replaceSalaryIncomeMock).toHaveBeenCalledWith(7, {
@@ -100,7 +98,6 @@ describe("salary income helpers", () => {
       gross: "",
       actualNet: "",
       existing: existingSalary,
-      calculatedTax: "26000.00",
     });
 
     expect(replaceSalaryIncomeMock).toHaveBeenCalledWith(7, {

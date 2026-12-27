@@ -40,18 +40,14 @@ import {
   uiV2Months,
 } from "../src/test/uiV2Fixtures";
 import { fulfillMonthPlate, syntheticApiResponse } from "./visual-fixtures";
-import { salaryFixture } from "../src/test/monthSalaryTaxFixtures";
+import { payrollFixture } from "../src/test/monthSalaryTaxFixtures";
 
 async function fulfillSalaryRead(route: import("@playwright/test").Route) {
   const url = new URL(route.request().url());
-  const summary = url.pathname.match(/^\/api\/months\/(\d+)\/summary$/);
+  const payroll = url.pathname.match(/^\/api\/incomes\/payroll\/(\d+)$/);
   if (route.request().method() !== "GET") return false;
-  if (summary) {
-    await route.fulfill({ json: salaryFixture(Number(summary[1])).summary });
-    return true;
-  }
-  if (url.pathname === "/api/incomes") {
-    await route.fulfill({ json: [salaryFixture(Number(url.searchParams.get("month_id"))).salary] });
+  if (payroll) {
+    await route.fulfill({ json: payrollFixture(Number(payroll[1])) });
     return true;
   }
   return false;
@@ -2916,15 +2912,17 @@ test("ui-v2 salary tax in month and closed report fits desktop and mobile @viewp
       if (report) await installReportsApi(page, "report");
       else await installCloseApi(page);
       const monthId = report ? uiV2CapitalPreviousMonthId : 12;
-      const fixture = salaryFixture(monthId);
-      fixture.summary.salary_actual_net = { amount: "87500.00", currency: "RUB" };
-      await page.route(`**/api/months/${monthId}/summary?*`, (route) =>
-        route.fulfill({ json: fixture.summary }),
+      const fixture = payrollFixture(monthId);
+      fixture.net.amount = "87500.00";
+      fixture.withheld.amount = "12500.00";
+      await page.route(`**/api/incomes/payroll/${monthId}`, (route) =>
+        route.fulfill({ json: fixture }),
       );
       await page.goto(report ? `/v2/reports/${monthId}` : `/v2/close?month=${monthId}`);
       const block = page.getByRole("region", { name: "Налог на зарплату" });
       await expect(block).toBeVisible();
       await expect(block).toContainText("До налога 100 000 ₽");
+      await expect(block).toContainText("Удержано по записи 12 500 ₽");
       await expect(block).toContainText("Расчётный налог (13% + 15%) 14 000,01 ₽");
       await expect(block).toContainText("На руки 87 500 ₽");
       await expect(block.getByText(/Выплата отличается/)).toHaveCount(1);

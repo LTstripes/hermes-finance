@@ -5,6 +5,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiClientError } from "../api/client";
+import { getPayroll } from "../api/payroll";
+import { payrollFixture } from "../test/monthSalaryTaxFixtures";
 import {
   createIncome,
   deleteIncome,
@@ -30,6 +32,7 @@ vi.mock("../api/incomes", () => ({
   replaceSalaryIncome: vi.fn(),
 }));
 vi.mock("../api/sberIncome", () => ({ listSberCredits: vi.fn() }));
+vi.mock("../api/payroll", () => ({ getPayroll: vi.fn() }));
 vi.mock("../api/summary", () => ({ getMonthSummary: vi.fn() }));
 
 const draft: ReportingMonth = {
@@ -123,6 +126,7 @@ let sequence: number;
 let summaryData: MonthSummary;
 
 beforeEach(() => {
+  vi.mocked(getPayroll).mockImplementation(async (id) => payrollFixture(id));
   vi.mocked(listSberCredits).mockReset().mockResolvedValue(null);
   store = [];
   sequence = 0;
@@ -351,7 +355,7 @@ describe("native month editor income leaf", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("creates missing lines with exact legacy payloads, confirms readback and reloads", async () => {
+  it("uses the initial zero instead of the old estimate on a new line and confirms readback", async () => {
     const first = renderSection();
     const section = await readySection();
     const user = userEvent.setup();
@@ -365,7 +369,7 @@ describe("native month editor income leaf", () => {
     ).toBeInTheDocument();
     expect(replaceSalaryIncome).toHaveBeenCalledWith(7, {
       gross_amount: money("100000.00"),
-      tax_amount: money("13000.00"),
+      tax_amount: money("0.00"),
       net_amount: money("87000.00"),
     });
     expect(createIncome).toHaveBeenCalledTimes(1);
@@ -432,7 +436,7 @@ describe("native month editor income leaf", () => {
         net_amount: money("0.00"),
       }),
     ];
-    summaryData = summaryFixture({ tax: "11700.00", calculatedNet: "78300.00" });
+    summaryData = summaryFixture({ tax: "12200.00", calculatedNet: "77800.00" });
 
     const { onDirty } = renderSection();
     const section = await readySection();
@@ -447,11 +451,8 @@ describe("native month editor income leaf", () => {
     expect(
       await within(section).findByText("Доходы сохранены и подтверждены."),
     ).toBeInTheDocument();
-    expect(replaceSalaryIncome).toHaveBeenCalledWith(7, {
-      gross_amount: money("90000.00"),
-      tax_amount: money("11700.00"),
-      net_amount: money("78300.00"),
-    });
+    expect(replaceSalaryIncome).not.toHaveBeenCalled();
+    expect(store.find((row) => row.id === 1)?.tax_amount).toEqual(money("11700.00"));
     expect(deleteIncome).toHaveBeenCalledTimes(2);
     expect(deleteIncome).toHaveBeenCalledWith(2);
     expect(deleteIncome).toHaveBeenCalledWith(3);
@@ -489,6 +490,42 @@ describe("native month editor income leaf", () => {
     expect(deleteIncome).not.toHaveBeenCalled();
     expect(within(section).queryByText("Доходы сохранены и подтверждены.")).not.toBeInTheDocument();
     expect(onDirty.mock.calls.at(-1)).toEqual(["income", true]);
+  });
+
+  it("keeps a conflicting saved withholding on an explicit salary edit and verifies it", async () => {
+    store = [
+      entry({
+        id: 1,
+        income_type: "salary",
+        gross_amount: money("100000.00"),
+        tax_amount: money("110000.01"),
+        net_amount: money("87000.00"),
+      }),
+      entry({
+        id: 2,
+        income_type: "bonus",
+        gross_amount: money("500.00"),
+        tax_amount: money("65.00"),
+        net_amount: money("435.00"),
+      }),
+    ];
+    const payroll = payrollFixture(7);
+    payroll.payroll_check = "withheld_exceeds_gross";
+    payroll.withheld.amount = "110000.01";
+    vi.mocked(getPayroll).mockResolvedValue(payroll);
+    renderSection();
+    const section = await readySection();
+    expect(await within(section).findByText(/удержано больше/)).toBeVisible();
+    await userEvent.clear(within(section).getByLabelText("Фактическая зарплата после налогов"));
+    await editAndSave(section, "Фактическая зарплата после налогов", "89000");
+    expect(await within(section).findByText("Доходы сохранены и подтверждены.")).toBeVisible();
+    expect(replaceSalaryIncome).toHaveBeenCalledWith(7, {
+      gross_amount: money("100000.00"),
+      tax_amount: money("110000.01"),
+      net_amount: money("89000.00"),
+    });
+    expect(updateIncome).not.toHaveBeenCalled();
+    expect(store.find((row) => row.id === 2)?.tax_amount).toEqual(money("65.00"));
   });
 
   it("keeps a failed save visible without claiming success", async () => {
@@ -726,7 +763,9 @@ describe("native month editor income leaf", () => {
     const createdTypes = vi.mocked(createIncome).mock.calls.map(([payload]) => payload.income_type);
     expect(createdTypes).toEqual(["bonus", "side_income", "side_income"]);
     expect(createdTypes.filter((type) => type === "bonus")).toHaveLength(1);
-    expect(vi.mocked(updateIncome).mock.calls.map(([id]) => id)).toEqual([3]);
+    expect(vi.mocked(updateIncome).mock.calls.map(([id]) => id)).toEqual([
+      store.find((row) => row.income_type === "bonus")?.id,
+    ]);
     expect(store.filter((row) => row.income_type === "bonus")).toHaveLength(1);
     expect(store.filter((row) => row.income_type === "side_income")).toHaveLength(1);
   });
@@ -779,7 +818,9 @@ describe("native month editor income leaf", () => {
       .mocked(createIncome)
       .mock.calls.filter(([payload]) => payload.income_type === "bonus");
     expect(bonusCreates).toHaveLength(1);
-    expect(vi.mocked(updateIncome).mock.calls.map(([id]) => id)).toEqual([3]);
+    expect(vi.mocked(updateIncome).mock.calls.map(([id]) => id)).toEqual([
+      store.find((row) => row.income_type === "bonus")?.id,
+    ]);
     expect(store.filter((row) => row.income_type === "bonus")).toHaveLength(1);
     expect(within(section).queryByRole("alert")).not.toBeInTheDocument();
   });
@@ -804,6 +845,8 @@ describe("native month editor income leaf", () => {
       new ApiClientError(0, { code: "network_error", message: "reconcile down", details: [] }),
     );
     const user = userEvent.setup();
+    await user.clear(within(section).getByLabelText("Фактическая зарплата после налогов"));
+    await user.type(within(section).getByLabelText("Фактическая зарплата после налогов"), "87500");
     await user.type(within(section).getByLabelText("Премия"), "5000");
     await user.click(within(section).getByRole("button", { name: "Сохранить доходы" }));
 

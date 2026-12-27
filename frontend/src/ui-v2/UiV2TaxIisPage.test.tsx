@@ -6,6 +6,8 @@ import { MemoryRouter, Route, Routes, useLocation, useNavigationType } from "rea
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { listMonths } from "../api/months";
+import { getPayroll } from "../api/payroll";
+import { payrollFixture } from "../test/monthSalaryTaxFixtures";
 import { getTaxIisPlanner } from "../api/taxIisPlanner";
 import type { ReportingMonth, TaxIisPlanner } from "../api/types";
 import UiV2TaxIisPage from "./UiV2TaxIisPage";
@@ -14,6 +16,7 @@ import { uiV2TaxIisPath } from "./taxIisRoute";
 vi.mock("../api/months", () => ({
   listMonths: vi.fn(),
 }));
+vi.mock("../api/payroll", () => ({ getPayroll: vi.fn() }));
 
 vi.mock("../api/taxIisPlanner", () => ({
   getTaxIisPlanner: vi.fn(),
@@ -144,6 +147,7 @@ function renderTaxIisPage(initialEntry: string) {
 
 describe("UiV2TaxIisPage", () => {
   beforeEach(() => {
+    vi.mocked(getPayroll).mockImplementation(async (id) => payrollFixture(id));
     vi.mocked(listMonths).mockClear();
     vi.mocked(getTaxIisPlanner).mockClear();
     vi.mocked(listMonths).mockResolvedValue([month, nextMonth, draftMonth]);
@@ -151,6 +155,11 @@ describe("UiV2TaxIisPage", () => {
   });
 
   it("renders backend tax thresholds, source, as-of, IIS contributions and separate benefit statuses", async () => {
+    const payroll = payrollFixture(month.id);
+    payroll.year_basis = "needs_review";
+    payroll.payroll_check = "components_conflict";
+    payroll.withheld.amount = "8000.00";
+    vi.mocked(getPayroll).mockResolvedValueOnce(payroll);
     renderTaxIisPage("/v2/income/tax-iis?month=2");
 
     expect(await screen.findByRole("heading", { level: 1, name: "Доходы" })).toBeVisible();
@@ -159,6 +168,10 @@ describe("UiV2TaxIisPage", () => {
     );
     expect(screen.getByTestId("tax-iis-taxable-gross-ytd")).toHaveTextContent(/2\s500\s000/);
     expect(screen.getByTestId("tax-iis-marginal-rate")).toHaveTextContent("15%");
+    const record = await screen.findByRole("region", { name: "Налог на зарплату" });
+    expect(record).toHaveTextContent("Удержано по записи 8 000 ₽");
+    expect(record).toHaveTextContent("Расчётный налог (13% + 15%) 14 000,01 ₽");
+    expect(record).toHaveTextContent("Годовая база может быть неполной");
     expect(screen.getByTestId("tax-iis-marginal-bracket")).toHaveTextContent(
       /2\s400\s000.*5\s000\s000/,
     );

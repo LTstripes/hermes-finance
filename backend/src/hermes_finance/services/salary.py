@@ -49,6 +49,7 @@ class SalaryTaxSnapshot:
     calculated_tax_kopecks: int | None = None
     calculated_net_kopecks: int | None = None
     actual_net_kopecks: int = 0
+    rates_bps: tuple[int, ...] = ()
 
 
 def _salary_gross_for_month(session: Session, reporting_month_id: int) -> int:
@@ -210,6 +211,7 @@ def salary_tax_snapshot_for_month(session: Session, reporting_month_id: int) -> 
         calculated_tax_kopecks=result.tax_kopecks,
         calculated_net_kopecks=result.calculated_net_kopecks,
         actual_net_kopecks=actual_net_for_month(session, reporting_month_id).kopecks,
+        rates_bps=tuple(dict.fromkeys(part.rate_bps for part in result.parts)),
     )
 
 
