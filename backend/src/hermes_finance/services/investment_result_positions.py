@@ -286,7 +286,12 @@ def _archived(session, row, scope, inputs, start, end, disposals):
             session, scope.removeprefix("source:"), analysis.history_start, analysis.history_end
         )
     last = disposals[scope].get(row.isin)
-    return last is not None and last <= start
+    # A positive snapshot after disposal can predate this window and still veto the zero.
+    return (
+        last is not None
+        and last <= start
+        and (row.last_positive_on is None or row.last_positive_on < last)
+    )
 
 
 def _security(row, source, inputs, start, end, transfers):

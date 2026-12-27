@@ -856,6 +856,24 @@ def test_archived_only_after_proved_disposal_without_any_period_activity(databas
     assert snapshot(database) == before
 
 
+@pytest.mark.parametrize("held_in_may", [False, True])
+def test_later_snapshot_between_sale_and_window_vetoes_archival(database, held_in_may):
+    with database.session_factory() as session:
+        _accept(session, _xml([(9, "2", "200"), (10, "-2", "220")], closing=("0", "0")))
+        may = _month(session, 5)
+        if held_in_may:
+            _position(session, may)
+        may.status = _month(session, 6).status = _month(session, 7).status = "closed"
+        session.commit()
+    for month in (5, 6, 7):
+        save(database, month, stock=None, bond=None, trades=())
+    with TestClient(create_app(database)) as client:
+        (july,) = _read(client, 3, months=1)
+        (paper,) = july["instruments"]
+        assert paper["closed"] is (None if held_in_may else True)
+        assert paper["archived"] == (not held_in_may)
+
+
 @pytest.mark.parametrize("printed", [True, False])
 @pytest.mark.parametrize("case", ["balanced", "transfer", "deferred", "other_account"])
 def test_zero_to_zero_sale_requires_no_later_movement_for_current_and_archived_closure(
