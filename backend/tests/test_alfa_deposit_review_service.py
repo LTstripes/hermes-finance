@@ -164,6 +164,9 @@ def test_unverified_evidence_does_not_become_income_or_opening(merchant):
 
 
 def test_zero_rate_conflicts_and_reversal():
+    savings = movement(2, 100, SAVINGS, category="Накопления")
+    undo = movement(3, -100, "Сторно", category="Накопления")
+    assert review(savings, undo, deposit_type="savings").interest_kopecks is None
     zero = movement(2, 12, PAYOUT.replace("10.25", "0,00"))
     assert review(zero).rate_basis_points == 0
     other = movement(3, 27, PAYOUT)

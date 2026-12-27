@@ -473,7 +473,9 @@ function MonthAssetsBody({ context }: { context: MonthEditorContext }) {
 
   const emptyDeposits = depositRows.filter(
     (row) =>
-      normalizeMoneyInput(row.balance.amount) !== null && toKopecks(row.balance.amount) === 0n,
+      sameMoney(row.balance.amount, "0") &&
+      sameMoney(row.actual_interest_received.amount, "0") &&
+      sameMoney(row.expected_monthly_interest.amount, "0"),
   );
   const visibleDeposits = !showEmptyDeposits
     ? depositRows.filter((row) => !emptyDeposits.includes(row))
@@ -1289,6 +1291,13 @@ function MonthAssetsBody({ context }: { context: MonthEditorContext }) {
                           >
                             <Td data-label="Название">
                               {row.name}
+                              {sameMoney(row.balance.amount, "0") &&
+                                normalizeMoneyInput(row.actual_interest_received.amount) !== null &&
+                                toKopecks(row.actual_interest_received.amount) > 0n && (
+                                  <small className={styles.cashAccount}>
+                                    Проценты при нулевом остатке
+                                  </small>
+                                )}
                               <SavingContract
                                 key={row.id}
                                 data={
@@ -1659,8 +1668,9 @@ function MonthAssetsBody({ context }: { context: MonthEditorContext }) {
                   <details className="field-details">
                     <summary>О прогнозе процентов</summary>
                     <p>
-                      Прогноз и фактическое начисление показываются отдельно; прогноз не является
-                      обещанием выплаты.
+                      В «Получено» укажи проценты из выписки, в том числе при закрытии вклада. Для
+                      нового договора добавь отдельную строку. Возврат основной суммы и перенос уже
+                      учтённых процентов повторно в доход не входят.
                     </p>
                   </details>
                 </form>

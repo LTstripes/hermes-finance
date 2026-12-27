@@ -13,6 +13,7 @@ from sqlalchemy import select
 
 from hermes_finance.alfa_csv import parse_alfa_csv
 from hermes_finance.persistence import (
+    Account,
     AlfaSavingsLink,
     DepositSnapshot,
     ReportingMonth,
@@ -25,6 +26,7 @@ from hermes_finance.services.alfa_deposit_review import (
 )
 from hermes_finance.services.alfa_expense_review import review_recurring_expenses
 from hermes_finance.services.alfa_funding_review import broker_debit, review_alfa_funding
+from hermes_finance.services.alfa_interest_review import review_interest
 from hermes_finance.services.alfa_savings import _ACCOUNT_NUMBER
 from hermes_finance.services.spending_previews import PreviewStore
 from hermes_finance.spending_files import (
@@ -45,12 +47,14 @@ def _snapshots(session, month):
     return result
 
 
-def _deposits(session, rows, current, start, full, bindings, openings):
+def _deposits(session, rows, current, start, full, bindings, openings, certificate):
     # Line references are local to this file. Never match a stored account by its label.
     previous = session.scalar(
         select(ReportingMonth).filter_by(period_end=start - timedelta(days=1))
     )
     before, now = _snapshots(session, previous), _snapshots(session, current)
+    evidence = review_interest(rows, start, full, certificate)
+    types = dict(session.execute(select(Account.id, Account.account_type)).all())
     known = {r.source_key: r.account_id for r in session.scalars(select(AlfaSavingsLink))}
     groups = defaultdict(list)
     for row in rows:
@@ -109,6 +113,21 @@ def _deposits(session, rows, current, start, full, bindings, openings):
         item = dict(
             first_line=group[0].line,
             account_id=account,
+            account_type=types.get(account),
+            contracts=evidence[number],
+            snapshot_rows=[
+                dict(
+                    balance_kopecks=s.balance_kopecks,
+                    forecast_kopecks=s.expected_monthly_interest_kopecks,
+                    actual_kopecks=s.actual_interest_received_kopecks,
+                )
+                for s in sorted(saved, key=lambda row: row.id)
+            ],
+            balance_change_kopecks=(
+                sum(s.balance_kopecks for s in saved) - sum(s.balance_kopecks for s in prior)
+                if saved and prior
+                else None
+            ),
             signals=signals,
             statement_types=sorted(kinds),
             snapshot_types=sorted(stored),
@@ -128,7 +147,8 @@ def _deposits(session, rows, current, start, full, bindings, openings):
                 else None
             ),
             current_snapshot_type=curr.deposit_type if curr else None,
-            type_conflict=bool(stored and kinds and kinds != stored),
+            type_conflict=bool(stored and kinds and kinds != stored)
+            or bool(kinds and account and types.get(account) not in kinds),
         )
         if len(kinds) > 1 or len(prior) > 1 or len(saved) > 1 or not kinds and len(stored) != 1:
             result.append(dict(**item, review=None, needs_review=True))
@@ -154,6 +174,9 @@ def _deposits(session, rows, current, start, full, bindings, openings):
                 review=asdict(review),
                 needs_review=bool(
                     item["type_conflict"]
+                    or any(
+                        c["status"] in {"check_certificate", "incomplete"} for c in evidence[number]
+                    )
                     or not curr
                     or not account
                     or review.messages
@@ -168,6 +191,11 @@ def _deposits(session, rows, current, start, full, bindings, openings):
                     )
                 ),
                 snapshot_interest_kopecks=curr.actual_interest_received_kopecks if curr else None,
+                interest_difference_kopecks=(
+                    review.interest_kopecks - curr.actual_interest_received_kopecks
+                    if curr and review.interest_kopecks is not None
+                    else None
+                ),
             )
         )
     return result
@@ -231,6 +259,7 @@ def review(
     bindings=(),
     openings=(),
     confirmed_rollover=None,
+    certificate=(),
 ):
     scope = inspect_history_statement(statement, content)
     if scope.problem or not scope.month:
@@ -327,7 +356,9 @@ def review(
             "recurring": recurring,
         },
         unidentified_account_lines=unidentified,
-        deposits=_deposits(session, rows, current, start, complete, bindings, openings),
+        deposits=_deposits(
+            session, rows, current, start, complete, bindings, openings, certificate
+        ),
         rollover=_rollover(rows, start, openings, confirmed_rollover)
         if confirmed_rollover is not None
         else None,
@@ -343,6 +374,13 @@ def review_file(database: Path, statement: Path, **options):
         return review(session, statement.name, content, **options)
 
 
+def _unique_fields(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate document field")
+    return result
+
+
 def _named_rollover(stream):
     """Translate a single confirmed allocation to the existing reconciliation inputs."""
     fields = (
@@ -355,13 +393,7 @@ def _named_rollover(stream):
         "new_money_kopecks",
     )
 
-    def unique_fields(pairs):
-        result = dict(pairs)
-        if len(result) != len(pairs):
-            raise ValueError("duplicate allocation field")
-        return result
-
-    data = json.load(stream, object_pairs_hook=unique_fields)
+    data = json.load(stream, object_pairs_hook=_unique_fields)
     if not isinstance(data, dict) or data.keys() != set(fields):
         raise ValueError("expected one complete allocation")
     for name, value in data.items():
@@ -389,6 +421,11 @@ def main(argv=None):
     )
     parser.add_argument("--new-opening", type=int, action="append", default=[], metavar="LINE")
     parser.add_argument(
+        "--interest-certificate-json",
+        action="store_true",
+        help="Compare local certificate payments from stdin as a JSON list of line, paid_on and amount_kopecks. LINE identifies the contract in the CSV.",
+    )
+    parser.add_argument(
         "--confirmed-rollover",
         nargs=7,
         action="append",
@@ -404,6 +441,16 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         allocation = None
+        certificate = []
+        if args.interest_certificate_json:
+            if args.confirmed_rollover_json:
+                raise ValueError("stdin can carry only one document")
+            raw = sys.stdin.read(MAX_HISTORY_STATEMENT_BYTES + 1)
+            if len(raw) > MAX_HISTORY_STATEMENT_BYTES:
+                raise ValueError("oversized certificate")
+            certificate = json.loads(raw, object_pairs_hook=_unique_fields)
+            if not isinstance(certificate, list):
+                raise ValueError("expected a list of payments")
         if args.confirmed_rollover_json:
             if args.confirmed_rollover_json != 1 or args.confirmed_rollover:
                 raise ValueError("only one allocation is supported")
@@ -418,6 +465,7 @@ def main(argv=None):
             bindings=args.bind,
             openings=args.new_opening,
             confirmed_rollover=allocation,
+            certificate=certificate,
         )
         print(json.dumps(data, ensure_ascii=True))
     except Exception as exc:

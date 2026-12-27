@@ -404,6 +404,25 @@ describe("UiV2MonthAssetsSection", () => {
     expect(getCashTotal).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps interest visible on a zero balance next to a successor with the same name", async () => {
+    deposits = [
+      deposit,
+      {
+        ...deposit,
+        id: 22,
+        balance: money("0.00"),
+        expected_monthly_interest: money("0.00"),
+        actual_interest_received: money("11.23"),
+      },
+    ];
+    setup({ month: monthClosed });
+    await tables();
+    const paid = screen.getByText("Проценты при нулевом остатке").closest("tr");
+    expect(paid).toHaveTextContent("11,23 ₽");
+    expect(document.querySelector("tfoot")).toHaveTextContent("911,23 ₽");
+    expect(screen.queryByRole("button", { name: /ещё .* пустых/ })).toBeNull();
+  });
+
   it("collapses closed empty deposits, retains full footer totals and omits unanimous capital flags", async () => {
     deposits = [
       deposit,
