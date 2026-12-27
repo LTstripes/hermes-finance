@@ -6,11 +6,12 @@ from sqlalchemy import select
 
 from hermes_finance.persistence import SpendingOperation
 from hermes_finance.services.alfa_savings import _ACCOUNT_NUMBER
+from hermes_finance.spending_files import classify_alfa_fields
 
 
 def _known(row):
     return (
-        row["currency"] == "RUR"
+        row["currency"] in {"RUR", "RUB"}
         and row["status"] in ("", "Выполнен")
         and row["transaction_date"] is not None
     )
@@ -19,6 +20,16 @@ def _known(row):
 def _movement(rows):
     # The diary stores debits as positive. For the bank ledger a credit increases cash.
     return -sum(r["amount_kopecks"] for r in rows)
+
+
+def _kind(row):
+    # The historical diary importer accepts only RUR. Normalize the rouble
+    # alias solely for local turnover, without modifying any saved decisions.
+    if row["currency"] == "RUB":
+        return classify_alfa_fields(
+            row["category"], row["description"], row["direction"], "RUR", row["status"]
+        )[0]
+    return row["kind"]
 
 
 def account_movements(session, rows, start, end):
@@ -38,10 +49,17 @@ def account_movements(session, rows, start, end):
     op = SpendingOperation
     crossings = session.execute(
         select(
-            op.account, op.currency, op.status, op.transaction_date, op.amount_kopecks, op.kind
+            op.account,
+            op.currency,
+            op.status,
+            op.transaction_date,
+            op.amount_kopecks,
+            op.kind,
+            op.category,
+            op.description,
+            op.direction,
         ).where(
             op.source == "alfa_csv",
-            op.account.in_(groups),
             op.transaction_date.between(start, end),
             ~op.operation_date.between(start, end),
             op.duplicate_of_id.is_(None),
@@ -49,7 +67,9 @@ def account_movements(session, rows, start, end):
     ).mappings()
     adjacent = defaultdict(list)
     for row in crossings:
-        adjacent[row["account"]].append(row)
+        number = row["account"].strip()
+        if number in groups:
+            adjacent[number].append(row)
 
     result = []
     for account, items in groups.items():
@@ -70,8 +90,8 @@ def account_movements(session, rows, start, end):
                 posted_known_kopecks=_movement(posted),
                 # Both subsets are already included. A loan payment can appear
                 # alongside the incoming transfer funding it on the credit account.
-                posted_repayment_kopecks=_movement(r for r in posted if r["kind"] == "repayment"),
-                posted_transfer_kopecks=_movement(r for r in posted if r["kind"] == "transfer"),
+                posted_repayment_kopecks=_movement(r for r in posted if _kind(r) == "repayment"),
+                posted_transfer_kopecks=_movement(r for r in posted if _kind(r) == "transfer"),
                 unverified_lines=[r["line"] for r in items if not _known(r)],
                 unverified_adjacent_count=len(other) - len(carry),
             )

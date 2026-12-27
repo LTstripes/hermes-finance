@@ -39,10 +39,18 @@ def test_local_turnover_separates_posting_dates_and_both_sides_of_card_repayment
 
     outgoing = debit("36.75", operationDate="31.10.2030", transactionDate="01.11.2030")
     repayment = debit("10", merchant="Погашение ОД по договору", category="Кредиты")
-    incoming = credit("Перевод", "10", category="Между своими счетами")
+    incoming = credit("Перевод", "10", category="Между своими счетами", currency="RUB")
     content = csv_file(outgoing, repayment, incoming)
     prior = csv_file(
-        debit("2", operationDate="30.09.2030", transactionDate="01.10.2030"),
+        bank_row(
+            accountNumber=" " + NUMBER + " ",
+            amount="2",
+            currency="RUB",
+            operationDate="30.09.2030",
+            transactionDate="01.10.2030",
+            merchant="Погашение ОД по договору",
+            category="Кредиты",
+        ),
         bank_row(
             accountNumber="2" * 16 + NUMBER[-4:],
             operationDate="30.09.2030",
@@ -64,7 +72,7 @@ def test_local_turnover_separates_posting_dates_and_both_sides_of_card_repayment
     assert row["outside_posting_lines"] == [2]
     assert row["posted_known_kopecks"] == -200
     assert row["posted_transfer_kopecks"] == 1000
-    assert row["posted_repayment_kopecks"] == -1000
+    assert row["posted_repayment_kopecks"] == -1200
     nov = tmp_path / "Statement 01.11.2030 - 30.11.2030.CSV"
     nov.write_bytes(csv_file(debit("1", operationDate="03.11.2030", transactionDate="04.11.2030")))
     (next_row,) = review_file(db.database_path, nov)["account_movements"]
