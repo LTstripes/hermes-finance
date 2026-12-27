@@ -2013,7 +2013,9 @@ def read_instrument_returns(
             ):
                 from hermes_finance.services.clean_closed_position import infer_closed_position
 
-                analysis = infer_closed_position(analysis, views, isin, kind)
+                analysis = infer_closed_position(
+                    analysis, views, isin, kind, session=session, link=link
+                )
             analysis = replace(
                 analysis,
                 chained_monthly=chain_monthly(

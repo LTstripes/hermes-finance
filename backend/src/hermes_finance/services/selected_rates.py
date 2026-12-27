@@ -258,6 +258,7 @@ def selected_rates(
                 twrr=account_rates["twrr"],
                 membership_review=account_rates.get("membership_review"),
                 pnl_kopecks=annual["pnl"]["value"],
+                excluded_fees_kopecks=annual.get("excluded_fees_kopecks"),
                 estimate=annual["rate"]["estimate"],
             )
         result = (

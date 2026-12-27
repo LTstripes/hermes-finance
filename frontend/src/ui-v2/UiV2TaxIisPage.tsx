@@ -4,6 +4,7 @@ import { AnnualTaxFacts } from "./AnnualTaxFacts";
 import { MetricStrip } from "./MetricStrip";
 import { wholeMoneyText } from "./wholeMoney";
 import { IncomeTabs } from "./IncomeTabs";
+import { MonthSalaryTax } from "./MonthSalaryTax";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 
@@ -156,7 +157,7 @@ function PlannerContent({
       ? "—"
       : unavailableValue(salary.available);
   const historyLabel = salary.history_complete
-    ? "Полная"
+    ? "Все месяцы для расчёта есть"
     : salary.history_coverage === "unavailable"
       ? "Недоступна"
       : "Неполная";
@@ -271,6 +272,10 @@ function PlannerContent({
             }
           />
         </dl>
+
+        {reportingMonth && !monthMismatch && (
+          <MonthSalaryTax view="planner" monthId={reportingMonth.id} />
+        )}
 
         <details>
           <summary>Подробнее о налоговой шкале и истории</summary>

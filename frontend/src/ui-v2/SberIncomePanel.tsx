@@ -27,7 +27,7 @@ type PanelProps = {
   onApply: (change: SberNetChange) => void;
 };
 
-const labels = {
+export const creditLabels = {
   salary: "Зарплата",
   advance: "Аванс",
   vacation: "Отпускные",
@@ -43,7 +43,9 @@ function total(payments: SberCredit[]) {
 function breakdown(payments: SberCredit[]) {
   return payments
     .map((item) =>
-      [formatDate(item.day), labels[item.kind], formatMoney(item.net_amount.amount)].join(" · "),
+      [formatDate(item.day), creditLabels[item.kind], formatMoney(item.net_amount.amount)].join(
+        " · ",
+      ),
     )
     .join(" / ");
 }
@@ -179,7 +181,7 @@ export function SberIncomePanel(props: PanelProps) {
             type="salary"
             groups={[
               { title: "Зарплата и аванс", payments: byKind("salary", "advance") },
-              { title: labels.vacation, payments: byKind("vacation") },
+              { title: creditLabels.vacation, payments: byKind("vacation") },
             ]}
           />
           <Comparison
@@ -187,8 +189,8 @@ export function SberIncomePanel(props: PanelProps) {
             credits={credits}
             type="bonus"
             groups={[
-              { title: labels.annual_bonus, payments: byKind("annual_bonus") },
-              { title: labels.bonus, payments: byKind("bonus") },
+              { title: creditLabels.annual_bonus, payments: byKind("annual_bonus") },
+              { title: creditLabels.bonus, payments: byKind("bonus") },
             ]}
           />
         </>

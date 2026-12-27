@@ -7,6 +7,7 @@ import { SidePanel } from "../components/ui/SidePanel";
 import { formatDate, formatMonth } from "../lib/format";
 import { capitalUnavailable } from "../lib/portfolioCoverage";
 import { queryKeys } from "../queryClient";
+import { CapitalFlowCheck } from "./CapitalFlowCheck";
 import { CapitalReconciliation } from "./CapitalReconciliation";
 import { CapitalScope, SavingsInputs } from "./CapitalContributions";
 import { assetPartial, reasons, reconciled } from "./CapitalGrowthHistory";
@@ -237,7 +238,7 @@ export function HistoricalCapitalStrip({
           [partial ? "От активов · частично" : "От активов", a.assets_known],
           ["Пассивный доход", a.passive_income],
           ["Брокерские счета без выплат", a.market],
-          ["Переоценка золота", a.gold],
+          ["Золото за месяц", a.gold],
           ["Разница оценки", a.valuation_difference],
           ...(tone(a.unexplained) !== "neutral" ? [["Не объяснено", a.unexplained] as const] : []),
           [
@@ -253,6 +254,7 @@ export function HistoricalCapitalStrip({
       ))}
       {note && <p role="status">Ограничения расчёта — {note}.</p>}
       {reconciled(growth) && <p>Суммы сходятся.</p>}
+      {data.latest_reconciliation && <CapitalFlowCheck check={data.latest_reconciliation} />}
       <CapitalScope />
     </HomeCapitalStrip>
   );

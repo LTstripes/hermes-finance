@@ -87,6 +87,7 @@ function rowOrder(order: ResultOrder, ascending: boolean) {
     if (order === "rate") return rateFraction;
     if (order === "value") return amount;
     if (order === "payouts") return group.totals.payouts.known_kopecks;
+    if (group.sign === "unknown") return null;
     const result = group.totals.result.known_kopecks;
     return order === "impact" ? result?.replace(/^-/, "") : result;
   };

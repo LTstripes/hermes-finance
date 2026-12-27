@@ -1,6 +1,7 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import type { DraftPayoutContext, DraftPayoutResult } from "../src/api/payouts";
 import { totalIncomeFixture } from "../src/test/totalIncomeFixture";
+import { payrollFixture } from "../src/test/monthSalaryTaxFixtures";
 
 import {
   makeUiV2PassiveHistory,
@@ -729,6 +730,8 @@ test("returning through Income after refresh keeps the new 14/30-day totals on o
         return route.fulfill({ json: ladder });
       case "/api/months/91/income-plan-overview":
         return route.fulfill({ json: { summary: null, ladder } });
+      case "/api/incomes/payroll/91":
+        return route.fulfill({ json: payrollFixture(91) });
       case "/api/analytics/total-income":
         return route.fulfill({ json: totalIncomeFixture() });
       case "/api/analytics/passive-income":

@@ -1086,10 +1086,11 @@ export default function UiV2ReturnsPage() {
                       </dl>
                       {snapshot &&
                         history?.confirmed_through &&
-                        history.confirmed_through < snapshot.date && (
+                        history.confirmed_through < snapshot.snapshot_date && (
                           <p className={layout.note}>
                             Операции подтверждены по {dateLabel(history.confirmed_through)}. Чтобы
-                            учесть новую оценку, продли историю и сверь остаток в граммах.
+                            учесть новую оценку, открой историю покупок и продаж. Проверь остаток и
+                            подтверди период без операций или внеси сделки.
                           </p>
                         )}
                       {snapshot && snapshot.date < snapshot.snapshot_date && (

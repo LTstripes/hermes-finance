@@ -96,7 +96,7 @@ def read_all(
     return {
         "contract_version": VERSION,
         "histories": read_gold_histories(
-            session, account_id=account_id, instrument_id=instrument_id
+            session, account_id=account_id, instrument_id=instrument_id, with_review=True
         ),
     }
 

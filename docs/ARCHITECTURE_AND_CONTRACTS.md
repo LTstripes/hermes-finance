@@ -814,6 +814,16 @@ For deposit review use posted movements, whole kopecks and rates in basis points
 
 The local review flags investment candidates already counted in the diary without overriding the spending decision. For an opening with a delayed posting, flag the date mismatch. A contract from an earlier month cannot establish a zero starting balance. Rollover requires an explicit principal description for any principal credit and no funding dated later than the new contract.
 
+For #1581, optional `--interest-certificate-json` reads a list of local evidence
+from stdin, separately from the rollover JSON. Each row has `line` (a CSV
+opening or payout for that contract), `paid_on` (ISO posting date in the month)
+and positive integer `amount_kopecks`. Compare multisets by account and contract
+including identical payments. A match corroborates the statement once.
+Conflicts, reversals, missing documents and partial periods remain visible.
+The report separates statement types, catalogue type, snapshot facts, forecasts
+and endpoint balance change. A binding by account never proves which of several
+contracts funded a replacement. No preview writes or modifies Close.
+
 The local review exposes `diary.processing` (included count and signed amount),
 coverage and contributing sources. Deposit groups include the saved or temporary
 binding (null when absent), statement types, current snapshot type and previous
@@ -1256,8 +1266,9 @@ partial-coverage gates above apply to both bridges.
 For included brokerage/IIS accounts, use the exact canonical source-account link,
 the same calendar interval and known source and saved capital valuations at both ends;
 the source valuations need not equal the capital snapshots. Source account growth
-must have known contributions and withdrawals and no
-`assumptions_used`; otherwise return NULL with
+must have known contributions and withdrawals. If `assumptions_used` is set,
+require the independent, fully verified joint proof described below. Otherwise
+withhold unsupported amounts and return NULL with
 `capital_investment_account_result_unavailable`,
 `capital_investment_endpoints_unproven` or `capital_investment_flows_unproven`.
 From eligible growth subtract that account's passive `investment_cash_flow`
@@ -1268,6 +1279,18 @@ unattributed income is substituted. A retained source estimate carries
 `capital_investment_source_estimate`; this bridge does not promote source authority.
 The existing source reader marks even its source-only proof projection with
 assumptions; that projection alone therefore cannot establish this stricter row.
+
+For #1582 the joint proof rechecks the exact account set and period, both
+balances, signed funding, cash evidence and account P&L. A blanket source flag
+alone cannot establish eligibility. Reconcile actual account change by undoing
+any analytical fee add-back and including confirmed gifts excluded as external
+flows. Gifts stay separate from personal contributions. Subtract payments
+already in monthly flow once. The optional `flow_breakdown.reconciliation`
+and history's `latest_reconciliation` display account and liability changes,
+fees, gifts, valuation basis differences and unresolved amounts. They decompose
+the same change. No second addition of class prices, payouts or debt effects.
+Excluded reserves stay outside included debt. A name or disappearance cannot
+establish a repayment, release or write-off. Opposing unknowns remain visible.
 
 For the same eligible account, the additive `investment_valuation_difference` is
 `(source_open - capital_open) - (source_close - capital_close)`. Thus source market
@@ -1299,15 +1322,15 @@ flow step differs by `-expense_delta` with the diary, so all subsequent
 residuals differ by `+expense_delta`. A matching accepted receipt gives
 zero adjustment. No residual is automatically booked as a financial fact.
 
-Physical gold is a saved gold position outside brokerage/IIS (snapshot historical
-type first, catalogue type for legacy untyped rows), matched by account and
-instrument. Brokerage gold is covered only by its account row. For RUB gold with
-equal quantities and saved valuations on both boundaries, revaluation is closing
-minus opening market value. Future-dated prices, absent boundaries or incompatible
-type/currency withhold the item (`capital_gold_endpoints_unproven` or
-`capital_gold_scope_unproven`). A changed quantity is NULL with
-`capital_gold_quantity_changed_history_unproven`: this assembler has no accepted
-gold transaction-history adapter and does not infer trades from value changes.
+Physical gold outside brokerage/IIS requires the same account, instrument,
+historical gold type, RUB and prices on the exact boundaries. A catalogue
+match only identifies a candidate. Brokerage gold belongs to its account row.
+For a complete current attestation, reconcile inventory on both dates and use
+closing minus opening value plus sales less purchases in (start, end], before
+separate fees. Show known fees separately. Never add realized gains again.
+An incomplete attestation or stale price leaves an explicit gap. Without a
+history only a same-weight snapshot comparison is available. A weight change
+alone cannot establish a purchase or sale.
 
 `capital_change.context_hints` is separate from both sums. For included
 `credit_card` debt, compute growth as the current aggregate minus previous
@@ -7540,6 +7563,11 @@ is introduced by a Returns GET.
 
 #### B9: inception annual return for brokerage and IIS (Owner, 14.11.2026)
 
+The UI may expose `excluded_fees_kopecks` alongside the annual result and
+selected broker performance (#1588). It describes an existing adjustment
+to the analytical result. A missing basis stays null. Calendar returns retain
+the account balance after actual charges. No fee becomes a personal deposit.
+
 Among Returns endpoints, only `GET /api/returns/overall` adds `annual_return={portfolio,accounts}` and
 replaces `overall.rate/pnl` with this specifically bounded brokerage/IIS scope.
 Other fields, endpoint meanings, mixed known result, deposits and gold retain
@@ -7772,6 +7800,15 @@ create a payout link, change source attribution or authorize a financial value.
 
 #### Bounded manual gold history
 
+The list GET adds read-only `snapshot_review` for current dependencies (#1583).
+It compares snapshot cost less clean FIFO remaining cost in integer kopecks
+only for the same valued holding with historical gold type on the same date.
+The comparison excludes separate fees. Unproven comparisons stay null.
+`can_extend` only offers to prepare the next revision. An unchanged quantity
+does not attest the gap. The owner confirms no activity including separate fees
+through the new dated snapshot using the ordinary preview and confirmation.
+Review fields stay outside the declaration, evidence digest and stored receipt.
+
 `owner_manual_gold_history_v1` is a separate Owner-attested source record for an
 existing exact Account and `type=gold` Instrument. It is neither S2/MyBroker
 ExecutedTrade nor another canonical financial ledger. Migration0068 adds only
@@ -7983,11 +8020,13 @@ payouts. Window-level gaps can limit coverage even if all present classes
 have known amounts.
 
 `sign_counts` counts each displayed `instruments[]` row once, before account
-expansion. One ISIN across accounts has one sign on its known net amount.
+expansion. One ISIN across accounts has one sign on its complete net amount.
 Each dated deposit snapshot is a separate row, each physical gold holding
 uses its account and instrument, and unmatched snapshots stay distinct.
-`sign` is `positive`, `negative`, `zero` or `unknown` (null amount only).
-A partial or estimated amount retains its sign and its coverage flags.
+`sign` is `positive`, `negative`, `zero` or `unknown`. Missing amounts and
+incomplete ISIN results have unknown sign, including a known coupon without
+the trading result or an incomplete second account. Preserve the known money
+in details and subtotals. Other partial amounts retain their coverage and sign.
 `rank_eligible` requires a complete, unestimated result with every member
 on the requested interval. A comparable zero has no positive or negative
 rank. Missing reports alone do not invalidate independent period evidence.
@@ -7997,6 +8036,12 @@ quantity reconciliation. Gold requires a confirmed sale and a zero holding
 at the end of the interval. Missing snapshots, last seen deposits and a
 zero monetary value do not prove closure. The row is closed only if every
 member is closed, open if any member is confirmed open, otherwise null.
+An observed sale to zero or redemption can establish closure independently
+of the opening valuation. Propagation requires continuous compatible statement
+evidence through the boundary. Re-entry, pending settlements, unexplained
+transfers, conflicting scope or observations defeat the inference. A monetary
+trade amount with an unconfirmed delivery can only support its own established
+clean evidence. It cannot establish a zero accrued coupon or an accepted trade.
 
 Compare the direct window with one-month results from the same account
 and asset filters on consecutive CLOSED calendar months. The direct result
@@ -10894,6 +10939,14 @@ The actual passive-income C03 eligibility boundary and rolling average own passi
 
 <a id="c8-master_spec-860"></a>
 ### Salary, bonus, tax and IIS base rules
+
+GET `/api/incomes/payroll/{month_id}` (#1590) compares recorded salary components,
+dated bank credits, the salary net reconciliation and the existing tax estimate.
+Amounts use decimal RUB strings. Distinguish zero from missing, withheld above
+gross from a net mismatch, and `year_basis` history gaps from components that
+need review. Bank salary includes advances and vacation pay. Separate bonuses
+do not reconstruct gross. A salary-only basis does not attest an annual tax
+document. Other income edits never substitute calculated tax for stored tax.
 
 <a id="c8-master_spec-860-1014-зарплата-и-ндфл"></a>
 #### 10.14. Зарплата и НДФЛ

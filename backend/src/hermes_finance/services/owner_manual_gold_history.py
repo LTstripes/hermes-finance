@@ -432,7 +432,58 @@ def preview_gold_history(session: Session, intent: GoldHistoryIntent | dict):
     return _plan(session, _intent(intent))
 
 
-def _read(session, history, *, include_events=True):
+def _snapshot_review(rows, declaration, valuation, result, decomposition):
+    """Compare the same holding at the same boundary, outside saved evidence."""
+    end = declaration["covered_to"]
+    later = [(p, m) for p, m in rows if m.snapshot_date.isoformat() > end]
+    latest = rows[-1] if rows else None
+    quantity = Decimal(declaration["current_quantity"])
+    can_extend = bool(
+        later
+        and declaration["complete"]
+        and declaration["zero_start"]
+        and quantity > 0
+        and not (
+            set(result["realized_reason_codes"])
+            - {"gold_separate_fees_unknown", "gold_cost_allocation_unproven"}
+        )
+        and all(p.historical_instrument_type == "gold" and p.quantity == quantity for p, _ in later)
+        and later[-1][0].price_date == later[-1][1].snapshot_date
+    )
+    manual = fifo = difference = None
+    unrealized = decomposition["unrealized_result"]["value"]
+    quantity_conflict = bool(
+        valuation
+        and valuation["snapshot_date"] == result["as_of_date"]
+        and result["calculated_quantity"] is not None
+        and Decimal(valuation["quantity"]) != Decimal(result["calculated_quantity"])
+    )
+    if valuation and result["valuation_kopecks"] is not None and unrealized is not None:
+        holding = next(p for p, _ in rows if p.id == valuation["snapshot_id"])
+        if (
+            holding.historical_instrument_type == "gold"
+            and result["valuation_basis"] == "saved_snapshot_quote"
+            and result["calculated_quantity"] is not None
+            and holding.quantity == Decimal(result["calculated_quantity"])
+            and holding.quantity > 0
+            and valuation["price_date"] == result["as_of_date"] == valuation["snapshot_date"]
+        ):
+            manual = holding.cost_basis_kopecks
+            fifo = int(result["valuation_kopecks"]) - int(unrealized)
+            if manual is not None:
+                difference = manual - fifo
+    return {
+        "snapshot_date": latest[1].snapshot_date.isoformat() if latest else None,
+        "price_date": latest[0].price_date.isoformat() if latest else None,
+        "can_extend": can_extend and not quantity_conflict,
+        "quantity_conflict": quantity_conflict,
+        "snapshot_cost_kopecks": str(manual) if manual is not None else None,
+        "fifo_cost_kopecks": str(fifo) if fifo is not None else None,
+        "difference_kopecks": str(difference) if difference is not None else None,
+    }
+
+
+def _read(session, history, *, include_events=True, with_review=False):
     revisions = _revisions(session, history.id)
     latest = revisions[-1]
     declaration = json.loads(latest.declaration_json)
@@ -459,8 +510,9 @@ def _read(session, history, *, include_events=True):
             result[key] = sorted(set(result[key] + reasons))
     from hermes_finance.services.clean_gold_returns import clean_gold_decomposition
 
-    return dict(
-        clean_decomposition=clean_gold_decomposition(declaration, result, current=not reasons),
+    decomposition = clean_gold_decomposition(declaration, result, current=not reasons)
+    output = dict(
+        clean_decomposition=decomposition,
         contract_version=VERSION,
         source_kind=SOURCE,
         authority="owner_attestation",
@@ -485,6 +537,11 @@ def _read(session, history, *, include_events=True):
             if include_events
         ],
     )
+    if with_review and not reasons:
+        output["snapshot_review"] = _snapshot_review(
+            rows, declaration, valuation, result, decomposition
+        )
+    return output
 
 
 @coherent_read_operation
@@ -497,14 +554,17 @@ def read_gold_history(session: Session, history_id: int):
 
 @coherent_read_operation
 def read_gold_histories(
-    session: Session, *, account_id=None, instrument_id=None, include_events=True
+    session: Session, *, account_id=None, instrument_id=None, include_events=True, with_review=False
 ):
     query = select(OwnerManualGoldHistory).order_by(OwnerManualGoldHistory.id)
     if account_id is not None:
         query = query.where(OwnerManualGoldHistory.account_id == account_id)
     if instrument_id is not None:
         query = query.where(OwnerManualGoldHistory.instrument_id == instrument_id)
-    return [_read(session, h, include_events=include_events) for h in session.scalars(query)]
+    return [
+        _read(session, h, include_events=include_events, with_review=with_review)
+        for h in session.scalars(query)
+    ]
 
 
 @coherent_read_operation

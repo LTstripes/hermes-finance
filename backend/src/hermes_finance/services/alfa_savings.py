@@ -65,6 +65,8 @@ def _interest(rows: list[AlfaRow], start: date) -> tuple[int | None, int | None]
         fields = row.fields
         category = fields["category"].strip().casefold()
         descriptions = [" ".join(fields[k].split()) for k in ("merchant", "comment")]
+        if any("сторно" in text.casefold() for text in descriptions):
+            return None, None
         looks_like_interest = any("процент" in s.casefold() for s in descriptions)
         if not looks_like_interest and not (
             category == "накопления" and row.direction == "Пополнение"

@@ -12,6 +12,7 @@ import { formatMoney } from "../lib/format";
 import { findIncome, upsertSalaryLine, upsertSimpleIncomeLine } from "../lib/incomeLines";
 import { isBlankMoney, moneyAmount, normalizeMoneyInput, toKopecks } from "../lib/money";
 import { MonthMoneyInput } from "./MonthMoneyInput";
+import { MonthSalaryTax } from "./MonthSalaryTax";
 import { MonthSaveBar } from "./MonthSaveBar";
 import { SberIncomePanel, type SberNetChange } from "./SberIncomePanel";
 import styles from "./UiV2MonthEditor.module.css";
@@ -82,56 +83,17 @@ function isZeroMoney(value: string): boolean {
   return toKopecks(normalized) === 0n;
 }
 
-/** Mirrors the tax value `upsertSalaryLine` transports to the canonical salary replace API. */
-function salaryTaxForWrite(
+function matchesSavedSalary(
   form: IncomeForm,
-  existing: IncomeEntry | undefined,
-  calculatedTax: string,
-): string {
-  if (isBlankMoney(form.salaryGross) && isBlankMoney(form.salaryActualNet)) return "0.00";
-  if (calculatedTax.trim() !== "" && !isBlankMoney(calculatedTax)) {
-    return normalizeMoneyInput(calculatedTax) ?? "0.00";
-  }
-  return moneyAmount(existing?.tax_amount) || "0.00";
-}
-
-/**
- * Canonical values the section must read back after a save for the typed input:
- * blank/zero salary payloads delete the salary row, blank/zero simple lines are removed,
- * everything else stays as the exact decimal the API stores.
- */
-function expectedFormAfterSave(
-  form: IncomeForm,
-  incomes: IncomeEntry[],
-  calculatedTax: string,
-): IncomeForm {
-  const existingSalary = findIncome(incomes, "salary");
-  const grossBlank = isBlankMoney(form.salaryGross);
-  const netBlank = isBlankMoney(form.salaryActualNet);
-  let salaryGross = "";
-  let salaryActualNet = "";
-  if (!(grossBlank && netBlank)) {
-    const gross = grossBlank ? "0.00" : (normalizeMoneyInput(form.salaryGross) ?? "0.00");
-    const net = netBlank ? "0.00" : (normalizeMoneyInput(form.salaryActualNet) ?? "0.00");
-    const tax = salaryTaxForWrite(form, existingSalary, calculatedTax);
-    if (!(isZeroMoney(gross) && isZeroMoney(tax) && isZeroMoney(net))) {
-      salaryGross = gross;
-      salaryActualNet = net;
-    }
-  }
-  const simple = (value: string) => (isBlankMoney(value) ? "" : (normalizeMoneyInput(value) ?? ""));
-  return {
-    salaryGross,
-    salaryActualNet,
-    bonus: simple(form.bonus),
-    sideIncome: simple(form.sideIncome),
-    cashback: simple(form.cashback),
-  };
-}
-
-function matchesExpected(actual: IncomeForm, expected: IncomeForm): boolean {
-  return (Object.keys(expected) as Array<keyof IncomeForm>).every((key) =>
-    sameMoney(expected[key], actual[key]),
+  previous: IncomeEntry | undefined,
+  saved: IncomeEntry | undefined,
+): boolean {
+  if (isBlankMoney(form.salaryGross) && isBlankMoney(form.salaryActualNet)) return !saved;
+  return (
+    !!saved &&
+    sameMoney(saved.gross_amount.amount, form.salaryGross.trim() || "0.00") &&
+    sameMoney(saved.net_amount.amount, form.salaryActualNet.trim() || "0.00") &&
+    sameMoney(saved.tax_amount.amount, previous?.tax_amount.amount ?? "0.00")
   );
 }
 
@@ -163,9 +125,17 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
    */
   const [recovery, setRecovery] = useState<"idle" | "pending" | "confirmed" | "failed">("idle");
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
+  const [attempted, setAttempted] = useState<(keyof IncomeForm)[]>([]);
   const [identity, setIdentity] = useState(month.id);
   const operation = useRef(0);
-  const dirty = !sameForm(form, baseline);
+  const incomes = incomesQuery.isSuccess ? incomesQuery.data : null;
+  const draft = useMemo(() => (incomes ? formFromIncomes(incomes) : null), [incomes]);
+  // After a partial write, reverting to the original value may itself require a write.
+  // Compare the reread only for attempted lines, never for an unrelated cloned row.
+  const changed = (key: keyof IncomeForm) =>
+    !sameMoney(form[key], baseline[key]) ||
+    (attempted.includes(key) && !!draft && !sameMoney(form[key], draft[key]));
+  const dirty = !sameForm(form, baseline) || attempted.some(changed);
   const retryBlocked = recovery === "pending" || recovery === "failed";
 
   // Never keep edits or a pending save from another month on this leaf.
@@ -178,6 +148,7 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
     setNotice(null);
     setRecovery("idle");
     setRecoveryError(null);
+    setAttempted([]);
     operation.current += 1;
   }
 
@@ -194,17 +165,23 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
     [setDirty],
   );
 
-  const incomes = incomesQuery.isSuccess ? incomesQuery.data : null;
   const needsConfirmation =
     incomes?.some((row) => row.actual_fact_origin === "clone_template_v1") ?? false;
-  const draft = useMemo(() => (incomes ? formFromIncomes(incomes) : null), [incomes]);
   useEffect(() => {
     if (dirty || !draft) return;
     setForm(draft);
     setBaseline(draft);
   }, [dirty, draft]);
 
-  const summary = summaryQuery.isSuccess ? summaryQuery.data : null;
+  const salaryRows = incomes?.filter((row) => row.income_type === "salary") ?? [];
+  const grossKnown =
+    salaryRows.length > 0 &&
+    salaryRows.every(
+      (row) =>
+        row.actual_fact_origin !== "clone_template_v1" &&
+        (row.actual_fact_origin === "saved_actual_v1" || !isZeroMoney(row.gross_amount.amount)),
+    );
+  const summary = summaryQuery.isSuccess && grossKnown ? summaryQuery.data : null;
   const calcTax = summary ? moneyAmount(summary.salary_tax.tax) : "";
   const calcNet = summary ? moneyAmount(summary.salary_tax.calculated_net) : "";
   const calcTaxParts = summary
@@ -232,6 +209,7 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
     setRecoveryError(null);
     const monthId = month.id;
     let writesStarted = false;
+    const sent = new Set(attempted);
     try {
       for (const [label, value] of [
         ["Зарплата до вычета налогов", form.salaryGross],
@@ -246,7 +224,11 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
       }
 
       const loaded = incomes ?? [];
-      const expected = expectedFormAfterSave(form, loaded, calcTax);
+      const salary = findIncome(loaded, "salary");
+      // A refetch can change loaded rows while edits keep the original baseline.
+      // Only edited lines belong to this save. Templates have a separate confirmation.
+      const saveSalary = changed("salaryGross") || changed("salaryActualNet");
+      const editedLines = SIMPLE_LINES.filter(({ key }) => changed(key));
 
       if (bank) {
         // An imported file or a manual amount may have changed while the panel was open.
@@ -266,8 +248,7 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
       }
       writesStarted = true;
       if (bank) {
-        // The normal form writes calculated tax and all simple lines. A bank
-        // credit supplies only net, and cannot confirm unrelated templates.
+        // A bank credit supplies only net, and cannot confirm unrelated templates.
         await updateIncome(bank.entry.id, { net_amount: { amount: bank.net, currency: "RUB" } });
       } else if (!dirty && needsConfirmation) {
         for (const row of loaded.filter((row) => row.actual_fact_origin === "clone_template_v1")) {
@@ -279,13 +260,17 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
           if (operation.current !== token) return;
         }
       } else {
-        await upsertSalaryLine(monthId, {
-          gross: form.salaryGross,
-          actualNet: form.salaryActualNet,
-          existing: findIncome(loaded, "salary"),
-          calculatedTax: calcTax,
-        });
-        for (const line of SIMPLE_LINES) {
+        if (saveSalary) {
+          sent.add("salaryGross");
+          sent.add("salaryActualNet");
+          await upsertSalaryLine(monthId, {
+            gross: form.salaryGross,
+            actualNet: form.salaryActualNet,
+            existing: salary,
+          });
+        }
+        for (const line of editedLines) {
+          sent.add(line.key);
           await upsertSimpleIncomeLine(monthId, {
             type: line.type,
             name: line.name,
@@ -343,7 +328,13 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
       )
         throw new Error("Подтверждение не подтверждено повторной загрузкой.");
       const confirmed = formFromIncomes(freshIncomes);
-      if (dirty && !matchesExpected(confirmed, expected)) {
+      if (
+        dirty &&
+        ((saveSalary && !matchesSavedSalary(form, salary, findIncome(freshIncomes, "salary"))) ||
+          editedLines.some(
+            ({ key }) => !sameMoney(confirmed[key], isBlankMoney(form[key]) ? "" : form[key]),
+          ))
+      ) {
         throw new Error("Сохранение не подтверждено повторной загрузкой данных.");
       }
 
@@ -351,7 +342,12 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
       queryClient.setQueryData(["month-income-summary", monthId], freshSummary);
       setForm(confirmed);
       setBaseline(confirmed);
-      setNotice("Доходы сохранены и подтверждены.");
+      setAttempted([]);
+      setNotice(
+        freshIncomes.some((row) => row.actual_fact_origin === "clone_template_v1")
+          ? "Изменения сохранены. Остались неподтверждённые доходы."
+          : "Доходы сохранены и подтверждены.",
+      );
     } catch (cause) {
       if (operation.current !== token) return;
       setError(formatApiError(cause));
@@ -360,6 +356,7 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
       // create): re-read this month's canonical rows so the retry updates the
       // persisted identity instead of replaying a create with pre-write IDs.
       if (writesStarted) {
+        setAttempted([...sent]);
         setRecovery("pending");
         await reconcileAfterFailure(token, monthId);
       }
@@ -441,14 +438,15 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
               />
               <DataValue label="На руки" value={formatMoney(form.salaryActualNet)} />
             </section>
+            {salaryRows.length > 0 && <MonthSalaryTax monthId={month.id} view="editor" />}
             {SIMPLE_LINES.filter((line) => !isZeroMoney(form[line.key])).map((line) => (
               <DataValue key={line.key} label={line.name} value={formatMoney(form[line.key])} />
             ))}
             <details>
               <summary>О расчёте</summary>
               <p>
-                Налог рассчитан по правилам месяца; ориентир после налога: {formatMoney(calcNet)}.
-                «На руки» — сохранённая фактическая выплата. Кэшбэк не входит в пассивный доход.
+                По расчёту за месяц на руки — {formatMoney(calcNet)}. «На руки» — сохранённая
+                фактическая выплата. Кэшбэк не входит в пассивный доход.
               </p>
             </details>
           </>
@@ -495,6 +493,9 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
                 />
               </Field>
             </div>
+            {!dirty && !saving && salaryRows.length > 0 && (
+              <MonthSalaryTax monthId={month.id} view="editor" />
+            )}
             <details open={!context.workspace}>
               <summary>Добавить другой доход</summary>
               <div className="editor-grid">

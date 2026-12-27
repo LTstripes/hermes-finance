@@ -1,4 +1,6 @@
 .summary {
+  display: grid;
+  gap: 6px;
   min-width: 0;
   margin: 0 12px 12px calc(var(--step-inset) + var(--step-icon) + var(--step-gap));
   color: var(--muted);
@@ -21,11 +23,16 @@
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 4px 8px;
+  gap: 4px 16px;
   margin: 0;
 }
 
-.flow strong {
+.summary summary {
+  cursor: pointer;
+}
+
+.flow strong,
+.summary summary strong {
   color: var(--ink);
   font-family: var(--f-num);
   font-variant-numeric: tabular-nums;

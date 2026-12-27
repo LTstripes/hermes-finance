@@ -2,7 +2,8 @@ import { useQuery } from "@tanstack/react-query";
 import { Fragment, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { getCapitalGrowth, type Contributions, type GrowthPeriod } from "../api/capitalGrowth";
-import type { CapitalCompositionPoint, MoneyValue } from "../api/types";
+import { CapitalFlowCheck } from "./CapitalFlowCheck";
+import type { CapitalCheck, CapitalCompositionPoint, MoneyValue } from "../api/types";
 import { queryKeys } from "../queryClient";
 import { HistoryDetail, reconciled } from "./CapitalGrowthHistory";
 import styles from "./UiV2Home.module.css";
@@ -15,7 +16,8 @@ export function CapitalScope() {
       <summary>Почему суммы по активам и инвестициям различаются</summary>
       <p>
         «От активов» включает пассивный доход, в том числе проценты вкладов, изменение брокерских
-        счетов и ИИС без повторного учёта выплат и переоценку физического золота.
+        счетов и ИИС без повторного учёта выплат и результат физического золота. Для золота
+        учитываем изменение стоимости плюс продажи минус покупки, до отдельных комиссий.
       </p>
       <p>
         «Результат инвестиций» собирается по инструментам — бумаги, проценты вкладов и золото с
@@ -67,7 +69,7 @@ function MonthPoint({
   date: string;
   end: MoneyValue;
   change: MoneyValue;
-  children: (period: GrowthPeriod) => ReactNode;
+  children: (period: GrowthPeriod, check?: CapitalCheck | null) => ReactNode;
 }) {
   const query = useQuery({
     queryKey: [...queryKeys.closedReportComparison, "growth-history", id],
@@ -85,7 +87,7 @@ function MonthPoint({
     period.end_date === date &&
     period.end.amount === end.amount &&
     period.change.amount === change.amount &&
-    children(period);
+    children(period, data.latest_reconciliation);
   return (
     content || (
       <UiV2WidgetState
@@ -163,7 +165,12 @@ export function ClosedMonthContributions({
       {open && (
         <>
           <MonthPoint id={id} date={date} end={end} change={change}>
-            {(period) => <HistoryDetail period={period} growth={period.report} />}
+            {(period, check) => (
+              <>
+                <HistoryDetail period={period} growth={period.report} />
+                {check && <CapitalFlowCheck check={check} />}
+              </>
+            )}
           </MonthPoint>
           <CapitalScope />
           <p>

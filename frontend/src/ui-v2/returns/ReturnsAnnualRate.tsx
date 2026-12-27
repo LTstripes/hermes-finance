@@ -1,5 +1,5 @@
 import sheet from "../ReportSheet.module.css";
-import { dateLabel, displayCompactRate, tone } from "./model";
+import { dateLabel, displayCompactRate, displayMetric, tone, unavailable } from "./model";
 import type { AnnualReturn } from "./overall";
 
 function unavailableReason(value: AnnualReturn) {
@@ -23,6 +23,17 @@ function unavailableReason(value: AnnualReturn) {
   return "Годовая доходность пока неизвестна: нужна полная история вводов и выводов с начала вложений.";
 }
 
+export function HistoricalFees({ amount }: { amount?: string | null }) {
+  if (!amount || !/^[1-9]\d*$/.test(amount)) return null;
+  return (
+    <p className={sheet.muted}>
+      В расчёте с начала вложений к остатку прибавлены отдельно списанные комиссии по выпискам (
+      {displayMetric({ ...unavailable, value: amount, unit: "kopecks" }, true)}). В календаре
+      показан результат после списаний.
+    </p>
+  );
+}
+
 export function ReturnsAnnualRate({ value }: { value?: AnnualReturn }) {
   if (!value) return null;
   if (value.rate.value === null) return <p className={sheet.muted}>{unavailableReason(value)}</p>;
@@ -40,6 +51,7 @@ export function ReturnsAnnualRate({ value }: { value?: AnnualReturn }) {
       <small className={sheet.muted}>
         годовых{value.first_operation_date ? `, с ${dateLabel(value.first_operation_date)}` : ""}
       </small>
+      <HistoricalFees amount={value.excluded_fees_kopecks} />
       {provisional && (
         <p className={sheet.muted}>
           деньги вложены в среднем {months} мес. — процент пока предварительный

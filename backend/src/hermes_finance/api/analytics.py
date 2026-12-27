@@ -144,6 +144,99 @@ class CapitalChangeComponentOut(BaseModel):
     reason_codes: list[str]
 
 
+def _money(amount: RubleAmount) -> MoneyValue:
+    return MoneyValue(amount=amount.to_api(), currency="RUB")
+
+
+def _from_kopecks(value):
+    return _money(RubleAmount(value)) if type(value) is int else value
+
+
+GrowthMoney = Annotated[MoneyValue, BeforeValidator(_from_kopecks)]
+
+
+class GoldCheckOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    name: str
+    opening_price_date: date | None
+    closing_price_date: date | None
+    covered_from: date | None
+    covered_to: date | None
+    opening: GrowthMoney | None
+    closing: GrowthMoney | None
+    purchases: GrowthMoney | None
+    sales: GrowthMoney | None
+    separate_fees: GrowthMoney | None
+    result: GrowthMoney | None
+    hint: str | None
+
+
+class BrokerMovementOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    day: date
+    amount: GrowthMoney
+    kind: str
+    confirmed: bool
+
+
+class TransferCheckOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    day: date
+    amount: GrowthMoney | None
+    bank_matched: bool
+    internal: bool
+    pending: bool
+
+
+class BrokerCheckOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    statement_opening: GrowthMoney | None
+    statement_closing: GrowthMoney | None
+    statement_growth: GrowthMoney | None
+    payouts_in_flow: GrowthMoney
+    contributions: GrowthMoney | None
+    withdrawals: GrowthMoney | None
+    adjustment: GrowthMoney | None
+    fees: GrowthMoney | None
+    gifts: GrowthMoney | None
+    movements: list[BrokerMovementOut]
+    transfers: list[TransferCheckOut]
+    incoming_difference: GrowthMoney | None
+    outgoing_difference: GrowthMoney | None
+    market: GrowthMoney | None
+    valuation_difference: GrowthMoney | None
+    residual: GrowthMoney | None
+    hint: str | None
+
+
+class BalanceCheckOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    name: str
+    opening: GrowthMoney | None
+    closing: GrowthMoney | None
+    change: GrowthMoney | None
+    broker: BrokerCheckOut | None
+
+
+class CapitalCheckOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    assets_change: GrowthMoney
+    debt_effect: GrowthMoney
+    accounts: list[BalanceCheckOut]
+    debts: list[BalanceCheckOut]
+    excluded_debts: list[BalanceCheckOut]
+    gold: list[GoldCheckOut]
+    broker_residual: GrowthMoney | None
+    remaining_residual: GrowthMoney | None
+    needs_review: bool
+
+
 class CapitalFlowBreakdownOut(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -156,6 +249,7 @@ class CapitalFlowBreakdownOut(BaseModel):
     unexplained: MoneyValue
     unexplained_hint: str | None = None
     end: MoneyValue
+    reconciliation: CapitalCheckOut | None = None
 
 
 class CapitalChangeHintOut(BaseModel):
@@ -236,6 +330,7 @@ def capital_change_to_out(result: MonthlyCapitalChange | None) -> MonthlyCapital
                 investment_valuation_difference=component_out(flow.investment_valuation_difference),
                 unexplained=_money(flow.unexplained),
                 unexplained_hint=flow.unexplained_hint,
+                reconciliation=flow.reconciliation,
             )
             if flow is not None
             else None
@@ -359,17 +454,6 @@ class PassiveIncomeHistoryOut(BaseModel):
     selected_report: PassiveIncomeSelectedReportOut | None
 
 
-def _money(amount: RubleAmount) -> MoneyValue:
-    return MoneyValue(amount=amount.to_api(), currency="RUB")
-
-
-def _from_kopecks(value):
-    return _money(RubleAmount(value)) if type(value) is int else value
-
-
-GrowthMoney = Annotated[MoneyValue, BeforeValidator(_from_kopecks)]
-
-
 class GrowthAmountsOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -418,6 +502,7 @@ class CapitalGrowthHistoryOut(BaseModel):
     points: list[GrowthPeriodOut]
     windows: list[GrowthPeriodOut]
     comparable_months: int
+    latest_reconciliation: CapitalCheckOut | None = None
 
 
 @router.get("/capital-growth-history", response_model=CapitalGrowthHistoryOut)

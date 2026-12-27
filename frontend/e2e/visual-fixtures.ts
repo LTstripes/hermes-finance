@@ -1,4 +1,5 @@
 import { spendingVisualResponse } from "./spending-visual-fixtures";
+import { payrollFixture } from "../src/test/monthSalaryTaxFixtures";
 import type { InvestmentAssetClass, InvestmentMonths } from "../src/api/investmentResults";
 import { investmentResultsFixture } from "../src/test/investmentResultsFixture";
 import { totalIncomeFixture } from "../src/test/totalIncomeFixture";
@@ -760,6 +761,8 @@ export function syntheticApiResponse(
     };
   }
   if (path === "/api/incomes") return { json: state === "empty" ? [] : incomeRows };
+  if (path.startsWith("/api/incomes/payroll/"))
+    return { json: payrollFixture(Number(path.split("/").at(-1))) };
   if (path === "/api/settings") return { json: settings };
   if (/^\/api\/tax-brackets\/\d+$/.test(path)) {
     const year = Number(path.split("/").at(-1));

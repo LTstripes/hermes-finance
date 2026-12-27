@@ -109,6 +109,26 @@ export type IsinSummary = {
   total_result: SummaryPart;
 };
 
+export function executionCheckNote(codes: string[]) {
+  if (codes.includes("source_reader_unavailable"))
+    return "Не удалось прочитать выписку. Проверь исходный отчёт брокера за этот период.";
+  if (codes.includes("source_execution_not_accepted")) {
+    const detail = codes.includes("trade_nkd_basis_unknown")
+      ? " В отчёте не указано, входит ли НКД в сумму сделки."
+      : codes.includes("trade_components_missing")
+        ? " В выписке не хватает составляющих суммы сделки."
+        : "";
+    return `Сделка есть в выписке, но её исполнение не подтверждено.${detail} Сверь номер сделки, сумму и дату поставки в отчёте брокера по этому счёту.`;
+  }
+  if (codes.includes("accepted_execution_missing_from_source"))
+    return "Принятая сделка не найдена в выписке для расчёта. Сверь номер сделки и дату поставки в отчёте брокера.";
+  if (codes.includes("accepted_execution_conflict"))
+    return "Условия принятой сделки расходятся с выпиской. Сверь сумму и даты оплаты и поставки.";
+  if (codes.includes("accepted_quantity_mismatch"))
+    return "Остаток по принятым операциям расходится с оценкой на конец периода. Сверь поставки и переводы по этому счёту.";
+  return null;
+}
+
 export type HoldingReconciliation = {
   period_start: string;
   period_end: string;

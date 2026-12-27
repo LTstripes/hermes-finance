@@ -39,6 +39,7 @@ class History:
     flows: tuple[Flow, ...] = ()
     reasons: tuple[str, ...] = ()
     estimates: tuple[str, ...] = ()
+    excluded_fees_kopecks: int = 0
 
 
 def _metric(value=None, reasons=(), *, rate=False, estimate=False):
@@ -142,7 +143,13 @@ def calculate(histories):
             if rate is not None and days < 365:
                 reasons.add("overall_short_holding_provisional")
     estimates = sorted({r for h in histories for r in h.estimates})
+    excluded_fees = sum(h.excluded_fees_kopecks for h in histories)
     return {
+        **(
+            {"excluded_fees_kopecks": str(excluded_fees)}
+            if pnl is not None and excluded_fees > 0
+            else {}
+        ),
         "pnl": _metric(pnl, sorted(set(pnl_reasons) | set(estimates)), estimate=bool(estimates)),
         "rate": _metric(
             rate,
@@ -176,8 +183,9 @@ def _history(session, account, source):
         for c in view["money_classifications"]
     ):
         reasons.add("overall_internal_transfer_unproven")
+    excluded_fees = []
     first, end, closing, schedule, native_reasons, estimates = read_native_history(
-        session, native, selected, native_scope
+        session, native, selected, native_scope, excluded_fees=excluded_fees
     )
     reasons.update(native_reasons)
     return History(
@@ -189,6 +197,7 @@ def _history(session, account, source):
         tuple(Flow(day, amount, account.id) for day, amount in schedule),
         tuple(sorted(reasons)),
         tuple(sorted(estimates)),
+        excluded_fees_kopecks=sum(excluded_fees),
     )
 
 

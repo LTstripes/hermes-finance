@@ -5,6 +5,8 @@ Explained components are known subtotals; missing facts stay in unexplained.
 """
 
 import logging
+from collections import defaultdict
+from dataclasses import replace
 from datetime import timedelta
 
 from sqlalchemy import func, select
@@ -20,8 +22,11 @@ from hermes_finance.database import (
 )
 from hermes_finance.domain.liquid_capital import LiquidCapitalResult
 from hermes_finance.domain.monthly_summary import (
+    BalanceCheck,
+    BrokerCheck,
     CapitalChangeHint,
     CapitalChangeItem,
+    CapitalCheck,
     MonthlyCapitalChange,
     capital_change_component,
     explain_capital_change,
@@ -39,8 +44,15 @@ from hermes_finance.persistence import (
     PositionSnapshot,
     ReportingMonth,
 )
+from hermes_finance.services.capital_broker import (
+    account_transfers,
+    journal_cash,
+    verified_broker_cash,
+)
+from hermes_finance.services.capital_gold import gold_revaluation
 from hermes_finance.services.cash_balance import cash_balance_for_month
 from hermes_finance.services.external_flows import classify_external_flow
+from hermes_finance.services.owner_manual_gold_history import read_gold_histories
 from hermes_finance.services.passive_income import passive_income_for_month
 from hermes_finance.services.portfolio_source_coverage import portfolio_source_coverage_for_months
 from hermes_finance.services.returns_account_link import account_link
@@ -133,8 +145,7 @@ def _account_values(session, month_id, liquid):
             CashBalance.include_in_capital.is_(True),
         )
     ):
-        if row.account_id is not None:
-            values[row.account_id] = values.get(row.account_id, 0) + row.amount_kopecks
+        values[row.account_id] = values.get(row.account_id, 0) + row.amount_kopecks
     return values
 
 
@@ -244,25 +255,46 @@ def _broker_results(session, accounts, months):
             linked.setdefault(link["financial_account_id"], []).append(native)
     start, end = months[0].snapshot_date, months[-1].snapshot_date
     results = {}
+    cash = defaultdict(dict)
+    joint = defaultdict(dict)
     for account in accounts:
         if not account.include_in_capital or account.account_type not in {"brokerage", "iis"}:
             continue
         natives = linked.get(account.id, [])
         if len(natives) != 1:
             continue
+        rows = {}
         if len(months) == 2:
             row = read_monthly_result(
-                session, source_account=natives[0], opening_date=start, closing_date=end
+                session,
+                source_account=natives[0],
+                opening_date=start,
+                closing_date=end,
+                capital_rows=rows,
             )
             results[account.id] = {end: row}
         else:
             results[account.id] = read_monthly_results(
-                session, source_account=natives[0], opening_date=start, closing_date=end
+                session,
+                source_account=natives[0],
+                opening_date=start,
+                closing_date=end,
+                capital_rows=rows,
             )
-    return results
+        for day, events in rows.items():
+            if events is None:
+                joint[day][natives[0]] = account.id
+            else:
+                cash[day][account.id] = journal_cash(events)
+    for day in sorted(joint):
+        opening = day.replace(day=1) - timedelta(days=1)
+        cash[day].update(verified_broker_cash(session, opening, day, joint[day], results))
+    return results, cash
 
 
-def _investment_market_change(accounts, before, after, income, results, closing_date):
+def _investment_market_change(
+    accounts, before, after, income, results, closing_date, cash, transfers
+):
     """Account value change after known funding, less payouts already in Month flow.
 
     A missing account never poisons a separately proven account contribution.
@@ -271,6 +303,7 @@ def _investment_market_change(accounts, before, after, income, results, closing_
     """
     items = []
     valuation_items = []
+    checks = {}
     for account in accounts:
         if not account.include_in_capital or account.account_type not in {"brokerage", "iis"}:
             continue
@@ -279,6 +312,14 @@ def _investment_market_change(accounts, before, after, income, results, closing_
         reasons = ()
         hint = None
         source_reasons = ()
+        row = None
+        postings = cash.get(account.id)
+        opening, closing = before.get(account.id), after.get(account.id)
+        payouts_in_flow = sum(
+            source.amount.kopecks
+            for source in income.sources
+            if source.source_type == "investment_cash_flow" and source.account_id == account.id
+        )
         if account.id not in results:
             reasons = ("capital_investment_account_result_unavailable",)
             hint = "Проверьте однозначную связь счёта с его выписками в настройках источников."
@@ -297,40 +338,89 @@ def _investment_market_change(accounts, before, after, income, results, closing_
                 row.growth_kopecks is None
                 or row.contributions_kopecks is None
                 or row.withdrawals_kopecks is None
-                or row.assumptions_used
+                or (
+                    row.assumptions_used and not (postings and postings.joint and postings.verified)
+                )
+                or (postings and not postings.verified)
             ):
                 reasons = ("capital_investment_flows_unproven",)
             else:
-                payouts_in_flow = sum(
-                    source.amount.kopecks
-                    for source in income.sources
-                    if source.source_type == "investment_cash_flow"
-                    and source.account_id == account.id
-                )
-                amount = RubleAmount(row.growth_kopecks - payouts_in_flow)
+                # Undo analytical exclusions once. Confirmed broker gifts are
+                # external to investment returns, but not personal funding.
+                economic = row.growth_kopecks
+                if postings:
+                    economic += postings.gifts_in_schedule - postings.adjustment
+                amount = RubleAmount(economic - payouts_in_flow)
                 valuation_difference = RubleAmount(
                     (row.opening_kopecks - before[account.id])
                     - (row.closing_kopecks - after[account.id])
                 )
-                if row.approximate:
+                if row.approximate or (postings and postings.joint):
                     reasons = ("capital_investment_source_estimate",)
             if amount is None:
                 hint = _investment_unavailable_hint(
                     row, before.get(account.id), after.get(account.id)
                 )
+                if postings and any(not m.confirmed for m in postings.movements):
+                    hint = "Подтверди назначение движений по выписке. Встречные суммы показаны отдельно."
+                    if opening is None or closing is None:
+                        hint += " В капитале не хватает остатка на одну из дат."
+                elif postings and "source_control_mismatch" in source_reasons:
+                    hint = "Сверь контрольные суммы и остатки в брокерских выписках."
+                if "non_rub_money_valuation_unknown" in source_reasons:
+                    hint = (hint + " " if hint else "") + "У валютных движений нет рублёвой оценки."
         items.append(CapitalChangeItem(account.id, None, amount, reasons, hint, source_reasons))
         valuation_items.append(
             CapitalChangeItem(account.id, None, valuation_difference, reasons, hint, source_reasons)
         )
-    return capital_change_component(tuple(items)), capital_change_component(tuple(valuation_items))
+        remaining = None
+        crossings = tuple(transfers[(closing_date, account.id)])
+        known = [t.amount for t in crossings if t.amount is not None]
+        incoming = outgoing = None
+        if amount is not None and len(known) == len(crossings):
+            gifts = postings.gifts_in_schedule if postings else 0
+            incoming = row.contributions_kopecks - gifts - sum(v for v in known if v > 0)
+            outgoing = row.withdrawals_kopecks + sum(v for v in known if v < 0)
+        if opening is not None and closing is not None:
+            remaining = closing - opening - payouts_in_flow - sum(known)
+            if amount is not None:
+                remaining -= amount.kopecks + valuation_difference.kopecks
+        checks[account.id] = BrokerCheck(
+            statement_opening=row.opening_kopecks if row else None,
+            statement_closing=row.closing_kopecks if row else None,
+            statement_growth=row.growth_kopecks if row else None,
+            payouts_in_flow=payouts_in_flow,
+            contributions=row.contributions_kopecks if row else None,
+            withdrawals=row.withdrawals_kopecks if row else None,
+            adjustment=postings.adjustment if postings else None,
+            fees=postings.fees if postings else None,
+            gifts=postings.gifts_in_schedule + postings.excluded_gifts
+            if postings and postings.verified
+            else None,
+            movements=postings.movements if postings else (),
+            transfers=crossings,
+            incoming_difference=incoming,
+            outgoing_difference=outgoing,
+            market=amount.kopecks if amount is not None else None,
+            valuation_difference=valuation_difference.kopecks
+            if valuation_difference is not None
+            else None,
+            residual=remaining,
+            hint=hint,
+        )
+    return (
+        capital_change_component(tuple(items)),
+        capital_change_component(tuple(valuation_items)),
+        checks,
+    )
 
 
-def _non_broker_positions(session, accounts, month_ids):
-    account_ids = [
+def _gold_sources(session, accounts, month_ids):
+    account_ids = {
         account.id
         for account in accounts
         if account.include_in_capital and account.account_type not in {"brokerage", "iis"}
-    ]
+    }
     endpoints = {mid: {} for mid in month_ids}
     for position, instrument in session.execute(
         select(PositionSnapshot, Instrument)
@@ -340,63 +430,127 @@ def _non_broker_positions(session, accounts, month_ids):
             PositionSnapshot.account_id.in_(account_ids),
         )
     ):
-        kind = position.historical_instrument_type or instrument.instrument_type
         key = (position.account_id, position.instrument_id)
-        endpoints[position.reporting_month_id][key] = (position, kind, instrument.currency)
-    return endpoints
+        endpoints[position.reporting_month_id][key] = (position, instrument)
+    # A purchase followed by a full sale can leave neither snapshot with a position.
+    histories = (
+        {
+            (h["account_id"], h["instrument_id"]): h
+            for h in read_gold_histories(session)
+            if h["account_id"] in account_ids
+        }
+        if account_ids
+        else {}
+    )
+    names = {}
+    if histories:
+        ids = {instrument_id for _, instrument_id in histories}
+        names = dict(
+            session.execute(
+                select(Instrument.id, Instrument.name).where(Instrument.id.in_(ids))
+            ).all()
+        )
+    return endpoints, histories, names
 
 
-def _gold_revaluation(endpoints, current, previous):
-    """Match physical gold by account/instrument, never by name or total weight.
+def _balance(name, opening, closing, broker=None):
+    change = closing - opening if opening is not None and closing is not None else None
+    return BalanceCheck(name, opening, closing, change, broker)
 
-    Gold held inside brokerage/IIS is already within that account's result.
-    Quantity changes have no accepted transaction-history adapter here.
-    """
-    gold_keys = {
-        key
-        for mid in (previous.id, current.id)
-        for key, (_, kind, _) in endpoints[mid].items()
-        if kind == "gold"
-    }
-    items = []
-    for account_id, instrument_id in sorted(gold_keys):
-        key = (account_id, instrument_id)
-        before = endpoints[previous.id].get(key)
-        after = endpoints[current.id].get(key)
-        amount = None
-        reasons = ()
-        if before is None or after is None:
-            reasons = ("capital_gold_endpoints_unproven",)
-        elif before[1:] != ("gold", "RUB") or after[1:] != ("gold", "RUB"):
-            reasons = ("capital_gold_scope_unproven",)
-        elif (
-            before[0].market_value_kopecks is None
-            or after[0].market_value_kopecks is None
-            or before[0].price_date > previous.snapshot_date
-            or after[0].price_date > current.snapshot_date
-        ):
-            reasons = ("capital_gold_endpoints_unproven",)
-        elif before[0].quantity != after[0].quantity:
-            reasons = ("capital_gold_quantity_changed_history_unproven",)
+
+def _debt_checks(rows, previous, current, names):
+    # A monthly debt row has no durable identity. Compare categories or an
+    # explicit link only, never infer a payoff or a reserve from its name.
+    groups = defaultdict(lambda: ([], []))
+    for i, month in enumerate((previous, current)):
+        for row in rows[month.id]:
+            key = (row.include_in_liquid_capital, row.debt_type, row.linked_account_id)
+            groups[key][i].append(row)
+    checks = defaultdict(list)
+    for (included, kind, linked), (opening, closing) in groups.items():
+        label = "Кредитки" if kind == "credit_card" else "Прочие обязательства"
+        if linked:
+            label += " · " + names[linked]
+        if max(len(opening), len(closing)) > 1:
+            # Equal aggregate balances can conceal different obligations.
+            for row in opening:
+                checks[included].append(_balance(row.name, row.current_balance_kopecks, None))
+            for row in closing:
+                checks[included].append(_balance(row.name, None, row.current_balance_kopecks))
         else:
-            amount = RubleAmount(after[0].market_value_kopecks - before[0].market_value_kopecks)
-        items.append(CapitalChangeItem(account_id, instrument_id, amount, reasons))
-    return capital_change_component(tuple(items))
+            checks[included].append(
+                _balance(
+                    label,
+                    opening[0].current_balance_kopecks if opening else None,
+                    closing[0].current_balance_kopecks if closing else None,
+                )
+            )
+    return tuple(checks[True]), tuple(checks[False])
+
+
+def _reconciliation(before, after, opening, closing, brokers, debts, gold, names, flow):
+    rows = tuple(
+        _balance(
+            names.get(key, "Деньги без привязки к счёту"),
+            opening.get(key),
+            closing.get(key),
+            brokers.get(key),
+        )
+        for key in sorted(opening.keys() | closing.keys() | brokers.keys(), key=lambda k: k or 0)
+    )
+    # Account residuals use only confirmed transfers and already counted
+    # payouts. A one-sided balance cannot certify an investment movement.
+    residual = None
+    if brokers and all(row.residual is not None for row in brokers.values()):
+        residual = sum(row.residual for row in brokers.values())
+    return CapitalCheck(
+        assets_change=after.total_assets.kopecks - before.total_assets.kopecks,
+        debt_effect=before.total_debts_included.kopecks - after.total_debts_included.kopecks,
+        accounts=rows,
+        debts=debts[0],
+        excluded_debts=debts[1],
+        gold=gold,
+        broker_residual=residual,
+        remaining_residual=flow.unexplained.kopecks - residual if residual is not None else None,
+    )
 
 
 def capital_flows_for_months(session, accounts, months, liquid, balances, passive, scope):
     """Share matched positions and verified sources across consecutive month ends only."""
-    positions = _non_broker_positions(session, accounts, [m.id for m in months])
+    positions, histories, metals = _gold_sources(session, accounts, [m.id for m in months])
+    names = {a.id: a.name for a in accounts}
+    debts = defaultdict(list)
+    for row in session.scalars(
+        select(Debt).where(Debt.reporting_month_id.in_(positions)).order_by(Debt.id)
+    ):
+        debts[row.reporting_month_id].append(row)
     with source_read_snapshot(session):
-        results = _broker_results(session, accounts, months)
+        results, postings = _broker_results(session, accounts, months)
+        transfers = account_transfers(
+            session,
+            months,
+            {
+                a.id
+                for a in accounts
+                if a.include_in_capital and a.account_type in {"brokerage", "iis"}
+            },
+        )
     flows = {}
     for previous, current in zip(months, months[1:], strict=False):
         mid = current.id
-        market, valuation_difference = _investment_market_change(
-            accounts, scope[previous.id], scope[mid], passive[mid], results, current.snapshot_date
+        market, valuation_difference, brokers = _investment_market_change(
+            accounts,
+            scope[previous.id],
+            scope[mid],
+            passive[mid],
+            results,
+            current.snapshot_date,
+            postings[current.snapshot_date],
+            transfers,
         )
+        gold, gold_checks = gold_revaluation(positions, current, previous, histories, names, metals)
         cash = balances[mid]
-        flows[mid] = explain_capital_flow(
+        flow = explain_capital_flow(
             start=liquid[previous.id].liquid_capital_net,
             end=liquid[mid].liquid_capital_net,
             monthly_flow=RubleAmount(
@@ -405,7 +559,21 @@ def capital_flows_for_months(session, accounts, months, liquid, balances, passiv
             passive_income_in_flow=cash.breakdown.passive_income,
             investment_market_change=market,
             investment_valuation_difference=valuation_difference,
-            physical_gold_revaluation=_gold_revaluation(positions, current, previous),
+            physical_gold_revaluation=gold,
+        )
+        flows[mid] = replace(
+            flow,
+            reconciliation=_reconciliation(
+                liquid[previous.id],
+                liquid[mid],
+                scope[previous.id],
+                scope[mid],
+                brokers,
+                _debt_checks(debts, previous, current, names),
+                gold_checks,
+                names,
+                flow,
+            ),
         )
     return flows
 

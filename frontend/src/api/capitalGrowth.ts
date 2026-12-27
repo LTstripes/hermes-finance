@@ -1,5 +1,5 @@
 import { apiRequest } from "./client";
-import type { MoneyValue } from "./types";
+import type { CapitalCheck, MoneyValue } from "./types";
 
 export type Contributions = {
   earned: MoneyValue;
@@ -41,6 +41,7 @@ export type CapitalGrowth = {
   points: GrowthPeriod[];
   windows: GrowthPeriod[];
   comparable_months: number;
+  latest_reconciliation?: CapitalCheck | null;
 };
 
 export function getCapitalGrowth(reportId: number, signal: AbortSignal) {

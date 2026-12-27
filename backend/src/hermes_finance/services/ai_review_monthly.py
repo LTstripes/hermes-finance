@@ -45,7 +45,14 @@ def capital_bridge(session, month, account_refs, instrument_refs, passive_income
     if change is None:
         return _section(None, ["capital_change_unavailable"])
     data = change.model_dump(
-        mode="json", exclude={"reporting_month_id", "previous_reporting_month_id"}
+        mode="json",
+        # Local checks contain private labels. Both exports already have their
+        # own, reference-only movement, statement and gold projections.
+        exclude={
+            "reporting_month_id": True,
+            "previous_reporting_month_id": True,
+            "flow_breakdown": {"reconciliation"},
+        },
     )
     flow = data["flow_breakdown"]
     data["residual_paths"] = {

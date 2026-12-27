@@ -47,6 +47,8 @@ from hermes_finance.services.portfolio_twrr import twrr_for_interval
 from hermes_finance.services.statement_top_ups import statement_top_up_totals
 from hermes_finance.statement_import.mybroker import MyBrokerError
 
+PENDING_SCOPES = frozenset({"unresolved", "stale", "ineffective", "membership"})
+
 
 def _memberships(session, start, end, account_id):
     rows = defaultdict(list)
@@ -339,11 +341,7 @@ def month_rows(session, months, accounts):
                 )
             )
         relevant = [r for r in rows if participation[r["account_id"]]["included"] is not False]
-        pending = sum(
-            r["scope"] in ("unresolved", "stale", "ineffective", "membership")
-            for a in relevant
-            for r in a["events"]
-        )
+        pending = sum(r["scope"] in PENDING_SCOPES for a in relevant for r in a["events"])
         missing = sum(r["cash"] == "unknown" or r["in_kind"] == "unknown" for r in relevant)
         result.append(
             dict(

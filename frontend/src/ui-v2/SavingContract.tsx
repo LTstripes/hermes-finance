@@ -180,6 +180,12 @@ export function SavingContract({
       {row.rollover_matches != null && (
         <small>{row.rollover_matches ? "Перенос сходится" : "Суммы переноса расходятся"}</small>
       )}
+      {replacing && t?.interest_kopecks != null && (
+        <small>
+          Проценты прежнего договора {money(t.interest_kopecks)}. Перенос повторного дохода не
+          создаёт.
+        </small>
+      )}
       {createPortal(
         <dialog
           ref={dialog}

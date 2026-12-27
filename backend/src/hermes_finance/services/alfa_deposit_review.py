@@ -212,21 +212,18 @@ def reconcile_deposit(
     difference = None if balance is None or recorded_kopecks is None else balance - recorded_kopecks
 
     interest = rate = None
-    if deposit_type == "savings":
+    if any(
+        re.search(r"проц|сторно", f"{r.fields['merchant']} {r.fields['comment']}", re.IGNORECASE)
+        for r in unknown
+    ):
+        messages.append("Нужна проверка начислений или сторно процентов.")
+    elif deposit_type == "savings":
         interest, rate = _interest(booked, period_start)
     elif payouts:
-        if any(
-            re.search(
-                r"проц|сторно", f"{r.fields['merchant']} {r.fields['comment']}", re.IGNORECASE
-            )
-            for r in unknown
-        ):
-            messages.append("Нужна проверка начислений или сторно процентов.")
-        else:
-            interest = sum(r.amount_kopecks for r, _ in payouts)
-            rates = {value for _, value in payouts}
-            if len(rates) == len(contracts) == 1:
-                rate = rates.pop()
+        interest = sum(r.amount_kopecks for r, _ in payouts)
+        rates = {value for _, value in payouts}
+        if len(rates) == len(contracts) == 1:
+            rate = rates.pop()
     if interest is not None and rate is None:
         messages.append("Единая ставка за месяц не подтверждена.")
     return DepositReview(

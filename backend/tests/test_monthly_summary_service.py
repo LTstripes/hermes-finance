@@ -616,6 +616,63 @@ def test_capital_growth_sources_regroup_only_recorded_flow(
     assert flow.end.kopecks - flow.start.kopecks == RubleAmount.from_api(delta).kopecks
 
 
+@pytest.mark.parametrize(
+    "case,opening,closing,cash,expense,residual",
+    [
+        ("reserve", "1000", None, "100", "900", 0),
+        ("borrow", "0", "200", "1200", None, 0),
+        ("repay", "200", "0", "800", None, 0),
+        ("waived", "200", "0", "1000", None, 20_000),
+        ("missing", "200", None, "1000", None, 20_000),
+    ],
+)
+def test_obligation_is_not_a_second_flow(
+    capital_flow_months, case, opening, closing, cash, expense, residual
+):
+    from hermes_finance.services.cash import create_cash_balance
+    from hermes_finance.services.debts import create_debt
+    from hermes_finance.services.expenses import create_expense_entry, create_saving_allocation
+
+    session, jan, feb = capital_flow_months
+    for month, amount, debt in ((jan, "1000", opening), (feb, cash, closing)):
+        create_cash_balance(session, reporting_month_id=month.id, name="Synthetic", amount=amount)
+        if debt is not None:
+            create_debt(
+                session,
+                reporting_month_id=month.id,
+                name="Synthetic reserve",
+                debt_type="other",
+                current_balance=debt,
+                include_in_liquid_capital=case != "reserve",
+            )
+    if case == "reserve":
+        add_salary(session, month_id=jan.id, net_amount="1000")
+        create_saving_allocation(
+            session, reporting_month_id=jan.id, destination="Synthetic", amount="1000"
+        )
+        assert cash_balance_for_month(session, jan.id).total == RubleAmount(0)
+    if expense:
+        create_expense_entry(
+            session,
+            reporting_month_id=feb.id,
+            category="Synthetic purchase",
+            amount=expense,
+            expense_type="other",
+        )
+    flow = monthly_summary(session, feb.id).capital_change.flow_breakdown
+    check = flow.reconciliation
+    assert flow.end.kopecks - flow.start.kopecks == check.assets_change + check.debt_effect
+    assert flow.monthly_flow.kopecks == (-90_000 if expense else 0)
+    assert flow.unexplained.kopecks == residual
+    if case == "reserve":
+        assert flow.start.kopecks == 100_000 and flow.end.kopecks == 10_000
+        assert check.excluded_debts[0].opening == 100_000 and not check.debts
+        assert check.debt_effect == 0
+    else:
+        assert check.debts[0].closing == (int(closing) * 100 if closing is not None else None)
+        assert (check.debts[0].change is None) == (case == "missing")
+
+
 @pytest.mark.parametrize("case", ["same", "changed", "missing", "future", "partial"])
 def test_capital_flow_gold_revaluation_preserves_unknown(capital_flow_months, case):
     from hermes_finance.services.positions import create_position_snapshot
@@ -912,6 +969,94 @@ def test_capital_flow_investments_exclude_recorded_payouts(capital_flow_months, 
         assert "денежные движения" not in item.unavailable_hint
     if case in {"partial", "partial_basis"}:
         assert investments.items[1].unavailable_hint
+
+
+@pytest.mark.parametrize("scope", [None, "outside", "stale", "membership", "unresolved"])
+def test_capital_journal_shows_actual_charges_and_opposite_transfer_gaps(
+    capital_flow_months, monkeypatch, scope
+):
+    from types import SimpleNamespace
+
+    from hermes_finance.services import flow_authority
+    from hermes_finance.services import monthly_capital_change as service
+    from hermes_finance.services.capital_growth import capital_growth_history
+    from hermes_finance.services.capital_reconciliation import reconcile
+    from hermes_finance.services.cash import create_cash_balance
+    from hermes_finance.services.source_monthly_returns import SourceReturnFlow
+
+    session, jan, feb = capital_flow_months
+    broker = create_account(session, name="Synthetic broker", account_type="brokerage")
+    for month, amount in ((jan, "1000"), (feb, "1027")):
+        create_cash_balance(
+            session,
+            reporting_month_id=month.id,
+            account_id=broker.id,
+            name="Synthetic",
+            amount=amount,
+        )
+    day = date(2031, 2, 10)
+    rows = [
+        SourceReturnFlow(day, 5000, "confirmed", True, (), "external_deposit"),
+        SourceReturnFlow(day, -5000, "confirmed", True, (), "external_withdrawal"),
+        SourceReturnFlow(day, 3000, "confirmed", False, (), "broker_promo_gift_excluded"),
+        SourceReturnFlow(day, -300, "confirmed", False, (), "broker_fee_excluded"),
+    ]
+
+    def monthly_result(*args, capital_rows=None, **kwargs):
+        if capital_rows is not None:
+            capital_rows[feb.snapshot_date] = rows
+        return SimpleNamespace(
+            opening_kopecks=100000,
+            closing_kopecks=102700,
+            contributions_kopecks=5000,
+            withdrawals_kopecks=5000,
+            growth_kopecks=0,
+            assumptions_used=False,
+            approximate=True,
+            reason_codes=(),
+        )
+
+    monkeypatch.setattr(service, "_source_scopes", lambda session: {"source": "source"})
+    monkeypatch.setattr(
+        service,
+        "account_link",
+        lambda *args: {"status": "linked", "financial_account_id": broker.id},
+    )
+    monkeypatch.setattr(service, "read_monthly_result", monthly_result)
+    if scope:
+        # Unresolved portfolio participation does not erase a known account movement.
+        transfers = [
+            dict(
+                account_id=broker.id,
+                amount_kopecks="5000",
+                day=day.isoformat(),
+                scope=scope if direction == "contribution" else "outside",
+                direction=direction,
+                bank_id=1,
+                reasons=[],
+            )
+            for direction in ("contribution", "withdrawal")
+        ]
+        monkeypatch.setattr(flow_authority, "history", lambda *args: transfers)
+    jan.status = feb.status = "closed"
+    session.commit()
+    flow = monthly_summary(session, feb.id).capital_change.flow_breakdown
+    check = flow.reconciliation
+    row = check.accounts[0].broker
+    assert (row.fees, row.gifts, row.adjustment) == (-300, 3000, -2700)
+    assert row.market == 2700 and flow.unexplained == RubleAmount(0)
+    assert check.broker_residual == check.remaining_residual == 0
+    if not scope:
+        assert check.needs_review
+        assert (row.incoming_difference, row.outgoing_difference) == (5000, 5000)
+        return
+    pending = scope != "outside"
+    assert (row.incoming_difference, row.outgoing_difference) == (0, 0)
+    assert row.transfers[0].amount == 5000 and row.transfers[0].pending is pending
+    assert check.needs_review is pending
+    assert reconcile(session, feb)["needs_review"] is pending
+    history = capital_growth_history(session, feb.id)
+    assert ("transfer_review" in history.points[-1].report.limitations) is pending
 
 
 @pytest.mark.parametrize("case", ["linked", "unlinked", "mismatch", "excluded"])

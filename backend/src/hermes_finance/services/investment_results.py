@@ -82,9 +82,12 @@ def _instrument_rows(positions, period, archived=()):
         members = [by_id[key] for key in group["position_ids"]]
         result = group["totals"]["result"]
         states = {row["closed"] for row in members}
+        # A confirmed coupon can outlive an unknown trading loss. Keep the
+        # known money in totals without assigning a sign to the security.
+        incomplete = members[0]["isin"] is not None and result["coverage"] != "complete"
         yield {
             **group,
-            "sign": _sign(result["known_kopecks"]),
+            "sign": "unknown" if incomplete else _sign(result["known_kopecks"]),
             "rank_eligible": result["coverage"] == "complete"
             and not result["estimate"]
             and all(row["period"] == period for row in members),
@@ -100,7 +103,7 @@ def _leaders(instruments):
     for group in instruments:
         identity = group["id"]
         value = group["totals"]["result"]["known_kopecks"]
-        if group["sign"] == "unknown":
+        if value is None:
             continue
         known[identity] = value
         if not group["rank_eligible"]:

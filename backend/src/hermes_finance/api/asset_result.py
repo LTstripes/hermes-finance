@@ -80,6 +80,7 @@ class DailyTwrr(DTO):
 
 
 class SelectedRates(DTO):
+    excluded_fees_kopecks: str | None = None
     account_ids: list[int] | None = None
     security_basis: Literal["snapshot", "statement"] | None = None
     daily_twrr: DailyTwrr | None = None

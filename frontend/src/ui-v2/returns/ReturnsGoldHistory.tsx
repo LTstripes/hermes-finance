@@ -109,7 +109,7 @@ function Result({
     ),
   ];
   const facts = [
-    ["Результат", clean?.value ?? null],
+    ["С начала истории", clean?.value ?? null],
     ["Покупки", value.buy_amount_kopecks],
     ["Продажи", value.sale_amount_kopecks],
   ] as const;
@@ -147,6 +147,11 @@ function Result({
         Операции учтены по {formatDate(value.as_of_date)}
         {!valuation ? "; оценка не подтверждена" : ""}.
       </p>
+      {value.separate_fees_kopecks === null && (
+        <p className={styles.muted}>
+          Отдельные комиссии неизвестны. Результат показан до их вычета.
+        </p>
+      )}
       <details className={styles.details}>
         <summary>Основа расчёта</summary>
         {!!value.reason_codes.length && <code>{value.reason_codes.join(", ")}</code>}
@@ -208,6 +213,7 @@ export function ReturnsGoldHistory({
   const [error, setError] = useState("");
   const histories = !refreshing && !query.isFetching && !query.isError ? query.data : undefined;
   const current = histories?.length === 1 ? histories[0] : null;
+  const review = current?.snapshot_review;
   const blocked = busy || pending !== null;
   useEffect(() => {
     onNavigationStateChange?.({ dirty, pending: blocked });
@@ -291,12 +297,12 @@ export function ReturnsGoldHistory({
       setBusy(false);
     }
   }
-  async function previewDraft() {
+  async function previewDraft(candidate = draft) {
     setBusy(true);
     setError("");
     setMessage("");
     setPreview(null);
-    const intent = structuredClone(draft);
+    const intent = structuredClone(candidate);
     try {
       const value = await previewGoldHistory(intent);
       setPreview({ intent, value, revision });
@@ -390,7 +396,7 @@ export function ReturnsGoldHistory({
           </div>
           <p>
             {current.currentness === "current"
-              ? "Основа актуальна"
+              ? "Операции заявлены за период"
               : "Зависимости изменились; прежний результат не является актуальным"}{" "}
             · {formatDate(current.declaration.covered_from)} —{" "}
             {formatDate(current.declaration.covered_to)}
@@ -401,6 +407,64 @@ export function ReturnsGoldHistory({
             clean={cleanResult}
             decomposition={current.clean_decomposition}
           />
+          {review?.quantity_conflict && (
+            <p className={styles.notice}>
+              Вес по сделкам отличается от снимка. Для сравнения себестоимости сверь остаток на дату
+              оценки.
+            </p>
+          )}
+          {review?.difference_kopecks != null && (
+            <p className={review.difference_kopecks === "0" ? styles.muted : styles.notice}>
+              Себестоимость остатка на {formatDate(current.result.as_of_date)} по снимку{" "}
+              {money(review.snapshot_cost_kopecks)}, по сделкам без отдельных комиссий (FIFO){" "}
+              {money(review.fifo_cost_kopecks)}.{" "}
+              {review.difference_kopecks === "0" ? (
+                "Суммы совпадают."
+              ) : (
+                <>
+                  Снимок минус сделки {money(review.difference_kopecks)}. Снимок сохранён без
+                  изменений.
+                </>
+              )}
+            </p>
+          )}
+          {review?.snapshot_date && review.snapshot_date > current.declaration.covered_to && (
+            <div className={styles.notice}>
+              <p>
+                Последний снимок на {formatDate(review.snapshot_date)}, цена на{" "}
+                {formatDate(review.price_date)}. После {formatDate(current.declaration.covered_to)}{" "}
+                операции пока не подтверждены.
+              </p>
+              {review.can_extend && current.currentness === "current" ? (
+                <>
+                  <p>
+                    Если после этой даты не было сделок, переводов и отдельных комиссий, проверь
+                    продление без новых операций.
+                  </p>
+                  <Button
+                    type="button"
+                    disabled={blocked || dirty}
+                    onClick={() => {
+                      const through = review.snapshot_date;
+                      if (!through) return;
+                      const next = {
+                        ...edit(current),
+                        covered_to: through,
+                        current_quantity_date: through,
+                        change_reason: `После ${current.declaration.covered_to} по ${through} сделок, переводов и отдельных комиссий не было.`,
+                      };
+                      change(next);
+                      void previewDraft(next);
+                    }}
+                  >
+                    Проверить продление по {formatDate(review.snapshot_date)} без операций
+                  </Button>
+                </>
+              ) : (
+                <p>Сверь даты, вид актива, вес и операции через «Исправить».</p>
+              )}
+            </div>
+          )}
           <table className={formStyles.savedTable} aria-label="Сохранённые операции">
             <thead>
               <tr>
@@ -748,6 +812,7 @@ export function ReturnsGoldHistory({
                 ? "исправление"
                 : "без изменения сведений"}
           </h4>
+          {preview.intent.change_reason && <p>{preview.intent.change_reason}</p>}
           <p>
             {formatDate(preview.value.declaration.covered_from)} —{" "}
             {formatDate(preview.value.declaration.covered_to)} ·{" "}

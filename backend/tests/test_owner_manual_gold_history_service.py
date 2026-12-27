@@ -204,6 +204,68 @@ def economic_rows(database):
         }
 
 
+@pytest.mark.parametrize(
+    "grams, price_day, offer", [("9", 30, True), ("8", 30, False), ("9", 28, False)]
+)
+def test_review_only_offers_explicit_extension_for_current_quote_and_same_quantity(
+    source, grams, price_day, offer
+):
+    database, session, account_id, instrument_id, _ = source
+    payload = intent(source)
+    confirm(session, payload)
+    month = create_reporting_month(session, year=2033, month=4, snapshot_date=date(2033, 4, 30))
+    create_position_snapshot(
+        session,
+        reporting_month_id=month.id,
+        account_id=account_id,
+        instrument_id=instrument_id,
+        quantity=grams,
+        average_cost_per_unit="3000",
+        market_price_per_unit="3100",
+        price_date=date(2033, 4, price_day),
+    )
+    close_reporting_month(session, month.id)
+    before = economic_rows(database)
+    (old,) = gold.read_gold_histories(session, with_review=True)
+    assert old["snapshot_review"]["can_extend"] is offer
+    assert old["snapshot_review"]["difference_kopecks"] is None  # carried March quote
+    assert old["result"]["as_of_date"] == "2033-03-29"
+    assert old["declaration"]["covered_to"] == "2033-03-31"
+    if offer:
+        _, _, rows = gold._scope(session, account_id, instrument_id)
+        conflict = gold._snapshot_review(
+            rows,
+            old["declaration"],
+            dict(old["valuation"], quantity="8", snapshot_date=old["result"]["as_of_date"]),
+            old["result"],
+            old["clean_decomposition"],
+        )
+        assert conflict["quantity_conflict"] and not conflict["can_extend"]
+        extended = dict(
+            payload,
+            expected_revision=1,
+            covered_to="2033-04-30",
+            current_quantity_date="2033-04-30",
+            change_reason="No activity",
+        )
+        gold.preview_gold_history(session, extended)
+        assert gold.read_gold_histories(session)[0]["revision"] == 1
+        confirm(session, extended, "confirm-synthetic-extension")
+        (updated,) = gold.read_gold_histories(session, with_review=True)
+        assert updated["result"]["as_of_date"] == "2033-04-30"
+        assert updated["events"] == old["events"]
+        assert updated["snapshot_review"] == {
+            "snapshot_date": "2033-04-30",
+            "price_date": "2033-04-30",
+            "can_extend": False,
+            "quantity_conflict": False,
+            "fifo_cost_kopecks": "2400000",
+            "snapshot_cost_kopecks": "2700000",
+            "difference_kopecks": "300000",
+        }
+    assert economic_rows(database) == before
+
+
 def test_preview_apply_readback_exact_bridge_and_closed_months_unchanged(source):
     database, session, *_ = source
     before = economic_rows(database)
@@ -514,6 +576,17 @@ def test_multiple_purchases_allow_total_but_not_unproved_cost_allocation(source)
     assert result["realized_result_kopecks"] is None
     assert result["unrealized_result_kopecks"] is None
     assert result["decomposition_reason_codes"] == ["gold_cost_allocation_unproven"]
+
+
+def test_exited_gold_does_not_compare_zero_cost_to_nonzero_holding(source):
+    payload = intent(source, current_quantity="0")
+    payload["events"][1].update(grams="12", amount_rub="40000.00")
+    confirm(source[1], payload)
+    (history,) = gold.read_gold_histories(source[1], with_review=True)
+    review = history["snapshot_review"]
+    assert review["quantity_conflict"]
+    assert review["fifo_cost_kopecks"] is review["difference_kopecks"] is None
+    assert not review["can_extend"]
 
 
 def test_fully_exited_gold_without_snapshot_uses_affirmative_zero_grams(source):

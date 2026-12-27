@@ -106,6 +106,10 @@
   margin-bottom: 8px;
 }
 
+.growth .growthDetails dl {
+  display: block;
+}
+
 .growth p {
   margin-top: 6px;
 }

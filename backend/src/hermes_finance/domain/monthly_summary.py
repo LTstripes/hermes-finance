@@ -194,6 +194,109 @@ class CapitalChangeHint:
 
 
 @dataclass(frozen=True, slots=True)
+class GoldCheck:
+    """Calendar observations and attested movements. Amounts in kopecks."""
+
+    name: str
+    opening_price_date: date | None
+    closing_price_date: date | None
+    covered_from: date | None
+    covered_to: date | None
+    opening: int | None
+    closing: int | None
+    purchases: int | None
+    sales: int | None
+    separate_fees: int | None
+    result: int | None
+    hint: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class BrokerMovement:
+    day: date
+    amount: int
+    kind: str
+    confirmed: bool
+
+
+@dataclass(frozen=True, slots=True)
+class TransferCheck:
+    day: date
+    amount: int | None
+    bank_matched: bool
+    internal: bool
+    pending: bool
+
+
+@dataclass(frozen=True, slots=True)
+class BrokerCheck:
+    """Evidence for one account. The statement decomposition is non-additive."""
+
+    statement_opening: int | None
+    statement_closing: int | None
+    statement_growth: int | None
+    payouts_in_flow: int
+    contributions: int | None
+    withdrawals: int | None
+    adjustment: int | None
+    fees: int | None
+    gifts: int | None
+    movements: tuple[BrokerMovement, ...]
+    transfers: tuple[TransferCheck, ...]
+    incoming_difference: int | None
+    outgoing_difference: int | None
+    market: int | None
+    valuation_difference: int | None
+    residual: int | None
+    hint: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class BalanceCheck:
+    name: str
+    opening: int | None
+    closing: int | None
+    change: int | None
+    broker: BrokerCheck | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class CapitalCheck:
+    """Second view of the SAME bridge, including debt already in the endpoints."""
+
+    assets_change: int
+    debt_effect: int
+    accounts: tuple[BalanceCheck, ...]
+    debts: tuple[BalanceCheck, ...]
+    excluded_debts: tuple[BalanceCheck, ...]
+    gold: tuple[GoldCheck, ...]
+    broker_residual: int | None
+    remaining_residual: int | None
+
+    @property
+    def transfers_pending(self):
+        return any(
+            t.pending or t.amount is None
+            for row in self.accounts
+            if row.broker is not None
+            for t in row.broker.transfers
+        )
+
+    @property
+    def needs_review(self):
+        return (
+            any(row.change is None for row in (*self.accounts, *self.debts))
+            or any(g.result is None for g in self.gold)
+            or self.transfers_pending
+            or any(
+                b.market is None or b.residual or b.incoming_difference or b.outgoing_difference
+                for row in self.accounts
+                if (b := row.broker) is not None
+            )
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class CapitalFlowBreakdown:
     start: RubleAmount
     monthly_flow: RubleAmount
@@ -206,6 +309,7 @@ class CapitalFlowBreakdown:
     end: RubleAmount
     investment_valuation_difference: CapitalChangeComponent = capital_change_component(())
     unexplained_hint: str | None = None
+    reconciliation: CapitalCheck | None = None
 
 
 def explain_capital_flow(

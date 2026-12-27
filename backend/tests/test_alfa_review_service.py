@@ -33,6 +33,78 @@ def credit(merchant, amount, **fields):
     return bank_row(**(defaults | fields))
 
 
+def test_certificate_is_corroboration_per_contract_not_another_credit(
+    tmp_path, db, capsys, monkeypatch
+):
+    statement = tmp_path / FILE
+    other = PAID.replace("SYNTH01", "SYNTH02")
+    statement.write_bytes(
+        csv_file(
+            credit(OPEN, "100.00", transactionDate="05.10.2030"),
+            credit(PAID, "1.07", transactionDate="20.10.2030"),
+            credit(PAID, "1.07", transactionDate="20.10.2030"),
+            credit(other, "1.07", transactionDate="20.10.2030"),
+        )
+    )
+    first = dict(line=2, paid_on="2030-10-20", amount_kopecks=107)
+    last = dict(first, line=5)
+    args = [
+        "--database",
+        str(db.database_path),
+        "--statement",
+        str(statement),
+        "--interest-certificate-json",
+        "--full-month",
+    ]
+    monkeypatch.setattr("sys.stdin", StringIO(json.dumps([first, first, last])))
+    assert main(args) == 0
+    output = capsys.readouterr().out
+    assert "SYNTH" not in output and NUMBER not in output
+    (deposit,) = json.loads(output)["deposits"]
+    assert deposit["review"]["interest_kopecks"] == 321
+    assert deposit["interest_difference_kopecks"] is None
+    a, b = deposit["contracts"]
+    assert [a["matched_count"], b["matched_count"]] == [2, 1]
+    assert a["status"] == b["status"] == "matched"
+    assert a["statement_kopecks"] == a["certificate_kopecks"] == 214
+    monkeypatch.setattr(
+        "sys.stdin", StringIO('[{"line":2,"line":3,"paid_on":"2030-10-20","amount_kopecks":107}]')
+    )
+    assert main(args) == 1
+    assert "SYNTH" not in capsys.readouterr().err
+    for certificate, full, status in (
+        ([], True, "statement_only"),
+        ([first], True, "check_certificate"),
+        ([first, dict(first, paid_on="2030-10-21")], True, "check_certificate"),
+        ([first, first], False, "incomplete"),
+    ):
+        result = review_file(db.database_path, statement, full_month=full, certificate=certificate)
+        item = result["deposits"][0]
+        assert item["contracts"][0]["status"] == status
+        assert item["review"]["interest_kopecks"] == (321 if full else None)
+    for bad in (
+        dict(first, line=9),
+        dict(first, amount_kopecks=True),
+        dict(first, paid_on="2030-11-20"),
+    ):
+        with pytest.raises(ValueError):
+            review_file(db.database_path, statement, full_month=True, certificate=[bad])
+
+
+@pytest.mark.parametrize("posted,status", [("", "incomplete"), ("01.11.2030", "matched")])
+def test_uncertain_reversal_does_not_certify_a_contract(tmp_path, db, posted, status):
+    statement = tmp_path / FILE
+    statement.write_bytes(
+        csv_file(
+            credit(PAID, "1.07", transactionDate="20.10.2030"),
+            credit("Сторно процентов", "1.07", type="Списание", transactionDate=posted),
+        )
+    )
+    proof = [dict(line=2, paid_on="2030-10-20", amount_kopecks=107)]
+    result = review_file(db.database_path, statement, full_month=True, certificate=proof)
+    assert result["deposits"][0]["contracts"][0]["status"] == status
+
+
 def test_diary_processing_counts_only_included_rows_even_when_amounts_offset(tmp_path, db):
     statement = tmp_path / FILE
     fields = dict(accountNumber=NUMBER, amount="123.45", status="В обработке")
@@ -123,6 +195,11 @@ def test_cli_preview_is_local_read_only_and_redacted(tmp_path, db, capsys):
     assert deposit["review"]["calculated_kopecks"] == 77823
     assert deposit["review"]["rate_basis_points"] == 950
     assert deposit["review"]["difference_kopecks"] == 123
+    assert deposit["interest_difference_kopecks"] == 123
+    assert deposit["account_type"] == "savings"
+    assert deposit["snapshot_rows"] == [
+        {"balance_kopecks": 77700, "forecast_kopecks": 648, "actual_kopecks": 0}
+    ]
     assert result["saved_allocations"][0]["amount_kopecks"] == 10700
     assert result["funding"]["new_money_kopecks"] is None
     assert result["rollover"] is None

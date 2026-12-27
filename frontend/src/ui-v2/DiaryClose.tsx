@@ -29,9 +29,9 @@ const classes = {
 };
 const components = {
   flow: "Доходы минус расходы",
-  market: "Рынок",
+  market: "Брокерские и ИИС без выплат",
   valuation: "Разница оценки",
-  gold: "Переоценка золота",
+  gold: "Золото за месяц",
 };
 
 function CapitalCheck({ capital: c }: { capital: CapitalReconciliation }) {
@@ -41,7 +41,7 @@ function CapitalCheck({ capital: c }: { capital: CapitalReconciliation }) {
         Изменение капитала {delta(c.change_kopecks)} ·{" "}
         {c.report_residual_kopecks !== 0
           ? `не объяснено ${delta(c.report_residual_kopecks)}`
-          : c.partial || c.steps.some((step) => step.partial)
+          : c.partial || c.needs_review || c.steps.some((step) => step.partial)
             ? "сверка по известным суммам"
             : "суммы сходятся"}
       </summary>
@@ -128,7 +128,7 @@ function CapitalCheck({ capital: c }: { capital: CapitalReconciliation }) {
                   ) : null}
                   {a.market_kopecks != null && (
                     <p>
-                      Рынок {amount(a.market_kopecks)} · разница оценки{" "}
+                      Вклад счёта без выплат {amount(a.market_kopecks)} · разница оценки{" "}
                       {amount(a.valuation_kopecks)}
                     </p>
                   )}

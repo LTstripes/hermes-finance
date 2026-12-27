@@ -20,7 +20,7 @@ START, END = date(2029, 12, 31), date(2030, 1, 31)
 NAMES = ["1234567", "7654321"]
 
 
-def save_joint_month(database, monkeypatch, *, postings=None):
+def save_joint_month(database, monkeypatch, *, postings=None, reported_pnl=None):
     # As in a monthly save, the two XML statements have different native accounts
     # and one common PDF. Only the extraction of the synthetic PDF is stubbed.
     report = InvestmentReport(
@@ -29,7 +29,7 @@ def save_joint_month(database, monkeypatch, *, postings=None):
         END,
         (),
         {name: 209000 for name in NAMES},
-        {name: 9000 for name in NAMES},
+        reported_pnl or {name: 9000 for name in NAMES},
         {(name, ISIN): ("10", 110000) for name in NAMES},
         frozenset(),
         frozenset(NAMES),
@@ -502,6 +502,119 @@ def test_two_account_cash_difference_is_bonus_less_settlement_charge(database, m
         )
         assert incomplete == omitted
         assert balance["difference_kopecks"] == 0
+
+
+@pytest.mark.parametrize("case", ["assumed", "verified", "disputed", "foreign"])
+def test_capital_accepts_only_reconciled_joint_cash_and_shows_offsetting_gaps(
+    database, monkeypatch, case
+):
+    from xml.etree import ElementTree as ET
+
+    from test_broker_statement_evidence import add_synthetic_posting
+    from test_investment_review_service import _second_account
+
+    from hermes_finance.services import source_return_evidence
+    from hermes_finance.services.capital_composition import closed_report_comparison
+    from hermes_finance.services.capital_growth import capital_growth_history
+    from hermes_finance.services.cash import create_cash_balance
+    from hermes_finance.services.reporting_months import create_reporting_month
+
+    assumed = case != "verified"
+
+    def postings(xml, name):
+        if case in {"disputed", "foreign"} and name == NAMES[0]:
+            for amount in ("17", "-17"):
+                xml = add_synthetic_posting(xml, "Unknown", "Synthetic posting", amount)
+            if case == "foreign":
+                root = ET.fromstring(xml)
+                for row in root.findall(".//{MyBroker}p_code[@volume]")[-2:]:
+                    row.set("p_code", "USD")
+                xml = ET.tostring(root)
+            return xml
+        if assumed:
+            return xml
+        root = ET.fromstring(xml)
+        root.find(".//{MyBroker}Details[@active_name='RUB']").set("income_rest", "2000")
+        rows = root.find(".//{MyBroker}rn_Collection")
+        rows.remove(rows[-1])
+        if name != NAMES[0]:
+            return ET.tostring(root)
+        gift = add_synthetic_posting(
+            ET.tostring(root), "Перевод", "Подарок по акции", "30", "2030-01-23"
+        )
+        return add_synthetic_posting(
+            gift,
+            "Комиссия",
+            "Банка по исполнению расчетов на ФР (МБ и СПБ) за 22.01.2030 (ставка по тарифу 0,02%).",
+            "-30",
+            "2030-01-22",
+        )
+
+    with database.session_factory() as session:
+        second = _second_account(session)
+    monkeypatch.setattr(
+        source_return_evidence, "effective_bonus", lambda s, source, r: r["amount"] == "30"
+    )
+    save_joint_month(
+        database,
+        monkeypatch,
+        postings=postings,
+        reported_pnl=None if assumed else {NAMES[0]: 6000, NAMES[1]: 9000},
+    )
+    with database.session_factory() as session:
+        for day in (START, END):
+            month = create_reporting_month(
+                session, year=day.year, month=day.month, snapshot_date=day
+            )
+            for account in (1, second):
+                # Equal opposite changes must survive a zero net change.
+                close = (
+                    ("2090" if account == 1 else "1910")
+                    if assumed
+                    else ("2091" if account == 1 else "2089")
+                )
+                create_cash_balance(
+                    session,
+                    reporting_month_id=month.id,
+                    account_id=account,
+                    name="Synthetic account",
+                    amount="2000" if day == START else close,
+                )
+            month.status = "closed"
+            session.commit()
+        change = closed_report_comparison(session).capital_change.flow_breakdown
+        history = capital_growth_history(session, month.id)
+        assert history.latest_reconciliation == change.reconciliation
+        a, b = [row.broker for row in change.reconciliation.accounts]
+        assert change.unexplained.kopecks == 0
+        if assumed:
+            assert change.investment_market_change.amount is None
+            assert "offsetting_balances" in history.points[-1].report.limitations
+            assert (a.residual, b.residual) == (9000, -9000)
+            if case in {"disputed", "foreign"}:
+                assert a.market is b.market is None
+                assert a.gifts is a.fees is None
+                assert a.incoming_difference is a.outgoing_difference is None
+                assert [m.amount for m in a.movements] == (
+                    [1700, -1700] if case == "disputed" else []
+                )
+                assert all(not m.confirmed for m in a.movements)
+                assert not b.movements
+                if case == "foreign":
+                    assert "нет рублёвой оценки" in a.hint
+                else:
+                    assert "Подтверди назначение" in a.hint
+                return
+            for check in (a, b):
+                assert check.hint and check.market is None
+                assert check.movements[0].amount == 200000 and not check.movements[0].confirmed
+        else:
+            assert (a.fees, b.fees) == (-4000, -1000)
+            assert a.gifts == 3000 and a.statement_growth == 6000
+            assert (a.market, b.market) == (9000, 9000)
+            assert (a.valuation_difference, b.valuation_difference) == (100, -100)
+            assert change.investment_market_change.amount.kopecks == 18000
+            assert a.residual == b.residual == 0
 
 
 def test_execution_components_do_not_create_additional_cash_legs():

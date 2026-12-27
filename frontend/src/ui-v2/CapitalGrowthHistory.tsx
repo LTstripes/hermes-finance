@@ -38,6 +38,10 @@ export const reasons: Record<string, string> = {
   market: "не все брокерские счета оценены",
   market_estimate: "оценка по выпискам",
   gold: "неполная оценка золота",
+  gold_estimate: "часть сделок с золотом оценена по цене за грамм",
+  debt_scope: "изменился состав обязательств или не хватает второго остатка",
+  offsetting_balances: "встречные суммы по счетам требуют сверки",
+  transfer_review: "проверь назначение и привязку переводов по брокерским счетам и ИИС",
   passive_history: "часть выплат до начала учёта",
 };
 
@@ -190,7 +194,7 @@ export function HistoryDetail({
         )}
         {row("Пассивный доход", a.passive_income)}
         {row("Брокерские и ИИС без выплат", a.market)}
-        {row("Переоценка золота", a.gold)}
+        {row("Результат золота", a.gold)}
         {(!a.valuation_difference || tone(a.valuation_difference) !== "neutral") &&
           row("Разница оценки", a.valuation_difference)}
         {(tone(a.unexplained) !== "neutral" || limits.includes("unexplained")) &&

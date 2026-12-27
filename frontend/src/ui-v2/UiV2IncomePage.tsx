@@ -44,6 +44,7 @@ import { ClosedReportTitle } from "./ClosedReportTitle";
 import { IncomeFactBars } from "./IncomeFactBars";
 import { IncomeRoutesPanel } from "./IncomeRoutes";
 import { IncomeTabs } from "./IncomeTabs";
+import { MonthSalaryTax } from "./MonthSalaryTax";
 import { sortReportingMonths } from "./monthSelection";
 import sheet from "./ReportSheet.module.css";
 import { TotalIncomeSection } from "./TotalIncome";
@@ -976,6 +977,13 @@ export default function UiV2IncomePage() {
             <summary>Как рассчитан средний доход · итоги за год и всю историю</summary>
             {analyticsOpen && <TotalIncomeSection data={income} />}
           </details>
+        )}
+        {factSelection.valid && factSelection.month && (
+          <MonthSalaryTax
+            view="report"
+            monthId={factSelection.month.id}
+            title={`Зарплата · ${formatMonth(factSelection.month.year, factSelection.month.month)}`}
+          />
         )}
         {historyLoading ? (
           <UiV2Loading label="Загружаем пассивный доход…" />

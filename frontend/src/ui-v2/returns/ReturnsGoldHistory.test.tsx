@@ -243,6 +243,39 @@ test("gold correction explicitly loads existing revision and requires reason wit
   expect(api.intent().change_reason).toBe("Synthetic document correction");
 });
 
+test("an explicit extension previews the prior trades and requires a separate save", async () => {
+  const history = goldHistoryFixture();
+  history.snapshot_review = {
+    snapshot_date: "2044-04-30",
+    price_date: "2044-04-30",
+    can_extend: true,
+    quantity_conflict: false,
+    snapshot_cost_kopecks: "510000",
+    fifo_cost_kopecks: "500000",
+    difference_kopecks: "10000",
+  };
+  const api = install({ histories: [history] });
+  setup();
+  const offer = await screen.findByRole("button", { name: /Проверить продление/ });
+  expect(screen.getByText(/Снимок минус сделки/)).toHaveTextContent("100 ₽");
+  expect(api.calls.every((call) => call.method === "GET")).toBe(true);
+  fireEvent.click(offer);
+  await screen.findByRole("region", { name: "Предпросмотр истории золота" });
+  expect(api.intent()).toMatchObject({
+    expected_revision: 1,
+    covered_from: "2044-01-01",
+    covered_to: "2044-04-30",
+    current_quantity_date: "2044-04-30",
+    current_quantity: "2",
+    events: [
+      { event_id: history.events[0].event_id, amount_rub: "5000.00", fee_state: "known_zero" },
+    ],
+  });
+  expect(api.calls.some((call) => call.path.endsWith("/apply"))).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "Подтвердить сохранение истории" }));
+  await screen.findByText(/подтверждена независимым чтением/);
+});
+
 test("gold saved operations keep unknown fees distinct from an explicit zero", async () => {
   const intent = goldIntentFixture();
   intent.events.push({

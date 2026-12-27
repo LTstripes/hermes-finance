@@ -91,6 +91,7 @@ class OverallResult(DTO):
 class AnnualReturn(DTO):
     pnl: Metric
     rate: Metric
+    excluded_fees_kopecks: str | None = None
     first_operation_date: date | None
     valuation_date: date | None
     weighted_holding_days: str | None

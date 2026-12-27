@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import type { MonthCloseWorkflow } from "../src/api/monthCloseWorkflow";
+import { payrollFixture } from "../src/test/monthSalaryTaxFixtures";
 import { event, ISIN, source } from "../src/test/sourceInstrumentFixtures";
 import { makeUiV2Checklist, makeUiV2Workflow } from "../src/test/uiV2Fixtures";
 
@@ -540,6 +541,18 @@ async function installApi(
     } else if (path === "/api/months/7/reopen" && request.method() === "POST") {
       month = { ...month, status: "draft" };
       await route.fulfill({ json: month });
+    } else if (path === "/api/incomes/payroll/7") {
+      const data = payrollFixture(7);
+      data.gross =
+        data.net =
+        data.withheld =
+          { amount: null, state: "missing", source: "salary_rows" };
+      data.payroll_check = "unavailable";
+      data.salary_net_basis = "unavailable";
+      data.estimated_tax = data.estimated_net = null;
+      data.rates_bps = [];
+      data.year_basis = "history_gap";
+      await route.fulfill({ json: data });
     } else if (path === "/api/months/7/summary") {
       await route.fulfill({
         json: {

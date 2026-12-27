@@ -393,6 +393,11 @@ def test_multi_month_boundary_uses_delivered_units_and_one_shared_value(database
         assert a["closing_kopecks"] == b["opening_kopecks"] == "12500"
         assert a["gifts_kopecks"] == total["gifts_kopecks"] == "1500"
         assert b["gifts_kopecks"] == total["net_funding_kopecks"] == "0"
+        # Only the new month has a fee. The 10.50 credit less 0.50 is
+        # already in the closing balance; neither is a personal deposit.
+        assert b["net_funding_kopecks"] == "0" and not b["flow_dates"]
+        assert b["closing_kopecks"] == "13500" and b["pnl_kopecks"] == "1000"
+        assert a["pnl_kopecks"] == "1000"
         assert total["pnl_kopecks"] == "2000"
         assert total["xirr_period"] and total["modified_dietz"]
         assert abs(
