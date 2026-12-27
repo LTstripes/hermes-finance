@@ -401,6 +401,8 @@
   content: "";
   width: 6px;
   height: 6px;
+  /* Keep the rotated corner inside the button at fractional text widths. */
+  margin-right: 3px;
   border: solid var(--accent);
   border-width: 0 1.5px 1.5px 0;
   transform: rotate(45deg);
