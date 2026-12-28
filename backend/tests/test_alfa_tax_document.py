@@ -1,11 +1,13 @@
 """Synthetic annual broker tax reports. No owner documents are required."""
 
+import xml.etree.ElementTree as ET
+from copy import deepcopy
 from io import BytesIO
 
 import pytest
 from pypdf import PageObject, PdfWriter
 
-from hermes_finance.services.alfa_tax_document import parse
+from hermes_finance.services.alfa_tax_document import parse, parse_archive
 
 _XML = """<Report xmlns="Taxes" Name="Taxes"><Taxes>
 <Report Name="1_Taxes" TaxAgent='Налоговый агент: АО "Альфа-Банк" АО'
@@ -206,3 +208,69 @@ def test_reject_malformed_and_large_inputs(monkeypatch):
     ):
         with pytest.raises(ValueError, match="^unsupported_tax_document$"):
             parse(data)
+
+
+_DIV = 'Дивиденды за 1 кв 2030 г. по акциям МКПАО "Synthetic" (1-01-12345-A). (Удержан налог 1,20 руб.)'
+_TAX = "Погашение обязательств по НДФЛ за 2030 год."
+
+
+def _archive(*rows):
+    from test_statement_import_mybroker import fixture
+
+    root = ET.fromstring(fixture())
+    dates = root.find(".//{MyBroker}settlement_date_Collection")
+    for posted, kind, description, amount in rows:
+        group = deepcopy(dates[0])
+        group.set("settlement_date", posted + "T00:00:00")
+        group.find(".//{MyBroker}rn").set("last_update", posted + "T10:01:00")
+        group.find(".//{MyBroker}oper_type").set("oper_type", kind)
+        group.find(".//{MyBroker}comment").set("comment", description)
+        group.find(".//{MyBroker}p_code[@volume]").set("volume", amount)
+        dates.append(group)
+    return ET.tostring(root, encoding="utf-8")
+
+
+def test_only_observed_dividends_and_explicit_tax_year_debits():
+    raw = _archive(
+        ("2030-04-15", "Перевод", _DIV, "10.23"),
+        ("2030-09-15", "Перевод", _DIV.replace("1 кв", "1 полугодие").replace("1,20", "0"), "7.00"),
+        ("2031-01-08", "Перевод", _DIV, "9.99"),
+        ("2030-12-12", "НДФЛ", _TAX + " по переводу trn_no=1234", "-13.00"),
+        ("2031-01-12", "НДФЛ", _TAX + " Частичное погашение суммы обязательств 7", "-7"),
+        ("2030-01-05", "НДФЛ", _TAX.replace("2030", "2029"), "-101"),
+        ("2030-05-02", "НДФЛ", "Погашение обязательств по НДФЛ", "-9"),
+    )
+    assert parse_archive(raw, 2030) == {
+        "format": "alfa_archive",
+        "account": "1234567-000",
+        "year": 2030,
+        "dividends": [(4, 1143), (9, 700)],
+        "amounts": {"dividend_income": 1843, "withheld": 120, "tax_debits": 2000},
+    }
+    assert "tax_debits" not in parse_archive(raw, 2031)["amounts"]
+
+
+def test_reject_ambiguous_archive_rows():
+    valid = ("2030-04-15", "Перевод", _DIV, "11")
+    foreign = ET.fromstring(_archive(valid))
+    foreign.findall(".//{MyBroker}Textbox11")[-1].set("acc_code", "9999999-000")
+    currency = ET.fromstring(_archive(valid))
+    currency.findall(".//{MyBroker}p_code[@volume]")[-1].set("p_code", "USD")
+    hidden = ET.fromstring(_archive(valid))
+    ET.SubElement(hidden, "{MyBroker}rn")
+    for data in (
+        b"invalid",
+        _XML.encode(),
+        ET.tostring(foreign),
+        ET.tostring(currency),
+        ET.tostring(hidden),
+        _archive(),
+        _archive(valid, valid),
+        _archive(valid, ("2030-04-18", "Перевод", _DIV, "-1")),
+        _archive(valid, ("2030-04-18", "Перевод", _DIV, "12.001")),
+        _archive(valid, ("2030-04-18", "Перевод", _DIV.split("(Удержан")[0], "4")),
+        _archive(valid, ("2031-01-08", "НДФЛ", _TAX, "8")),
+    ):
+        with pytest.raises(ValueError, match="^unsupported_tax_archive$") as exc:
+            parse_archive(data, 2030)
+        assert exc.value.__context__ is None

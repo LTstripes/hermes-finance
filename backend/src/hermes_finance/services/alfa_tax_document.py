@@ -194,3 +194,101 @@ def _pdf(data: bytes) -> dict:
         "amounts": amounts,
         "dividends": dividends,
     }
+
+
+def parse_archive(data: bytes, year: int) -> dict:
+    """Only observed archive dividend rows for matching against the certificate.
+
+    MyBroker infers a period from activity without a filename. This is never
+    proof of full-year coverage or grounds to import the excluded account.
+    """
+    try:
+        return _archive_rows(data, year)
+    except Exception:
+        pass
+    raise ValueError("unsupported_tax_archive")
+
+
+def _archive_rows(data: bytes, year: int) -> dict:
+    from hermes_finance.services.mybroker_money_candidates import _minor, _narratives
+    from hermes_finance.statement_import.investment_money import parse_investment_money_security
+    from hermes_finance.statement_import.mybroker import parse_mybroker
+
+    if type(year) is not int or not 2000 <= year <= 2099:
+        raise ValueError
+    source = parse_mybroker(data, "")
+    money = source["money"]
+    if not money or "unknown_section" in source["syntax_blockers"]:
+        raise ValueError
+    native = {r["source_account"] for r in money + source["positions"] + source["rub_money"]}
+    native.update(t["core"]["source_account"] for t in source["trades"])
+    (account,) = native
+    if (
+        not re.fullmatch(r"[0-9]{6,12}-[0-9]{3}", account)
+        or any(t["core"]["currency"] != "RUB" for t in source["trades"])
+        or any(row["currency"] != "RUB" for row in money)
+    ):
+        raise ValueError
+    # S1 can flag unparsed side tables. Require a one-to-one relation for
+    # every actual money row, its narrative and a single native amount.
+    root = ET.fromstring(data.decode("utf-8-sig"))
+    if any(
+        len(root.findall(".//{*}" + tag)) != len(money)
+        for tag in (
+            "rn",
+            "oper_type",
+            "comment",
+            "p_code[@volume]",
+        )
+    ):
+        raise ValueError
+    dividends = []
+    seen = set()
+    withheld = 0
+    tax_debits = 0
+    settlement = re.compile(
+        rf"Погашение обязательств по НДФЛ за {year} год\."
+        r"(?: по переводу trn_no=[0-9]{1,32}| Частичное погашение суммы обязательств [0-9]{1,16})?"
+    )
+    for row, (operation, narrative, _) in zip(money, _narratives(data), strict=True):
+        posted = date.fromisoformat(row["date"])
+        # Tax settlement may arrive in the next calendar year. Only its explicit
+        # purpose can identify the tax year, never the posting date.
+        if operation == "НДФЛ" and settlement.fullmatch(narrative):
+            debit = _minor(row, set())
+            key = posted, narrative, debit
+            if debit is None or debit >= 0 or key in seen:
+                raise ValueError
+            seen.add(key)
+            tax_debits -= debit
+            continue
+        if posted.year != year or "дивиденд" not in (operation + " " + narrative).casefold():
+            continue
+        if operation != "Перевод" or len(narrative) > 4096:
+            raise ValueError
+        parsed = parse_investment_money_security(narrative)
+        net = _minor(row, set())
+        if not parsed or parsed.kind != "dividend" or net is None or net <= 0:
+            raise ValueError
+        key = posted, parsed.reg_number
+        if key in seen:
+            raise ValueError
+        seen.add(key)
+        ((whole, fraction),) = re.findall(
+            r"\(Удержан налог ([0-9]{1,16})(?:[.,]([0-9]{1,2}))? руб\.\)", narrative, re.I
+        )
+        tax = int(whole) * 100 + int(fraction.ljust(2, "0"))
+        withheld += tax
+        dividends.append((posted.month, net + tax))
+    if not dividends:
+        raise ValueError
+    amounts = {"dividend_income": sum(gross for _, gross in dividends), "withheld": withheld}
+    if tax_debits:
+        amounts["tax_debits"] = tax_debits
+    return {
+        "format": "alfa_archive",
+        "account": account,
+        "year": year,
+        "dividends": dividends,
+        "amounts": amounts,
+    }
