@@ -1,14 +1,16 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { describe, it, expect, vi } from "vitest";
-import { ApiClientError, apiRequest } from "../api/client";
+import { ApiClientError, apiMultipart, apiRequest } from "../api/client";
 import { AnnualTaxFacts } from "./AnnualTaxFacts";
 
 vi.mock("../api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/client")>()),
   apiRequest: vi.fn(),
+  apiMultipart: vi.fn(),
 }));
 const request = vi.mocked(apiRequest);
+const upload = vi.mocked(apiMultipart);
 const accounts = [
   { id: 1, name: "Синтетика А", account_type: "iis" },
   { id: 2, name: "Синтетика Б", account_type: "brokerage" },
@@ -16,6 +18,7 @@ const accounts = [
 const replacement = [{ ...accounts[0], id: 7 }];
 const reportForReplacement = { account_id: 7, account_name: accounts[0].name, account_type: "iis" };
 function start() {
+  upload.mockReset();
   request.mockReset().mockResolvedValueOnce(accounts);
   render(
     <MemoryRouter>
@@ -64,6 +67,208 @@ const saved = {
     },
   ],
 };
+
+const annual = { ...initial, annual: { checks: [], documents: [] } };
+const preview = {
+  document: {
+    id: 0,
+    year: 2031,
+    format: "alfa_xml",
+    values: [{ label: "Удержано", value: "0 ₽" }],
+    versions: 1,
+  },
+  previous_id: null,
+  token: "intent",
+  duplicate: false,
+  notice: "Проверь счёт",
+};
+async function chooseFile(file = new File(["data"], "source.xml")) {
+  fireEvent.change(await screen.findByLabelText("Годовой документ Альфы"), {
+    target: { files: [file] },
+  });
+}
+
+describe("Годовые документы Альфы", () => {
+  it("shows all four checks with their sources, distinct scopes, missing and actual zero", async () => {
+    start();
+    request.mockResolvedValueOnce({
+      ...saved,
+      annual: {
+        documents: [{ ...preview.document, id: 3, versions: 2 }],
+        checks: ["match", "different", "missing", "incomparable"].map((state, i) => ({
+          state,
+          code: state,
+          label: `Проверка ${i}`,
+          scope: i === 3 ? "agent" : "account",
+          source: `Источник ${i}`,
+          target: `Запись ${i}`,
+          reason: `Причина ${i}`,
+          document: i === 2 ? null : "0 ₽",
+          record: "0 ₽",
+        })),
+      },
+    });
+    expect(await screen.findByText("Совпало 1 из 4")).toBeVisible();
+    expect(screen.getByText("Расхождений 1")).toBeVisible();
+    expect(screen.getByText("Не удалось сопоставить 2")).toBeVisible();
+    expect(screen.getByRole("row", { name: /Проверка 2/ })).toHaveTextContent(
+      /—0 ₽Нет подтверждения/,
+    );
+    expect(screen.getByRole("row", { name: /Проверка 3/ })).toHaveTextContent(
+      /По всему налоговому агенту.*Несравнимо.*Причина 3/,
+    );
+    expect(screen.getByText("Источник 1")).not.toBeVisible();
+    fireEvent.click(screen.getAllByText("Источники")[1]);
+    expect(screen.getByText("Источник 1")).toBeVisible();
+    expect(screen.getByText("Запись 1")).toBeVisible();
+    fireEvent.click(screen.getByText(/версий 2/));
+    expect(screen.getByText("Удержано")).toBeVisible();
+    fireEvent.click(screen.getByText(/Отдельные записи/));
+    fireEvent.click(screen.getByText("Исправить"));
+    expect(screen.getByLabelText("Сумма по документу, ₽")).toHaveValue("0.00");
+    expect(screen.queryByText("Загрузить документ Альфы")).toBeNull();
+  });
+
+  it("previews the original file, requires explicit account consent and never resubmits after acceptance", async () => {
+    start();
+    const file = new File(["data"], "source.xml");
+    request
+      .mockResolvedValueOnce(annual)
+      .mockRejectedValueOnce(new Error())
+      .mockResolvedValueOnce({
+        ...annual,
+        annual: { checks: [], documents: [{ ...preview.document, id: 8 }] },
+      });
+    upload.mockResolvedValueOnce(preview).mockResolvedValueOnce({ id: 8 });
+    await chooseFile(file);
+    const save = await screen.findByText("Сохранить документ");
+    expect(save).toBeDisabled();
+    expect(screen.getByLabelText(/Счёт для сверки/)).toBeDisabled();
+    expect(screen.getByLabelText("Год сверки")).toBeDisabled();
+    expect(upload).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("checkbox", { name: /Синтетика А.*№1/ }));
+    fireEvent.click(save);
+    fireEvent.click(await screen.findByText("Повторить проверку"));
+    expect(await screen.findByText("Документ сохранён. Сверка обновлена.")).toBeVisible();
+    await waitFor(() => expect(screen.getByText("Загрузить документ Альфы")).toHaveFocus());
+    expect(upload.mock.calls.map(([path]) => path)).toEqual([
+      "/api/annual-tax-facts/preview",
+      "/api/annual-tax-facts/confirm",
+    ]);
+    for (const [path, form] of upload.mock.calls) {
+      expect(form.get("file")).toBe(file);
+      expect(form.get("scope")).toBe("epoch");
+      expect(form.get("account_id")).toBe("1");
+      expect(form.get("tax_year")).toBe("2031");
+      expect(form.has("previous_id")).toBe(false);
+      expect(form.get("token")).toBe(path.endsWith("confirm") ? "intent" : null);
+    }
+  });
+
+  it.each([
+    ["alfa_pdf", "source.pdf", /налоговому агенту в целом/],
+    ["alfa_archive", "source.xml", /архивного счёта.*только для сверки/],
+  ] as const)(
+    "ties %s to the agent, requires replacement consent and retires a changed scope",
+    async (format, name, consent) => {
+      start();
+      const broker = {
+        ...annual,
+        account_id: 2,
+        account_name: accounts[1].name,
+        account_type: "brokerage",
+      };
+      request
+        .mockResolvedValueOnce(annual)
+        .mockResolvedValueOnce(broker)
+        .mockResolvedValueOnce(accounts);
+      upload
+        .mockResolvedValueOnce({
+          ...preview,
+          document: { ...preview.document, format },
+          previous_id: 1,
+        })
+        .mockRejectedValueOnce(
+          new ApiClientError(409, {
+            code: "annual_tax_scope_changed",
+            message: "secret.file",
+            details: [],
+          }),
+        );
+      await screen.findByText("Загрузить документ Альфы");
+      fireEvent.change(screen.getByLabelText(/Счёт для сверки/), { target: { value: "2" } });
+      await chooseFile(new File(["test"], name));
+      const save = await screen.findByText("Заменить документ");
+      expect(save).toBeDisabled();
+      fireEvent.click(screen.getByRole("checkbox", { name: consent }));
+      fireEvent.click(save);
+      expect(await screen.findByText(/Выбери счёт снова/)).toBeVisible();
+      expect(screen.getByLabelText(/Счёт для сверки/)).toHaveValue("0");
+      expect(upload.mock.calls[1][1].has("previous_id")).toBe(false);
+      expect(screen.queryByText(/secret.file/)).toBeNull();
+    },
+  );
+
+  it.each([
+    ["annual_tax_wrong_year", "Проверь год сверки"],
+    ["annual_tax_archive_scope", "отдельного счёта"],
+    ["annual_tax_other_account", "другому счёту"],
+  ])("explains %s without exposing a private file name", async (code, label) => {
+    start();
+    request.mockResolvedValueOnce(annual);
+    upload.mockRejectedValueOnce(
+      new ApiClientError(422, { code, message: "secret.file", details: [] }),
+    );
+    await chooseFile();
+    expect(await screen.findByRole("alert")).toHaveTextContent(label);
+    expect(screen.queryByText(/secret.file/)).toBeNull();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
+  it("skips oversized and duplicate files, and discards a late preview after cancellation", async () => {
+    start();
+    request.mockResolvedValueOnce(annual);
+    let settle: (value: unknown) => void = () => {};
+    upload
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            settle = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({ ...preview, duplicate: true });
+    await chooseFile(new File([new Uint8Array(4 * 1024 * 1024 + 1)], "large.xml"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("до 4 МБ");
+    expect(upload).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("Отмена"));
+    await chooseFile();
+    fireEvent.click(await screen.findByText("Отмена"));
+    expect(upload.mock.calls[0][2]?.aborted).toBe(true);
+    await chooseFile();
+    settle(preview);
+    expect(await screen.findByText(/Такой документ уже есть/)).toBeVisible();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(upload).toHaveBeenCalledTimes(2);
+  });
+
+  it("never reuses a token after a lost response and offers only a fresh read", async () => {
+    start();
+    request
+      .mockResolvedValueOnce(annual)
+      .mockResolvedValueOnce(accounts)
+      .mockResolvedValueOnce(annual);
+    upload.mockResolvedValueOnce(preview).mockRejectedValueOnce(new Error("secret.file"));
+    await chooseFile();
+    fireEvent.click(await screen.findByRole("checkbox"));
+    fireEvent.click(screen.getByText("Сохранить документ"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Документ мог сохраниться");
+    expect(screen.queryByText(/secret.file/)).toBeNull();
+    expect(screen.queryByText("Сохранить документ")).toBeNull();
+    fireEvent.click(screen.getByText("Перечитать"));
+    expect(await screen.findByText("Загрузить документ Альфы")).toBeVisible();
+    expect(upload).toHaveBeenCalledTimes(2);
+  });
+});
 
 describe("Годовая сверка", () => {
   it("requires reselection when a reused id points at another name or type", async () => {

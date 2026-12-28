@@ -404,3 +404,44 @@
   font: var(--t-sm) var(--f-ui);
   color: var(--muted);
 }
+
+.annualValues {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+  margin: 14px 0;
+}
+.annualValues dt {
+  color: var(--muted);
+  font-size: var(--t-xs);
+}
+.annualValues dd {
+  margin: 4px 0 0;
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--w-semibold);
+  overflow-wrap: anywhere;
+}
+.annualMore {
+  margin-block: 14px;
+}
+.annualMore > summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-size: var(--t-sm);
+}
+.annualConsent {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-top: 12px;
+  cursor: pointer;
+  font-size: var(--t-sm);
+}
+.annualConsent input {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--accent);
+}
+.context .annualDifference {
+  color: var(--fc-ink);
+}

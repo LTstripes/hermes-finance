@@ -208,6 +208,44 @@ describe("UiV2TaxIisPage", () => {
     expect(getTaxIisPlanner).toHaveBeenCalledWith({ reportingMonthId: 2 }, expect.any(AbortSignal));
   });
 
+  it.each([true, false])(
+    "uses only the selected tax year for planned deductions, regardless of receipts and historical totals (%s)",
+    async (hasPlan) => {
+      const planner = completePlanner();
+      planner.iis_accounts[0].tax_benefits_by_tax_year = [
+        {
+          tax_year: 2030,
+          planned: money("31000.00"),
+          submitted: money("11000.00"),
+          received: money("40000.00"),
+          rejected: null,
+        },
+        {
+          tax_year: 2031,
+          planned: hasPlan ? money("29000.00") : null,
+          submitted: null,
+          received: null,
+          rejected: money("0.00"),
+        },
+      ];
+      vi.mocked(getTaxIisPlanner).mockResolvedValue(planner);
+      renderTaxIisPage("/v2/income/tax-iis?month=2");
+      const strip = await screen.findByRole("region", {
+        name: "Основные показатели налогов и ИИС",
+      });
+      expect(strip).not.toHaveTextContent(/60 000|31 000|40 000/);
+      expect(strip).toHaveTextContent(
+        hasPlan ? /План вычета29 000 ₽За 2031/ : /План вычета—За 2031/,
+      );
+      const table = screen.getByRole("table", { name: "Вычеты по налоговым годам" });
+      expect(within(table).getByRole("row", { name: /2030/ })).toHaveTextContent(
+        /31 000 ₽11 000 ₽40 000 ₽—/,
+      );
+      expect(within(table).getByRole("row", { name: /2031/ })).toHaveTextContent(/——0 ₽/);
+      expect(screen.getByText(/Льготы по статусам за все годы/)).toBeVisible();
+    },
+  );
+
   it("keeps unavailable tax values unavailable and explains known and unknown warning codes", async () => {
     const planner = unavailablePlanner();
     planner.warnings.push("future_warning_code");

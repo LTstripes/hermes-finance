@@ -1,4 +1,4 @@
-import { apiRequest } from "./client";
+import { apiMultipart, apiRequest } from "./client";
 
 export type TaxDocument = {
   source: string;
@@ -27,6 +27,27 @@ export type Comparison = {
   reason: string;
   history: FactVersion[];
 };
+export type AnnualCheck = Pick<Comparison, "document" | "record" | "state" | "reason"> & {
+  scope: "agent" | "account";
+  code: string;
+  label: string;
+  source: string;
+  target: string;
+};
+export type AnnualDocument = {
+  id: number;
+  format: "alfa_xml" | "alfa_pdf" | "alfa_archive";
+  year: number;
+  values: { label: string; value: string }[];
+  versions: number;
+};
+export type AnnualPreview = {
+  document: AnnualDocument;
+  previous_id: number | null;
+  token: string;
+  duplicate: boolean;
+  notice: string;
+};
 export type AnnualReport = {
   account_id: number;
   account_name: string;
@@ -36,6 +57,7 @@ export type AnnualReport = {
   rows: Comparison[];
   payments: Record<string, string>;
   withdrawn: FactVersion[][];
+  annual?: { checks: AnnualCheck[]; documents: AnnualDocument[] };
 };
 
 const path = "/api/annual-tax-facts";
@@ -58,4 +80,23 @@ export function saveDocument(
     method: "POST",
     body: { account_id, tax_year, scope, document, previous_id },
   });
+}
+
+function documentForm({ account_id, tax_year, scope }: AnnualReport, file: File) {
+  const form = new FormData();
+  form.set("file", file);
+  form.set("account_id", String(account_id));
+  form.set("tax_year", String(tax_year));
+  form.set("scope", scope);
+  return form;
+}
+
+export function previewAnnual(report: AnnualReport, file: File, signal: AbortSignal) {
+  return apiMultipart<AnnualPreview>(`${path}/preview`, documentForm(report, file), signal);
+}
+
+export function confirmAnnual(report: AnnualReport, file: File, token: string) {
+  const form = documentForm(report, file);
+  form.set("token", token);
+  return apiMultipart<{ id: number }>(`${path}/confirm`, form);
 }

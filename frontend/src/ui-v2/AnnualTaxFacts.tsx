@@ -13,6 +13,7 @@ import type { Account } from "../api/types";
 import { formatDate, formatMoney } from "../lib/format";
 import { BENEFIT_STATUS_LABELS } from "../lib/labels";
 import { normalizeMoneyInput } from "../lib/money";
+import { AnnualChecks, AnnualImport, labels } from "./AnnualDocuments";
 import { MonthNavigationGuard } from "./MonthNavigationGuard";
 import { UiV2Panel } from "./UiV2Panel";
 import styles from "./UiV2TaxIis.module.css";
@@ -24,12 +25,6 @@ const names = {
   refund: "Возврат налога",
   gross: "Начислено",
   net: "На руки",
-};
-const labels = {
-  match: "Совпадает",
-  different: "Расходится",
-  missing: "Нет подтверждения",
-  incomparable: "Несравнимо",
 };
 const coverage = { annual: "Весь год", partial: "Часть операций", payment: "Одна выплата" };
 
@@ -184,6 +179,15 @@ function Reconciliation({ initialYear }: { initialYear: number }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [editor, setEditor] = useState<Editor>();
+  const [upload, setUpload] = useState<File>();
+  const [guardUpload, setGuardUpload] = useState(false);
+  const picker = useRef<HTMLInputElement>(null);
+  const uploadButton = useRef<HTMLButtonElement>(null);
+  const uploaded = useRef(false);
+  useEffect(() => {
+    if (uploaded.current && !upload) uploadButton.current?.focus();
+    uploaded.current = !!upload;
+  }, [upload]);
   const [saving, setSaving] = useState(false);
   const add = useRef<HTMLButtonElement>(null);
   const first = useRef<HTMLInputElement>(null);
@@ -200,6 +204,7 @@ function Reconciliation({ initialYear }: { initialYear: number }) {
     if (editor && doc) setEditor({ ...editor, document: { ...doc, ...patch } });
   }
   const refreshAccounts = useCallback((reselect: boolean) => {
+    setUpload(undefined);
     setEditor(undefined);
     setRetry(undefined);
     setReport(undefined);
@@ -265,6 +270,11 @@ function Reconciliation({ initialYear }: { initialYear: number }) {
         });
     return () => controller.abort();
   }, [accounts, account, accountId, year, valid, refreshAccounts]);
+  function finishUpload(latest?: AnnualReport, status = "") {
+    setUpload(undefined);
+    if (latest) setReport(latest);
+    setNotice(status);
+  }
   function open(original?: FactVersion) {
     const document = original ? { ...original.document, withdrawn: false } : empty(year, iis);
     const stale = !!document.payment && !report?.payments[document.payment];
@@ -350,9 +360,10 @@ function Reconciliation({ initialYear }: { initialYear: number }) {
   return (
     <>
       <MonthNavigationGuard
-        dirty={!!editor && retry?.id === undefined}
-        pending={saving && retry?.id === undefined}
+        dirty={upload ? guardUpload : !!editor && retry?.id === undefined}
+        pending={saving && (upload ? guardUpload : retry?.id === undefined)}
         onDiscard={() => {
+          setUpload(undefined);
           setRetry(undefined);
           setEditor(undefined);
         }}
@@ -361,7 +372,7 @@ function Reconciliation({ initialYear }: { initialYear: number }) {
         <label>
           Год сверки
           <input
-            disabled={!!editor}
+            disabled={!!editor || !!upload}
             type="number"
             min="1900"
             max="9999"
@@ -372,7 +383,7 @@ function Reconciliation({ initialYear }: { initialYear: number }) {
         <label>
           Счёт для сверки
           <select
-            disabled={!!editor || !accounts?.length}
+            disabled={!!editor || !!upload || !accounts?.length}
             value={accountId ?? 0}
             onChange={(e) => setAccount(Number(e.target.value))}
           >
@@ -384,7 +395,7 @@ function Reconciliation({ initialYear }: { initialYear: number }) {
             ))}
           </select>
         </label>
-        {!editor && (
+        {!editor && !upload && (
           <>
             <button
               type="button"
@@ -394,6 +405,34 @@ function Reconciliation({ initialYear }: { initialYear: number }) {
             >
               Перечитать
             </button>
+            {report?.annual && (
+              <>
+                <input
+                  ref={picker}
+                  hidden
+                  type="file"
+                  aria-label="Годовой документ Альфы"
+                  accept={iis ? ".xml" : ".xml,.pdf"}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = "";
+                    if (!file) return;
+                    setError("");
+                    setNotice("");
+                    setUpload(file);
+                    setGuardUpload(true);
+                  }}
+                />
+                <button
+                  ref={uploadButton}
+                  type="button"
+                  className={styles.toolbarButton}
+                  onClick={() => picker.current?.click()}
+                >
+                  Загрузить документ Альфы
+                </button>
+              </>
+            )}
             {report && (
               <button
                 ref={add}
@@ -419,6 +458,17 @@ function Reconciliation({ initialYear }: { initialYear: number }) {
         <p role="status">Загружаю сверку…</p>
       ) : null}
       {notice && <p role="status">{notice}</p>}
+      {report && upload && (
+        <AnnualImport
+          report={report}
+          file={upload}
+          saving={saving}
+          setSaving={setSaving}
+          guard={setGuardUpload}
+          finish={finishUpload}
+          refresh={refreshAccounts}
+        />
+      )}
       {report && doc && (
         <form onSubmit={submit}>
           <fieldset disabled={saving || !!retry} className={styles.factFields}>
@@ -637,7 +687,21 @@ function Reconciliation({ initialYear }: { initialYear: number }) {
           </button>
         </div>
       )}
-      {report && !editor && <Table report={report} edit={open} />}
+      {report && !editor && !upload && (
+        <>
+          {report.annual && <AnnualChecks report={report} annual={report.annual} />}
+          {report.annual && (report.annual.checks.length || report.annual.documents.length) ? (
+            (report.rows.length > 0 || report.withdrawn.length > 0) && (
+              <details className={styles.annualMore}>
+                <summary>Отдельные записи и ручная сверка</summary>
+                <Table report={report} edit={open} />
+              </details>
+            )
+          ) : (
+            <Table report={report} edit={open} />
+          )}
+        </>
+      )}
     </>
   );
 }
@@ -660,8 +724,8 @@ export function AnnualTaxFacts({ year }: { year: number }) {
       }
     >
       <p className={styles.nonAggregateNote}>
-        Взносы, статусы вычетов и выплаты по одному счёту. Расхождения показывают разницу между
-        источниками и не определяют налог к уплате.
+        Сравни взносы, вычеты и выплаты по счёту с документами. Расхождение между источниками не
+        определяет налог к уплате.
       </p>
       {open && <Reconciliation initialYear={year} />}
     </UiV2Panel>

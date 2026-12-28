@@ -168,9 +168,14 @@ function PlannerContent({
   const yearContributions = accounts.flatMap((account) =>
     account.contributions_by_tax_year
       .filter((row) => row.tax_year === taxYear)
-      .map((row) => ({ name: account.account_name, amount: row.amount })),
+      .map((row) => ({ id: account.account_id, name: account.account_name, amount: row.amount })),
   );
-  const planned = accounts.filter((account) => account.tax_benefits.planned != null);
+  const planned = accounts.flatMap((account) => {
+    const year = account.tax_benefits_by_tax_year?.find((row) => row.tax_year === taxYear);
+    return year?.planned
+      ? [{ id: account.account_id, name: account.account_name, amount: year.planned }]
+      : [];
+  });
   return (
     <>
       <div className={styles.context} data-testid="tax-iis-as-of">
@@ -229,7 +234,7 @@ function PlannerContent({
               label: "Взнос на ИИС",
               value: yearContributions.length
                 ? yearContributions.map((row) => (
-                    <span className={styles.statement} key={row.name}>
+                    <span className={styles.statement} key={row.id}>
                       {wholeMoneyText(row.amount)}
                       {accounts.length > 1 && <small>{row.name}</small>}
                     </span>
@@ -240,14 +245,14 @@ function PlannerContent({
             {
               label: "План вычета",
               value: planned.length
-                ? planned.map((account) => (
-                    <span className={styles.statement} key={account.account_id}>
-                      {wholeMoneyText(account.tax_benefits.planned)}
-                      {accounts.length > 1 && <small>{account.account_name}</small>}
+                ? planned.map((row) => (
+                    <span className={styles.statement} key={row.id}>
+                      {wholeMoneyText(row.amount)}
+                      {accounts.length > 1 && <small>{row.name}</small>}
                     </span>
                   ))
                 : "—",
-              note: "Запланированные льготы за все годы",
+              note: taxYear == null ? "Год недоступен" : `За ${taxYear} год · по записи`,
             },
           ]}
         />
@@ -417,6 +422,41 @@ function IisAccountCard({
         )}
       </section>
 
+      {!!account.tax_benefits_by_tax_year?.length && (
+        <section className={styles.accountSection}>
+          <h4>Вычеты по налоговым годам</h4>
+          <div className={styles.tableWrap}>
+            <table aria-label="Вычеты по налоговым годам" className={styles.contributionTable}>
+              <thead>
+                <tr>
+                  <th scope="col">Налоговый год</th>
+                  {benefitRows.map(([status]) => (
+                    <th key={status} scope="col" className={styles.numeric}>
+                      {labelOf(BENEFIT_STATUS_LABELS, status)}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {account.tax_benefits_by_tax_year.map((row) => (
+                  <tr key={row.tax_year}>
+                    <th scope="row">{row.tax_year}</th>
+                    {benefitRows.map(([status]) => (
+                      <td className={styles.numeric} key={status}>
+                        {row[status] ? formatMoney(row[status].amount) : "—"}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className={styles.nonAggregateNote}>
+            Дату получения денег можно проверить в годовой сверке. Прочерк означает, что записи нет.
+          </p>
+        </section>
+      )}
+
       {visibleBenefits.length > 0 ? (
         <section
           aria-labelledby={`iis-benefits-${account.account_id}`}
@@ -432,7 +472,7 @@ function IisAccountCard({
             ))}
           </dl>
           <p className={styles.nonAggregateNote}>
-            Запланировано, подано, получено и отклонено показаны отдельно; эти статусы не
+            Запланировано, подано, получено и отклонено показаны отдельно, эти статусы не
             складываются.
           </p>
         </section>
