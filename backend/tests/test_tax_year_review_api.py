@@ -220,6 +220,10 @@ def test_cross_year_receipt_and_bank_status(setup, database):
         s.commit()
         assert [r["state"] for r in checks()] == ["match", "match"]
         assert "02.01.2031" in checks()[0]["source"]
+        income.name = "Вычет по ИИС за 2029 год, заявление от 10.12.2030"
+        s.commit()
+        assert [r["state"] for r in checks()] == ["missing", "match"]
+        income.name = "Вычет по ИИС за 2030 год"
         income.net_amount_kopecks = 1900
         s.commit()
         assert [r["state"] for r in checks()] == ["different", "match"]

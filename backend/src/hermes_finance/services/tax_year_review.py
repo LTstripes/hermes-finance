@@ -1,6 +1,7 @@
 """One annual comparison for the UI and both AI exports. Never posts cash or tax."""
 
 import json
+import re
 from collections import defaultdict
 from datetime import date
 from typing import Literal
@@ -96,9 +97,9 @@ def _receipt(session, benefit):
                 actual_fact_origin="saved_actual_v1",
             )
         )
-        if "иис" in entry.name.lower()
-        and "вычет" in entry.name.lower()
-        and str(benefit.tax_year) in entry.name
+        if re.fullmatch(
+            rf"вычет по иис за {benefit.tax_year}(?: год)?", " ".join(entry.name.casefold().split())
+        )
     ]
     if any(len(group) > 1 for group in (peers, bank, receipts)):
         return None, None, "Есть несколько возможных совпадений. Автоматическая привязка исключена."

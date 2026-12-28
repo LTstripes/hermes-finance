@@ -78,7 +78,7 @@ const preview = {
     versions: 1,
   },
   previous_id: null,
-  token: "intent",
+  token: "synthetic-preview-confirmation",
   duplicate: false,
   notice: "Проверь счёт",
 };
@@ -235,7 +235,7 @@ describe("Годовые документы Альфы", () => {
       expect(form.get("account_id")).toBe("1");
       expect(form.get("tax_year")).toBe("2031");
       expect(form.has("previous_id")).toBe(false);
-      expect(form.get("token")).toBe(path.endsWith("confirm") ? "intent" : null);
+      expect(form.get("token")).toBe(path.endsWith("confirm") ? preview.token : null);
     }
   });
 
