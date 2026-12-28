@@ -19,7 +19,7 @@ export const labels = {
 
 function title(doc: AnnualDocument, report: AnnualReport) {
   if (doc.format === "alfa_archive")
-    return `Дивиденды архивного счёта · ${doc.year} · для общей сверки Альфы`;
+    return `Архивная выписка · ${doc.year} · для общей сверки Альфы`;
   return doc.format === "alfa_pdf"
     ? `Общая справка Альфы · ${doc.year} · по всем счетам`
     : `Отчёт Альфы · ${doc.year} · ${report.account_name} №${report.account_id}`;
@@ -36,7 +36,7 @@ function consent(doc: AnnualDocument, report: AnnualReport) {
   }
 }
 
-function Values({ doc }: { doc: AnnualDocument }) {
+function Values({ doc }: { doc: Pick<AnnualDocument, "values"> }) {
   return (
     <dl className={styles.annualValues}>
       {doc.values.map(({ label, value }) => (
@@ -52,9 +52,11 @@ function Values({ doc }: { doc: AnnualDocument }) {
 export function AnnualChecks({
   report,
   annual,
+  withdraw,
 }: {
   report: AnnualReport;
   annual: NonNullable<AnnualReport["annual"]>;
+  withdraw: (doc: AnnualDocument) => void;
 }) {
   const { checks, documents } = annual;
   const differences = checks.filter((check) => check.state === "different");
@@ -115,6 +117,34 @@ export function AnnualChecks({
             {doc.versions > 1 && ` · версий ${doc.versions}`}
           </summary>
           <Values doc={doc} />
+          {!!doc.history?.length && (
+            <details className={styles.annualMore}>
+              <summary>Предыдущие версии</summary>
+              {doc.history.map((version) => (
+                <div key={version.id}>
+                  <strong>
+                    Версия №{version.id}
+                    {version.withdrawn && " · отозвана"}
+                  </strong>
+                  {!!version.values.length && <Values doc={version} />}
+                </div>
+              ))}
+            </details>
+          )}
+          <button
+            type="button"
+            className={styles.toolbarButton}
+            onClick={() => {
+              if (
+                window.confirm(
+                  `Отозвать документ «${title(doc, report)}»? Он перестанет участвовать в сверке. История версий сохранится.`,
+                )
+              )
+                withdraw(doc);
+            }}
+          >
+            Отозвать документ
+          </button>
         </details>
       ))}
       <p className={styles.nonAggregateNote}>
@@ -143,7 +173,7 @@ function message(error: unknown) {
       case "annual_tax_pdf_brokerage":
         return "Для справки PDF выбери брокерский счёт.";
       case "annual_tax_archive_scope":
-        return "Нужна годовая выписка отдельного счёта, который не включён в портфель.";
+        return "Нужна выписка отдельного счёта вне портфеля.";
       case "annual_tax_other_account":
         return "Документ уже привязан к другому счёту. Проверь выбранный счёт.";
       case "annual_tax_invalid_file":

@@ -34,12 +34,14 @@ export type AnnualCheck = Pick<Comparison, "document" | "record" | "state" | "re
   source: string;
   target: string;
 };
+type DocumentValues = { label: string; value: string }[];
 export type AnnualDocument = {
   id: number;
   format: "alfa_xml" | "alfa_pdf" | "alfa_archive";
   year: number;
-  values: { label: string; value: string }[];
+  values: DocumentValues;
   versions: number;
+  history?: { id: number; values: DocumentValues; withdrawn: boolean }[];
 };
 export type AnnualPreview = {
   document: AnnualDocument;
@@ -99,4 +101,11 @@ export function confirmAnnual(report: AnnualReport, file: File, token: string) {
   const form = documentForm(report, file);
   form.set("token", token);
   return apiMultipart<{ id: number }>(`${path}/confirm`, form);
+}
+
+export function withdrawAnnual({ account_id, tax_year, scope }: AnnualReport, previous_id: number) {
+  return apiRequest<{ id: number }>(`${path}/withdraw`, {
+    method: "POST",
+    body: { account_id, tax_year, scope, previous_id },
+  });
 }

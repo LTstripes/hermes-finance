@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { listAccounts } from "../api/accounts";
 import {
+  type AnnualDocument,
   type AnnualReport,
   type FactVersion,
   type Comparison,
   type TaxDocument,
   annualReport,
   saveDocument,
+  withdrawAnnual,
 } from "../api/annualTaxFacts";
 import { ApiClientError } from "../api/client";
 import type { Account } from "../api/types";
@@ -275,6 +277,53 @@ function Reconciliation({ initialYear }: { initialYear: number }) {
     if (latest) setReport(latest);
     setNotice(status);
   }
+  async function withdraw(document: AnnualDocument) {
+    if (!report || saving) return;
+    setSaving(true);
+    setError("");
+    setNotice("");
+    let accepted = false;
+    try {
+      await withdrawAnnual(report, document.id);
+      accepted = true;
+      const latest = await annualReport(report.account_id, report.tax_year);
+      if (
+        latest.scope !== report.scope ||
+        latest.account_name !== report.account_name ||
+        latest.account_type !== report.account_type
+      ) {
+        refreshAccounts(true);
+        return;
+      }
+      if (!latest.annual || latest.annual.documents.some((row) => row.id === document.id))
+        throw new Error();
+      setReport(latest);
+      setNotice(
+        latest.annual.documents.some((row) => row.format === document.format)
+          ? "После отзыва появилась новая версия документа. Показана актуальная сверка."
+          : "Документ отозван. История версий сохранена.",
+      );
+    } catch (e) {
+      if (
+        e instanceof ApiClientError &&
+        (e.status === 404 || e.code === "annual_tax_scope_changed")
+      ) {
+        refreshAccounts(true);
+        return;
+      }
+      // Never offer a repeated withdrawal from a possibly stale document.
+      setReport(undefined);
+      setError(
+        accepted
+          ? "Отзыв принят. Не удалось обновить сверку. Нажми «Перечитать»."
+          : e instanceof ApiClientError && e.status === 409
+            ? "Документ изменился. Нажми «Перечитать», чтобы проверить последнюю версию."
+            : "Не удалось подтвердить отзыв документа. Нажми «Перечитать».",
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
   function open(original?: FactVersion) {
     const document = original ? { ...original.document, withdrawn: false } : empty(year, iis);
     const stale = !!document.payment && !report?.payments[document.payment];
@@ -357,6 +406,7 @@ function Reconciliation({ initialYear }: { initialYear: number }) {
     }
     void write({ ...doc, amount });
   }
+  const withdrawing = saving && !upload && !editor;
   return (
     <>
       <MonthNavigationGuard
@@ -372,7 +422,7 @@ function Reconciliation({ initialYear }: { initialYear: number }) {
         <label>
           Год сверки
           <input
-            disabled={!!editor || !!upload}
+            disabled={!!editor || !!upload || saving}
             type="number"
             min="1900"
             max="9999"
@@ -383,7 +433,7 @@ function Reconciliation({ initialYear }: { initialYear: number }) {
         <label>
           Счёт для сверки
           <select
-            disabled={!!editor || !!upload || !accounts?.length}
+            disabled={!!editor || !!upload || saving || !accounts?.length}
             value={accountId ?? 0}
             onChange={(e) => setAccount(Number(e.target.value))}
           >
@@ -395,7 +445,7 @@ function Reconciliation({ initialYear }: { initialYear: number }) {
             ))}
           </select>
         </label>
-        {!editor && !upload && (
+        {!editor && !upload && !saving && (
           <>
             <button
               type="button"
@@ -458,6 +508,7 @@ function Reconciliation({ initialYear }: { initialYear: number }) {
         <p role="status">Загружаю сверку…</p>
       ) : null}
       {notice && <p role="status">{notice}</p>}
+      {withdrawing && <p role="status">Отзываю документ и обновляю сверку…</p>}
       {report && upload && (
         <AnnualImport
           report={report}
@@ -687,9 +738,11 @@ function Reconciliation({ initialYear }: { initialYear: number }) {
           </button>
         </div>
       )}
-      {report && !editor && !upload && (
+      {report && !editor && !upload && !saving && (
         <>
-          {report.annual && <AnnualChecks report={report} annual={report.annual} />}
+          {report.annual && (
+            <AnnualChecks report={report} annual={report.annual} withdraw={withdraw} />
+          )}
           {report.annual && (report.annual.checks.length || report.annual.documents.length) ? (
             (report.rows.length > 0 || report.withdrawn.length > 0) && (
               <details className={styles.annualMore}>

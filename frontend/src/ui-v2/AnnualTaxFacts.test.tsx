@@ -89,6 +89,80 @@ async function chooseFile(file = new File(["data"], "source.xml")) {
 }
 
 describe("Годовые документы Альфы", () => {
+  const revised = {
+    ...annual,
+    annual: {
+      checks: [],
+      documents: [
+        {
+          ...preview.document,
+          id: 8,
+          versions: 3,
+          history: [
+            { id: 4, values: [{ label: "Взнос", value: "17 ₽" }], withdrawn: false },
+            { id: 5, values: [], withdrawn: true },
+          ],
+        },
+      ],
+    },
+  };
+  it("preserves prior values and withdraws only the current document after explicit consent", async () => {
+    start();
+    const confirm = vi
+      .spyOn(window, "confirm")
+      .mockReturnValueOnce(false)
+      .mockReturnValueOnce(true);
+    try {
+      request
+        .mockResolvedValueOnce(revised)
+        .mockResolvedValueOnce({ id: 9 })
+        .mockResolvedValueOnce(annual);
+      fireEvent.click(await screen.findByText(/версий 3/));
+      expect(screen.getByText("17 ₽")).not.toBeVisible();
+      fireEvent.click(screen.getByText("Предыдущие версии"));
+      expect(screen.getByText("17 ₽")).toBeVisible();
+      expect(screen.getByText("Версия №5 · отозвана")).toBeVisible();
+      const remove = screen.getByRole("button", { name: "Отозвать документ" });
+      fireEvent.click(remove);
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(confirm).toHaveBeenCalledWith(
+        expect.stringMatching(/2031.*Синтетика А.*История версий сохранится/),
+      );
+      fireEvent.click(remove);
+      expect(await screen.findByText("Документ отозван. История версий сохранена.")).toBeVisible();
+      expect(request.mock.calls[2]).toEqual([
+        "/api/annual-tax-facts/withdraw",
+        { method: "POST", body: { account_id: 1, tax_year: 2031, scope: "epoch", previous_id: 8 } },
+      ]);
+      expect(screen.queryByText("Отозвать документ")).toBeNull();
+      expect(request.mock.calls[3][1]?.method).toBe("GET");
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
+  it("retires old actions and refreshes without another withdrawal after failed readback", async () => {
+    start();
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(true);
+    try {
+      request
+        .mockResolvedValueOnce(revised)
+        .mockResolvedValueOnce({ id: 9 })
+        .mockRejectedValueOnce(new Error("secret.file"))
+        .mockResolvedValueOnce(accounts)
+        .mockResolvedValueOnce(annual);
+      fireEvent.click(await screen.findByText(/версий 3/));
+      fireEvent.click(screen.getByText("Отозвать документ"));
+      expect(await screen.findByRole("alert")).toHaveTextContent("Отзыв принят");
+      expect(screen.queryByText("Отозвать документ")).toBeNull();
+      fireEvent.click(screen.getByText("Перечитать"));
+      await screen.findByText("Загрузить документ Альфы");
+      expect(request.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
   it("shows all four checks with their sources, distinct scopes, missing and actual zero", async () => {
     start();
     request.mockResolvedValueOnce({
