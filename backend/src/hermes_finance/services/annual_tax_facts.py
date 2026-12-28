@@ -23,7 +23,7 @@ from hermes_finance.persistence import (
     MyBrokerImport,
     TaxBenefit,
 )
-from hermes_finance.services import broker_money
+from hermes_finance.services import broker_money, tax_documents, tax_year_review
 from hermes_finance.statement_import.mybroker import digest
 
 
@@ -97,6 +97,7 @@ class Report(BaseModel):
     rows: list[Row] = []
     payments: dict[str, str] = {}
     withdrawn: list[list[Version]] = []
+    annual: tax_year_review.Annual = tax_year_review.Annual()
 
 
 def _rub(value):
@@ -183,7 +184,9 @@ def _versions(session, report):
     for fact in session.scalars(
         select(AnnualTaxFact)
         .where(
-            AnnualTaxFact.account_id == report.account_id, AnnualTaxFact.tax_year == report.tax_year
+            AnnualTaxFact.account_id == report.account_id,
+            AnnualTaxFact.tax_year == report.tax_year,
+            AnnualTaxFact.line_key.not_in(tax_documents.KEYS.values()),
         )
         .order_by(AnnualTaxFact.id)
     ):
@@ -498,6 +501,7 @@ def _payments(session, report):
 
 def read(session, account_id, year):
     report = _scope(session, account_id, year)
+    report.annual = tax_year_review.read(session, account_id, year)
     payments = _payments(session, report)
     records = {}
     for row in session.scalars(
