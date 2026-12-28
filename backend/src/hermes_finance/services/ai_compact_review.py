@@ -27,6 +27,10 @@ _BROKER_REASONS = {
 FINANCIAL_GUIDE = (
     "Суммы *_kopecks и pnl в копейках, *_bps в базисных пунктах. У annual_xirr единица fraction "
     "относится к rate. Не складывайте итоги с расшифровками. "
+    "В tax_year_review сравнивайте документ (document) и запись Finance (record) по tax_year. "
+    "При scope=agent справка сводная по налоговому агенту. Не суммируйте её по счетам. "
+    "Различайте налоговый год вычета и год получения денег. Только match подтверждает совпадение. "
+    "Пустой список или null не означает нулевой налог. "
     "В monthly_capital_bridge основной остаток — flow_breakdown.unexplained в рублях. "
     "Ему соответствует report.unexplained_kopecks в latest_capital_change за тот же период. "
     "В investment_market_change подтверждённые подарки брокера входят в изменение счёта, "

@@ -620,12 +620,79 @@ def _read_zip(response):
         financial, spending = [json.loads(bundle.read(name)) for name in bundle.namelist()]
     schemas = Path(__file__).resolve().parents[2] / "docs" / "schemas"
     for data, schema in (
-        (financial, "ai_financial_review.v3_26"),
+        (financial, "ai_financial_review.v3_28"),
         (spending, "ai_spending_review.v1_4"),
     ):
         spec = json.loads((schemas / (schema + ".schema.json")).read_text(encoding="utf-8"))
         Draft202012Validator(spec, format_checker=FormatChecker()).validate(data)
     return financial, spending
+
+
+def test_pair_preserves_annual_tax_checks_with_local_refs_only(db, monkeypatch):
+    from test_ai_analysis_bundle_export import _seed_history
+
+    from hermes_finance.services import tax_year_review
+    from hermes_finance.services.ai_financial_review import (
+        AiFinancialReviewValidationError,
+        validate_ai_financial_review,
+    )
+
+    with TestClient(create_app(db)) as client:
+        ids = _seed_history(client)
+        with db.session_factory() as session:
+            named_upload(session, csv_file(bank_row(amount="42")))
+            session.commit()
+
+        def rows(_session, as_of):
+            assert as_of == date(2026, 4, 30)
+            base = {
+                "tax_year": 2025,
+                "account_id": ids["iis"],
+                "account_type": "iis",
+                "scope": "account",
+                "code": "received",
+                "source": "Выписка",
+                "target": "Вычет",
+                "document": "0 ₽",
+                "record": "0 ₽",
+                "state": "match",
+                "reason": "Сумма совпала",
+                "file": "private-original.pdf",
+                "owner_notes": "private-note",
+            }
+            return [
+                base,
+                base | {"tax_year": 2026, "state": "missing", "document": None},
+                base
+                | {
+                    "account_type": "brokerage",
+                    "account_id": ids["brokerage"],
+                    "scope": "agent",
+                    "code": "withheld",
+                    "state": "incomparable",
+                    "record": None,
+                },
+            ]
+
+        monkeypatch.setattr(tax_year_review, "export_rows", rows)
+        with _forbid_sql_writes(db.engine):
+            full, _ = _read_zip(client.get("/api/export/ai-reviews/zip?include_purchases=true"))
+            brief, _ = _read_zip(client.get("/api/export/ai-reviews/zip?overview=true"))
+
+    data = full["tax_year_review"]
+    assert data == brief["tax_year_review"]
+    assert "private-" not in str(data) and "account_id" not in str(data)
+    assert all("scope=agent" in report["reading_notes"]["guide"] for report in (full, brief))
+    first, second, combined = data
+    account = full["sections"]["iis_and_tax"]["data"]["iis_accounts"][0]
+    assert first["account_ref"] == second["account_ref"] == account["account_ref"]
+    assert combined["account_ref"] != first["account_ref"] and combined["scope"] == "agent"
+    assert first["tax_year"] == 2025 and first["document"] == first["record"] == "0 ₽"
+    assert second["tax_year"] == 2026 and second["document"] is None
+    assert combined["record"] is None and combined["state"] == "incomparable"
+    first["account_id"] = ids["iis"]
+    with pytest.raises(AiFinancialReviewValidationError):
+        validate_ai_financial_review(full)
 
 
 def test_pair_calendar_uses_portfolio_scopes_and_local_prices(db, monkeypatch, tmp_path):
