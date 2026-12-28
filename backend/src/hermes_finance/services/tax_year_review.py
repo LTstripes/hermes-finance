@@ -1,19 +1,20 @@
 """One annual comparison for the UI and both AI exports. Never posts cash or tax."""
 
+import json
 from collections import defaultdict
 from datetime import date
 from typing import Literal
 
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
 
+from hermes_finance.domain import RubleAmount
 from hermes_finance.persistence import (
     Account,
     AnnualTaxFact,
     IisContribution,
     IisProfile,
     IncomeEntry,
-    InvestmentCashFlow,
     SpendingOperation,
     TaxBenefit,
 )
@@ -62,17 +63,19 @@ def _check(code, label, source, target, document, record, *, scope="account", li
 
 
 def _receipt(session, benefit):
-    day, amount = benefit.received_at, benefit.amount_kopecks
-    peers = session.scalars(
-        select(TaxBenefit).filter_by(status="received", received_at=day, amount_kopecks=amount)
-    ).all()
+    day = benefit.received_at
+    peers = session.scalars(select(TaxBenefit).filter_by(status="received", received_at=day)).all()
     bank = [
         op
         for op in session.scalars(
             select(SpendingOperation).where(
                 SpendingOperation.source == "alfa_csv",
-                SpendingOperation.operation_date == day,
-                SpendingOperation.amount_kopecks == -amount,
+                func.coalesce(SpendingOperation.transaction_date, SpendingOperation.operation_date)
+                == day,
+                SpendingOperation.amount_kopecks < 0,
+                SpendingOperation.status.in_(("Выполнен", "")),
+                SpendingOperation.kind.not_in(("refund", "duplicate", "transfer")),
+                func.coalesce(SpendingOperation.reason, "") != "transfer_decision",
                 SpendingOperation.direction == "Пополнение",
                 SpendingOperation.currency.in_(("RUB", "RUR")),
                 SpendingOperation.duplicate_of_id.is_(None),
@@ -98,10 +101,16 @@ def _receipt(session, benefit):
         and str(benefit.tax_year) in entry.name
     ]
     if any(len(group) > 1 for group in (peers, bank, receipts)):
-        return None, "Есть несколько возможных совпадений. Автоматическая привязка исключена."
-    if not bank or not receipts:
-        return None, "Нужны зачисление УФК и отдельная запись вычета за этот год в денежном потоке."
-    return receipts[0].net_amount_kopecks, ""
+        return None, None, "Есть несколько возможных совпадений. Автоматическая привязка исключена."
+    credited = -bank[0].amount_kopecks if bank else None
+    recorded = receipts[0].net_amount_kopecks if receipts else None
+    if credited is not None and credited not in (recorded, benefit.amount_kopecks):
+        return (
+            credited,
+            recorded,
+            "Зачисление УФК за эту дату отличается. Принадлежность платежа не подтверждена.",
+        )
+    return credited, recorded, ""
 
 
 def _iis(session, aid, year, statement, as_of):
@@ -126,6 +135,46 @@ def _iis(session, aid, year, statement, as_of):
             limit=limit,
             note=note if contribution and count else "Нужны обе суммы за год.",
         )
+    from hermes_finance.services import annual_tax_facts as facts
+    from hermes_finance.services.statement_top_ups import statement_funding
+
+    events = [
+        event
+        for event in statement_funding(session)
+        if event.account_id == aid and event.day.year == year and event.day <= as_of
+    ]
+    posted = [
+        event.contribution_kopecks for event in events if event.contribution_kopecks is not None
+    ]
+    if events:
+        yield _check(
+            "contribution_posted",
+            "Подтверждённые пополнения",
+            "Принятые операции брокера",
+            "Карточка ИИС за налоговый год",
+            sum(posted) if posted else None,
+            contribution.amount_kopecks if contribution else None,
+            limit=""
+            if statement.covered
+            and not statement.conflict
+            and not statement.uncertain_deposit
+            and not any(e.reasons for e in events)
+            and sorted(posted) == sorted(statement.deposits)
+            else "Только отдельные принятые операции. Годовой охват не доказан.",
+        )
+    lines = facts._versions(session, facts._scope(session, aid, year))
+    for idx, chain in enumerate(lines.values(), 1):
+        doc = chain[-1].document
+        if doc.kind != "contribution" or doc.withdrawn or doc.coverage != "annual":
+            continue
+        yield _check(
+            f"contribution_document_{idx}",
+            "Годовой взнос по документу",
+            "Введено по документу за год",
+            "Карточка ИИС за налоговый год",
+            RubleAmount.from_api(doc.amount).kopecks,
+            contribution.amount_kopecks if contribution else None,
+        )
     labels = {
         "planned": "План",
         "submitted": "Заявлено",
@@ -148,12 +197,25 @@ def _iis(session, aid, year, statement, as_of):
         value = None
         limit = ""
         if status == "received" and day:
-            source = f"УФК и денежный поток · {day:%d.%m.%Y}"
-            value, problem = _receipt(session, benefit)
-            if problem:
-                note = problem
-            else:
-                note = f"УФК перечислило {rub(benefit.amount_kopecks)} {day:%d.%m.%Y}. Сверка с денежным потоком по вычету за {year} год."
+            source = f"УФК · зачисление {day:%d.%m.%Y}"
+            value, recorded, limit = _receipt(session, benefit)
+            note = (
+                "Зачисление УФК за эту дату не найдено."
+                if value is None
+                else f"Год вычета {year}. Деньги поступили {day:%d.%m.%Y}."
+            )
+            yield _check(
+                f"benefit_cash_{index}",
+                "Вычет в денежном потоке",
+                source,
+                f"Доход по ИИС за {year} год · {day:%d.%m.%Y}",
+                value,
+                recorded,
+                limit=limit,
+                note="Для сравнения нужны зачисление УФК и запись в денежном потоке."
+                if recorded is None or value is None
+                else "Проверка существующей записи. Дополнительный доход не создаётся.",
+            )
         elif status != "received":
             limit = "Это запись о статусе вычета. В доходах сумма не учитывается."
         yield _check(
@@ -175,13 +237,31 @@ def _monthly(dividends):
     return dict(totals)
 
 
-def _agent(pdf, xml, statements, archive, stale):
+def _agent(pdf, xml, statements, archive, stale, *, ambiguous=False):
     values = pdf["amounts"]
+    if xml and "income_1544" in xml["amounts"]:
+        ambiguous = True
+    if xml:
+        for name, label in (
+            ("securities_income", "Доход по коду 1530"),
+            ("securities_deduction", "Вычет по коду 201"),
+        ):
+            if name in values and name in xml["amounts"]:
+                yield _check(
+                    "agent_" + name,
+                    label,
+                    "Справка Альфы · раздел 3",
+                    "Налоговый отчёт Альфы · тот же код",
+                    values[name],
+                    xml["amounts"][name],
+                    scope="agent",
+                    limit="Разный охват счетов." if ambiguous else "",
+                )
     dividends = [d for result in statements for d in result.dividends]
     incomplete = not statements or any(s.conflict or not s.covered for s in statements)
     tax = None
     if not stale and not incomplete and all(d[2] is not None for d in dividends):
-        pairs = [(month, net + held) for month, net, held in dividends]
+        pairs = [(day.month, net + held) for day, net, held in dividends]
         if archive:
             pairs.extend(archive["dividends"])
         if pairs and _monthly(pairs) == _monthly(pdf["dividends"]):
@@ -190,7 +270,11 @@ def _agent(pdf, xml, statements, archive, stale):
                 tax += archive["amounts"]["withheld"]
     if "dividend_income" in values:
         total = None
-        if dividends and not incomplete and all(d[2] is not None for d in dividends):
+        if (
+            (dividends or (archive and not stale))
+            and not incomplete
+            and all(d[2] is not None for d in dividends)
+        ):
             total = sum(net + held for _, net, held in dividends)
             if archive and not stale:
                 total += archive["amounts"]["dividend_income"]
@@ -213,7 +297,7 @@ def _agent(pdf, xml, statements, archive, stale):
         )
     held = None
     # No assumed zero for missing dividends, no IIS liability and no salary rates.
-    if tax is not None and xml and "securities_income" in values:
+    if not ambiguous and tax is not None and xml and "securities_income" in values:
         held = xml["amounts"]["withheld"] + tax
     target = "Отчёт по бумагам и явные удержания с дивидендов"
     if held is not None:
@@ -226,6 +310,9 @@ def _agent(pdf, xml, statements, archive, stale):
         values["withheld"],
         held,
         scope="agent",
+        limit="Нельзя установить общий охват отчётов брокера и справки по всем счетам."
+        if ambiguous
+        else "",
         note="Состав по документам. Списание со счёта проверяется отдельно."
         if held is not None
         else "Нужен отчёт брокера и совпадение дивидендов по месяцам.",
@@ -242,22 +329,15 @@ def _agent(pdf, xml, statements, archive, stale):
     )
 
 
-def _payout(session, aid, year, as_of, code, label, payments):
-    applied = session.scalars(
-        select(InvestmentCashFlow).where(
-            InvestmentCashFlow.account_id == aid,
-            InvestmentCashFlow.flow_type == code,
-            InvestmentCashFlow.currency == "RUB",
-            InvestmentCashFlow.event_date.between(date(year, 1, 1), min(as_of, date(year, 12, 31))),
-        )
-    ).all()
+def _payout(actuals, as_of, code, label, payments):
+    applied = [(day, net, tax) for day, net, tax in actuals.get(code, ()) if day <= as_of]
     taxes = [held for _, _, held in payments if held is not None]
-    known = [row.tax_amount_kopecks for row in applied if row.tax_amount_kopecks is not None]
+    known = [held for _, _, held in applied if held is not None]
     limit = ""
-    if applied and sorted((m, net) for m, net, _ in payments) != sorted(
-        (row.event_date.month, row.net_amount_kopecks) for row in applied
+    if applied and sorted((day, net) for day, net, _ in payments) != sorted(
+        (day, net) for day, net, _ in applied
     ):
-        limit = "Состав зачислений по месяцам различается. Суммы удержаний несопоставимы."
+        limit = "Даты или суммы зачислений различаются. Удержания несопоставимы."
     return _check(
         code + "_withheld",
         label + " · удержано",
@@ -267,7 +347,7 @@ def _payout(session, aid, year, as_of, code, label, payments):
         sum(known) if applied and len(known) == len(applied) else None,
         limit=limit,
         note=(
-            "Сопоставлены зачисления по месяцам и суммам."
+            "Сопоставлены зачисления по датам и суммам."
             if applied and len(taxes) == len(payments) and len(known) == len(applied)
             else "Нет полной разбивки удержаний в выплатах Finance."
             if len(taxes) == len(payments)
@@ -276,7 +356,7 @@ def _payout(session, aid, year, as_of, code, label, payments):
     )
 
 
-def _build(session, account, year, book, as_of):
+def _build(session, account, year, book, as_of, actuals=None):
     aid = account.id
     docs, views = tax_documents.current(session, aid, year)
     annual = Annual(documents=views)
@@ -289,13 +369,18 @@ def _build(session, account, year, book, as_of):
     stale = bool(archive and not tax_documents.archive_available(session, archive))
     if xml:
         debits = [v for _, v in statement.debits] if not statement.conflict else []
-        if archive and not stale and "tax_debits" in archive["amounts"]:
-            debits.append(archive["amounts"]["tax_debits"])
+        if archive and not stale:
+            debits.extend(
+                amount
+                for day, amount in archive.get("tax_debit_rows", [])
+                if date.fromisoformat(day) <= as_of
+            )
+        x = xml["amounts"]
         rows.append(
             _check(
                 "tax_debits",
                 "Списания НДФЛ",
-                "Налоговый отчёт Альфы · удержано",
+                f"Налоговый XML Альфы · удержано. В отчёте исчислено {rub(x['calculated'])}, база {rub(x['base'])}.",
                 "Строки НДФЛ с прямым указанием года"
                 + (" и архив" if archive and not stale else ""),
                 xml["amounts"]["withheld"],
@@ -313,10 +398,34 @@ def _build(session, account, year, book, as_of):
     ):
         if not payments or statement.conflict:
             continue
-        rows.append(_payout(session, aid, year, as_of, code, label, payments))
+        if actuals is None:
+            from hermes_finance.services import annual_tax_facts as facts
+
+            actuals = defaultdict(list)
+            facts._payments(session, facts._scope(session, aid, year), annual_payments=actuals)
+        rows.append(_payout(actuals, as_of, code, label, payments))
     if pdf := docs.get("alfa_pdf"):
         statements = [r for (_, y), r in book.items() if y == year]
-        rows.extend(_agent(pdf, xml, statements, archive, stale))
+        linked = {a for (a, y) in book if y == year}
+        # A summary certificate may be stored on any brokerage account. Its
+        # totals are only comparable when the linked scope has a single broker
+        # tax report. Never infer that another account's XML is additive.
+        brokerage_ids = set(
+            session.scalars(
+                select(Account.id).where(
+                    Account.account_type == "brokerage", Account.id.in_(linked)
+                )
+            )
+        )
+        for (other, key), chain in tax_documents.history(session, year).items():
+            if key == tax_documents.KEYS["alfa_xml"] and other != aid:
+                saved = json.loads(chain[-1].document_json)
+                if not saved.get("withdrawn") and (
+                    session.get(Account, other).account_type == "brokerage"
+                    or saved["data"]["amounts"]["withheld"] != 0
+                ):
+                    brokerage_ids.add(other)
+        rows.extend(_agent(pdf, xml, statements, archive, stale, ambiguous=brokerage_ids != {aid}))
     return annual
 
 
@@ -326,9 +435,9 @@ def _book(session, years, as_of):
         return collect(session, years, openings, as_of)
 
 
-def read(session, account_id, year):
+def read(session, account_id, year, actuals=None):
     account = session.get(Account, account_id)
-    return _build(session, account, year, _book(session, {year}, date.max), date.max)
+    return _build(session, account, year, _book(session, {year}, date.max), date.max, actuals)
 
 
 def export_rows(session, as_of: date):

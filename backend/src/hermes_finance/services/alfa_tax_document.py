@@ -96,6 +96,19 @@ def _xml(data: bytes) -> dict:
     ):
         raise ValueError
     amounts = {k: _xml_money(totals.attrib[v]) for k, v in _XML_TOTALS.items()}
+    # The same table and field numbers are reused for different income codes.
+    # Only compare codes where the printed captions agree in both documents.
+    if detail := details.findall("{Taxes}TablixF1530"):
+        (section,) = detail
+        label = section.get("Textbox11")
+        if label == "Доход от реализации и погашения (код дохода 1530)":
+            amounts["securities_income"] = _xml_money(section.attrib["f1530"])
+            if section.get("Textbox12") == (
+                "Расходы, учтенные при расчете Налоговой Базы по коду дохода 1530 (код вычета 201)"
+            ):
+                amounts["securities_deduction"] = _xml_money(section.attrib["f1531"])
+        elif label == "Доход от реализации и погашения (код дохода 1544)":
+            amounts["income_1544"] = _xml_money(section.attrib["f1530"])
     if (
         _xml_money(totals.attrib["Textbox172"]) != amounts["base"]
         or _xml_money(totals.attrib["Textbox182"]) != amounts["calculated"]

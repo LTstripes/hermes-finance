@@ -427,7 +427,7 @@ def _xml_rows(session, report, flow, reference, proof, links, tax):
     return identity
 
 
-def _payments(session, report):
+def _payments(session, report, *, annual_payments=None):
     flows = _flows(session, report)
     if not flows:
         return {}
@@ -491,6 +491,15 @@ def _payments(session, report):
             )
         elif not event and flow.currency == "RUB":
             report.rows.append(_compare("withheld", None, _rub(tax), reference=reference))
+        if annual_payments is not None and flow.currency == "RUB":
+            # An annotation never fills a missing tax in the posted cash flow.
+            annual_payments[flow.flow_type].append(
+                (
+                    flow.event_date,
+                    flow.net_amount_kopecks,
+                    tax if pdf_identity or xml_identity else None,
+                )
+            )
         # SQLite can reuse deleted ICF ids. A standalone manual ICF has no durable generation.
         if pdf_identity or xml_identity:
             key = _payment_key(flow, pdf_identity, xml_identity)
@@ -501,8 +510,9 @@ def _payments(session, report):
 
 def read(session, account_id, year):
     report = _scope(session, account_id, year)
-    report.annual = tax_year_review.read(session, account_id, year)
-    payments = _payments(session, report)
+    annual_payments = defaultdict(list)
+    payments = _payments(session, report, annual_payments=annual_payments)
+    report.annual = tax_year_review.read(session, account_id, year, annual_payments)
     records = {}
     for row in session.scalars(
         select(IisContribution).filter_by(account_id=account_id, tax_year=year)

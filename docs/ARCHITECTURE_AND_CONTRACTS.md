@@ -11286,7 +11286,42 @@ affiliation. Coverage is per line. No document proves completeness of a year.
   otherwise return 409. Only the latest non-withdrawn head supplies evidence.
   Account foreign keys protect history even after withdrawal. Downgrade refuses
   nonempty evidence. Recovery uses the existing database backup and forward path.
-  No changes to planner, actuals, exports, Returns, closed history or Close gates.
+  No changes to actuals, Returns, closed history or Close gates.
+
+#### Alfa documents and tax-year comparisons (#1130)
+
+- The existing planner adds `tax_benefits_by_tax_year` to each IIS account.
+  Preserve missing status amounts as null and the existing all-time totals.
+  A benefit's `tax_year` determines its group. Only a recorded receipt can
+  match a dated bank credit. For a unique completed Alfa treasury credit, use
+  the posting date, falling back to the operation date, and compare the IIS
+  record and the non-passive cash entry for that tax year separately.
+- Multipart POST to `/api/annual-tax-facts/preview` takes the account, tax year,
+  existing form scope and one file up to 4 MiB. `/confirm` reparses the same bytes,
+  checks the preview token and current head in a serialised write, and appends
+  only typed facts and fingerprints to a separate line chain in `annual_tax_facts`.
+  `/withdraw` requires the current version and retires it without deleting history.
+  A PDF with the same extracted facts is a duplicate. A correction supersedes
+  the previous version. No path, document bytes or taxpayer details are saved.
+- Only supported Alfa annual XML totals and single-page text certificates are
+  imported. The user confirms the account because these forms omit its number.
+  A certificate is agent-wide, even when stored under one brokerage account.
+  Reconcile observed gross dividends by month with code 1010 before comparing
+  withheld amounts across documents. Restrict comparison to a single unambiguous
+  brokerage scope. Never add a calculated IIS amount to a withholding total.
+  An optional MyBroker archive supplies dated debit evidence and individual
+  dividends only. It does not prove full coverage or change account membership.
+- Compare annual IIS records with the linked RUB ledger. Preserve occurrences
+  within one report and reconcile duplicates across intersecting periods.
+  Keep bank deposits identified by narrative distinct from accepted receipts.
+  Do not treat internal transfers, repayments or promotional gifts as owner
+  contributions. Incomplete dates or conflicting evidence cannot prove a year.
+  An explicitly stated tax year takes precedence over a debit's posting year.
+  A debit subtotal does not establish all settlements for an agent.
+- The annual checks expose formatted document and record values, scope,
+  source, target, state and reason. Both AI modes retain `tax_year_review`
+  with file-local account references and fixed labels only. These comparisons
+  describe the same underlying facts and must never be summed as payments.
 
 <a id="c8-0002-opening-ytd-gross-21"></a>
 ### Opening tax YTD selection and double-count prevention
@@ -16227,9 +16262,9 @@ Existing 3.20 and 3.21 files retain their original price-source enum.
 ### Financial review composition and consumer constraints
 
 **Current generation** uses `GET /api/export/ai-financial-review/json` for
-the ordinary read-only `3.26.0` download. With a selected [index comparison](#c7-single-account-comparison),
+the ordinary read-only `3.28.0` download. With a selected [index comparison](#c7-single-account-comparison),
 POST to the same route with the same input and `revision`. This emits
-[`3.27.0`](schemas/ai_financial_review.v3_27.schema.json) with
+[`3.29.0`](schemas/ai_financial_review.v3_29.schema.json) with
 `sections.returns_summary.data.benchmark` containing the same backend comparison
 and a file-local `account_ref`. The report excludes raw CSV, revision, database
 and source account IDs. Recompute in the report snapshot and return 409 when
@@ -16279,7 +16314,9 @@ No migration, provider refresh, cloud upload, LLM call or persisted export is ad
 
 **Schema name:** `hermes.finance.ai_financial_review`
 
-**Ordinary download schema** [`3.26.0`](schemas/ai_financial_review.v3_26.schema.json).
+**Ordinary download schema** [`3.28.0`](schemas/ai_financial_review.v3_28.schema.json).
+Saved [3.26.0](schemas/ai_financial_review.v3_26.schema.json) and
+[3.27.0](schemas/ai_financial_review.v3_27.schema.json) predate the annual document checks.
 Saved [3.24.0](schemas/ai_financial_review.v3_24.schema.json) and
 [3.25.0](schemas/ai_financial_review.v3_25.schema.json) keep the price-only lot format.
 Earlier [3.22.0](schemas/ai_financial_review.v3_22.schema.json) and

@@ -16,12 +16,19 @@ class DocumentError(ValueError):
     pass
 
 
+class PreviousView(BaseModel):
+    id: int
+    values: list[dict[str, str]]
+    withdrawn: bool
+
+
 class DocumentView(BaseModel):
     id: int
     format: Literal["alfa_xml", "alfa_pdf", "alfa_archive"]
     year: int
     values: list[dict[str, str]]
     versions: int
+    history: list[PreviousView] = []
 
 
 class Preview(BaseModel):
@@ -35,6 +42,7 @@ class Preview(BaseModel):
 _LABELS = {
     "income": "Общий доход",
     "securities_income": "Доход по коду 1530",
+    "income_1544": "Доход по коду 1544",
     "securities_deduction": "Вычет по коду 201",
     "dividend_income": "Дивиденды до удержаний",
     "base": "База по документу",
@@ -63,17 +71,21 @@ def rub(amount):
     return f"{'−' if amount < 0 else ''}{number},{fraction:02d} ₽"
 
 
+def _values(parsed):
+    return [
+        {"label": label, "value": rub(parsed["amounts"][key])}
+        for key, label in _LABELS.items()
+        if key in parsed["amounts"]
+    ]
+
+
 def _view(parsed, row_id, versions):
     return DocumentView(
         id=row_id,
         format=parsed["format"],
         year=parsed["year"],
         versions=versions,
-        values=[
-            {"label": label, "value": rub(parsed["amounts"][key])}
-            for key, label in _LABELS.items()
-            if key in parsed["amounts"]
-        ],
+        values=_values(parsed),
     )
 
 
@@ -93,11 +105,23 @@ def current(session, account_id, year):
     for (aid, key), rows in history(session, year).items():
         if aid == account_id:
             latest = rows[-1]
-            parsed = json.loads(latest.document_json)["data"]
+            saved = json.loads(latest.document_json)
+            if saved.get("withdrawn"):
+                continue
+            parsed = saved["data"]
             if parsed["year"] != year or KEYS[parsed["format"]] != key:
                 raise ValueError("tax evidence scope mismatch")
             documents[parsed["format"]] = parsed
             views.append(_view(parsed, latest.id, len(rows)))
+            for row in reversed(rows[:-1]):
+                prior = json.loads(row.document_json)
+                views[-1].history.append(
+                    PreviousView(
+                        id=row.id,
+                        values=_values(prior["data"]),
+                        withdrawn=prior.get("withdrawn", False),
+                    )
+                )
     return documents, views
 
 
@@ -146,14 +170,18 @@ def submit(session, account_id, year, scope, evidence, token=None):
     for (other, other_key), rows in versions.items():
         if other == account_id:
             continue
-        if (kind != "alfa_xml" and other_key != KEYS["alfa_xml"]) or any(
-            json.loads(row.document_json)["sha256"] == evidence["sha256"] for row in rows
-        ):
+        current_row = json.loads(rows[-1].document_json)
+        if current_row.get("withdrawn"):
+            continue
+        if (kind != "alfa_xml" and other_key != KEYS["alfa_xml"]) or current_row[
+            "sha256"
+        ] == evidence["sha256"]:
             raise DocumentError("annual_tax_other_account")
     prior = versions.get((account_id, key), [])
     latest = prior[-1] if prior else None
     previous_id = latest.id if latest else None
-    duplicate = latest is not None and json.loads(latest.document_json)["data"] == parsed
+    saved = json.loads(latest.document_json) if latest else {}
+    duplicate = not saved.get("withdrawn") and saved.get("data") == parsed
 
     def stamp(previous):
         return digest(["annual-tax-preview-v1", scope, previous, evidence])
@@ -161,7 +189,7 @@ def submit(session, account_id, year, scope, evidence, token=None):
     if token is None:
         return Preview(
             document=_view(parsed, 0, len(prior) + int(not duplicate)),
-            previous_id=previous_id,
+            previous_id=None if saved.get("withdrawn") else previous_id,
             token=stamp(previous_id),
             duplicate=duplicate,
             notice=_NOTICES[kind],
@@ -170,6 +198,28 @@ def submit(session, account_id, year, scope, evidence, token=None):
         return latest.id
     if token != stamp(previous_id):
         raise AccountScopeChanged
+    return _append(session, account_id, year, key, previous_id, evidence)
+
+
+def withdraw(session, account_id, year, scope, previous_id):
+    from hermes_finance.services.annual_tax_facts import AccountScopeChanged, _scope
+
+    session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    if _scope(session, account_id, year).scope != scope:
+        raise AccountScopeChanged
+    for (aid, key), rows in history(session, year).items():
+        if aid != account_id:
+            continue
+        latest = rows[-1]
+        saved = json.loads(latest.document_json)
+        if saved.get("withdrawn") and latest.previous_id == previous_id:
+            return latest.id
+        if latest.id == previous_id and not saved.get("withdrawn"):
+            return _append(session, aid, year, key, previous_id, saved | {"withdrawn": True})
+    raise AccountScopeChanged
+
+
+def _append(session, account_id, year, key, previous_id, evidence):
     row = AnnualTaxFact(
         account_id=account_id,
         tax_year=year,

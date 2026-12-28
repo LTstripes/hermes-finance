@@ -91,3 +91,23 @@ def preview_document(upload=Depends(_upload)):
 @router.post("/confirm", response_model=dict[str, int])
 def confirm_document(token: str = Form(pattern="^[0-9a-f]{64}$"), upload=Depends(_upload)):
     return _process(upload, token)
+
+
+class Withdrawal(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    account_id: int = Field(gt=0, le=2**63 - 1, strict=True)
+    tax_year: int = Field(ge=1900, le=9999, strict=True)
+    scope: str = Field(pattern="^[0-9a-f]{64}$")
+    previous_id: int = Field(gt=0, le=2**63 - 1, strict=True)
+
+
+@router.post("/withdraw", response_model=dict[str, int])
+def withdraw_document(entry: Withdrawal, session: Session = Depends(session_for_request)):
+    try:
+        return {
+            "id": tax_documents.withdraw(
+                session, entry.account_id, entry.tax_year, entry.scope, entry.previous_id
+            )
+        }
+    except facts.AccountScopeChanged:
+        return _error_response(409, "annual_tax_scope_changed", "Refresh preview")

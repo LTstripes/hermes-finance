@@ -1620,12 +1620,21 @@ Goals, tax/IIS and scenarios use the Income and plans heading and its shared
 month-preserving tabs. Goals show whole rubles and one decimal place for progress;
 unsupported goals do not promise an achievement-date forecast. Tax/IIS leads with
 the current marginal rate and distance to the next bracket, IIS contributions
-for the selected tax year and planned benefits across all recorded years. The
-salary section retains income YTD. Benefit totals by status cover all stored tax years. The account card labels the owner-entered control date explicitly. Empty dates and zero benefit statuses are omitted.
+and planned benefits for the selected tax year. The salary section retains income YTD.
+The account card separates benefit statuses by year from all-time totals. A missing
+status differs from an explicitly recorded zero. The control date is owner-entered.
 «Годовая сверка» на той же странице открывается отдельно от зарплатного среза.
 Владелец выбирает год и конкретный брокерский счёт или ИИС, читает строки
 «документ → запись Hermes → сверка», раскрывает происхождение и версии.
 Вычеты здесь показаны за налоговый год, дата поступления указана отдельно.
+Годовой отчёт Альфы в XML и справка о доходах Альфы в PDF открываются
+для проверки до записи. Номер договора в этих формах отсутствует. Владелец
+подтверждает соответствие отчёта счёту. Общая справка охватывает налогового
+агента целиком. Для её сверки можно приложить выписку архивного счёта,
+сохранив его вне портфеля. Повтор того же документа не меняет суммы.
+Ошибочную привязку можно отозвать. Предыдущие версии остаются в истории.
+Зачисление вычета сверяется с карточкой ИИС и существующим денежным потоком.
+Сверка не создаёт доход, не определяет налог к уплате и не участвует в закрытии.
 Если формы документа нет среди поддержанных, владелец вводит реквизит,
 источник с номером, строку, период и охват. Для удержания по отдельной выплате
 он выбирает подтверждённую PDF или XML выплату и указывает её дату. Ошибку можно исправить или
@@ -1716,8 +1725,8 @@ already saved XML for a closed month and confirm the evidence. A price gap
 leaves the reminder unavailable. No new evidence is required to import or
 close a month. The comparison changes neither holdings nor investment results.
 
-The recommended portfolio JSON is a full-history financial review in format `3.26.0`
-(`3.27.0` with a selected benchmark),
+The recommended portfolio JSON is a full-history financial review in format `3.28.0`
+(`3.29.0` with a selected benchmark),
 served by `GET /api/export/ai-financial-review/json`. Both variants include all
 accounts, active instruments and archived cards with an ISIN or saved references. The
 default keeps the same financial totals, dates, units and coverage,

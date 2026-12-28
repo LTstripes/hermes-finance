@@ -62,6 +62,20 @@ def _pdf(pages=1, encrypt=False):
     return data.getvalue()
 
 
+@pytest.mark.parametrize("code", ["1530", "1544"])
+def test_literal_code_not_reused_xml_field_name(code):
+    section = (
+        f'<TablixF1530 Textbox11="Доход от реализации и погашения (код дохода {code})" '
+        'Textbox12="Расходы, учтенные при расчете Налоговой Базы по коду дохода 1530 (код вычета 201)" '
+        'f1530="123.45" f1531="10.00"/>'
+    )
+    value = parse(_XML.replace("<Details1>", "<Details1>" + section).encode())["amounts"]
+    if code == "1544":
+        assert value["income_1544"] == 12345 and "securities_deduction" not in value
+    else:
+        assert value["securities_income"] == 12345 and value["securities_deduction"] == 1000
+
+
 def test_final_not_interim_xml_totals():
     assert parse(_XML.encode("utf-8-sig")) == {
         "format": "alfa_xml",
