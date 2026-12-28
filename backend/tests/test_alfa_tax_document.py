@@ -245,9 +245,11 @@ def test_only_observed_dividends_and_explicit_tax_year_debits():
         "account": "1234567-000",
         "year": 2030,
         "dividends": [(4, 1143), (9, 700)],
+        "tax_debit_rows": [("2030-12-12", 1300), ("2031-01-12", 700)],
         "amounts": {"dividend_income": 1843, "withheld": 120, "tax_debits": 2000},
     }
     assert "tax_debits" not in parse_archive(raw, 2031)["amounts"]
+    assert "tax_debit_rows" not in parse_archive(raw, 2031)
 
 
 def test_reject_ambiguous_archive_rows():

@@ -245,7 +245,7 @@ def _archive_rows(data: bytes, year: int) -> dict:
     dividends = []
     seen = set()
     withheld = 0
-    tax_debits = 0
+    tax_debit_rows = []
     settlement = re.compile(
         rf"Погашение обязательств по НДФЛ за {year} год\."
         r"(?: по переводу trn_no=[0-9]{1,32}| Частичное погашение суммы обязательств [0-9]{1,16})?"
@@ -260,7 +260,7 @@ def _archive_rows(data: bytes, year: int) -> dict:
             if debit is None or debit >= 0 or key in seen:
                 raise ValueError
             seen.add(key)
-            tax_debits -= debit
+            tax_debit_rows.append((posted.isoformat(), -debit))
             continue
         if posted.year != year or "дивиденд" not in (operation + " " + narrative).casefold():
             continue
@@ -283,12 +283,13 @@ def _archive_rows(data: bytes, year: int) -> dict:
     if not dividends:
         raise ValueError
     amounts = {"dividend_income": sum(gross for _, gross in dividends), "withheld": withheld}
-    if tax_debits:
-        amounts["tax_debits"] = tax_debits
+    if tax_debit_rows:
+        amounts["tax_debits"] = sum(debit for _, debit in tax_debit_rows)
     return {
         "format": "alfa_archive",
         "account": account,
         "year": year,
         "dividends": dividends,
+        **({"tax_debit_rows": tax_debit_rows} if tax_debit_rows else {}),
         "amounts": amounts,
     }
