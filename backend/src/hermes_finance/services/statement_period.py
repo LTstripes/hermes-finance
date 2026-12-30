@@ -17,7 +17,22 @@ from hermes_finance.services import source_investment_proofs as proofs
 from hermes_finance.services.broker_statement_provisional import _minor
 from hermes_finance.services.portfolio_dietz import _account, _batch, _check_transfers, _Incomplete
 from hermes_finance.services.returns_read_inputs import repo_identities
-from hermes_finance.services.source_monthly_returns import _source_read_inputs
+from hermes_finance.services.source_monthly_returns import _SOURCE_SCOPE_READS, _source_read_inputs
+
+
+def _period_input(session, key, build):
+    """Borrow private operands only within the enclosing source read.
+
+    No mutable report, plan or quote escapes in a result. Each window still
+    verifies its own coverage, joins and required dates.
+    """
+    cache = session.info.get(_SOURCE_SCOPE_READS)
+    if cache is None:
+        return build()
+    key = ("statement_period", key)
+    if key not in cache:
+        cache[key] = build()
+    return cache[key]
 
 
 def _nonzero(rows):
@@ -52,6 +67,16 @@ def _endpoint(doc, opening):
 
 
 def _redemptions(session, native, account):
+    # Each statement still matches its own cash postings and delivered units.
+    return snapshot_read_result(
+        session,
+        "statement_redemptions",
+        (native, account),
+        lambda: _account_redemptions(session, native, account),
+    )
+
+
+def _account_redemptions(session, native, account):
     # Accept the existing full-redemption proof only. Never infer quantity
     # from the size of a credit or from a missing row in the next statement.
     from hermes_finance.services.source_instrument_returns import read_instrument_returns
@@ -173,27 +198,33 @@ def ledger(session, view, native, account, opening, closing):
     return result
 
 
-def _batches(session, accounts, start, end):
-    # Walk backwards from the requested close. Each step must identify
-    # one unambiguous, jointly reviewed package, even for a clipped interval.
+def _proof_index(session):
     reports = proofs.read_reports(session, include_xirr=False)
-    if not reports:
-        raise _Incomplete("statement_month_missing")
-    plans = {row.id: plan for row, plan in proofs._report_rows(session)}
-    groups = defaultdict(list)
+    plans = {row.id: plan for row, plan in proofs._report_rows(session)} if reports else {}
     peer_dates = defaultdict(set)
     for r in reports:
         p = plans.get(r["proof_id"])
-        if p:
+        if p and r["status"] == "current" and r["interval"]:
             key = p["batch_id"] or ("single", r["proof_id"])
-            if r["status"] == "current" and r["interval"]:
-                peer_dates[key].update(
-                    date.fromisoformat(x["date"])
-                    for x in r["interval"].get("external_flows") or []
-                    if x["status"] in {"confirmed", "assumed"}
-                )
-            if p["native_account"] in accounts:
-                groups[key].append(r)
+            peer_dates[key].update(
+                date.fromisoformat(x["date"])
+                for x in r["interval"].get("external_flows") or []
+                if x["status"] in {"confirmed", "assumed"}
+            )
+    return reports, plans, peer_dates
+
+
+def _batches(session, accounts, start, end):
+    # Walk backwards from the requested close. Each step must identify
+    # one unambiguous, jointly reviewed package, even for a clipped interval.
+    reports, plans, peer_dates = _period_input(session, "proofs", lambda: _proof_index(session))
+    if not reports:
+        raise _Incomplete("statement_month_missing")
+    groups = defaultdict(list)
+    for r in reports:
+        p = plans.get(r["proof_id"])
+        if p and p["native_account"] in accounts:
+            groups[p["batch_id"] or ("single", r["proof_id"])].append(r)
     stop = end
     while stop > start:
         available = []
@@ -217,7 +248,11 @@ def _batches(session, accounts, start, end):
         if len(available) != 1:
             raise _Incomplete("statement_scope_ambiguous")
         rows = available[0]
-        pp = _batch(session, rows) if len(accounts) > 1 else [plans[r["proof_id"]] for r in rows]
+        ids = tuple(r["proof_id"] for r in rows)
+        if len(accounts) > 1:
+            pp = _period_input(session, ("batch", ids), lambda rows=rows: _batch(session, rows))
+        else:
+            pp = [plans[i] for i in ids]
         if len(pp) != len(accounts) or {p["native_account"] for p in pp} != set(accounts):
             raise _Incomplete("statement_accounts_incomplete")
         if len({r["interval"]["closing_date"] for r in rows}) != 1:
@@ -310,6 +345,18 @@ def _compiled_statement(session, plan, schedule, aid, first, last):
     return ledger(session, view, plan["native_account"], aid, first, last), promo
 
 
+def _joint_transfers(session, plans, flows):
+    # Prove reciprocal postings against the full batch before clipping flows.
+    accounts = tuple((p["intake_id"], p["native_account"]) for p in plans)
+
+    def check():
+        flags = set()
+        dates = _check_transfers(session, plans, flows, flags)
+        return frozenset(dates), frozenset(flags)
+
+    return _period_input(session, ("transfers", accounts, tuple(flows)), check)
+
+
 def _series(session, accounts, start, end, warnings):
     from hermes_finance.services.statement_daily_twrr import _net_basis
 
@@ -354,7 +401,8 @@ def _series(session, accounts, start, end, warnings):
             flows.extend((native, d, v) for d, v in schedule)
             gifts += sum(x for d, x in promo if start < d <= end)
         if len(accounts) > 1:
-            external = set(_check_transfers(session, plans, flows, warnings))
+            external, flags = _joint_transfers(session, plans, flows)
+            warnings.update(flags)
         else:
             external = {d for _, d, _ in flows}
         for _, d, v in flows:
@@ -387,7 +435,7 @@ def statement_period(session, accounts, start, end, book, result, *, needs=None)
     ends = set(_bounds(start, end))
     warnings = set()
     ledgers, flows, gifts, required = _series(session, accounts, start, end, warnings)
-    index = book.index()
+    index = _period_input(session, ("prices", book), book.index)
     days = ends | required
     values = defaultdict(dict)
     missing = []
