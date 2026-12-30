@@ -8,7 +8,6 @@ type Read = {
   signal: AbortSignal;
   path: string;
   month?: number;
-  partner?: Part;
   pair?: Promise<Pair>;
 };
 
@@ -58,8 +57,6 @@ export async function readInvestmentPart<T>(
   signal.throwIfAborted();
   if (other && compatible(read, other)) {
     pending.delete(client);
-    read.partner = other.part;
-    other.partner = read.part;
     read.pair = other.pair = together(other, read);
   } else {
     pending.set(client, read);
@@ -72,11 +69,11 @@ export async function readInvestmentPart<T>(
       signal.throwIfAborted();
       return data[part] as T;
     } catch (error) {
-      // A chart selection error must not hide valid holdings. If a reader
-      // failed on the server, recover each still-needed block independently.
+      // A bad selection or a server without the paired API must not hide
+      // a valid block. Fall back only for the still-needed parts.
       if (
         !(error instanceof ApiClientError) ||
-        !(error.status >= 500 || ([404, 422].includes(error.status) && read.partner !== "holdings"))
+        !(error.status >= 500 || [404, 422].includes(error.status))
       )
         throw error;
     }

@@ -25,6 +25,14 @@ import { ResultInstruments } from "./ResultInstruments";
 
 type Read = ReturnType<typeof usePortfolioRead>;
 
+function workingMonth({ query, reports }: Read) {
+  // The calendar is newest first, independently of the selected period.
+  // A newer draft always needs the server's readiness checklist.
+  const newest = reports[0];
+  if (isQueryReady(query) && !query.isStale && newest?.status === "closed")
+    return { month: { ...newest, status: "closed" as const } };
+}
+
 function SelectedResults({ month, read }: { month: ReportingMonth; read: Read }) {
   const [params, setParams] = useSearchParams();
   const { pathname, search, hash } = useLocation();
@@ -99,6 +107,7 @@ function SelectedResults({ month, read }: { month: ReportingMonth; read: Read })
     <UiV2Shell
       active="returns"
       busy={busy}
+      workingStatus={workingMonth(read)}
       header={<PortfolioTitle month={month} months={reports} />}
     >
       <div className={sheet.sheet}>
@@ -218,7 +227,11 @@ export default function PortfolioResults({ read }: { read: Read }) {
     const regular = new URLSearchParams(params);
     regular.delete("statement_year");
     return (
-      <UiV2Shell active="returns" header={<PortfolioTitle month={month} months={reports} />}>
+      <UiV2Shell
+        active="returns"
+        workingStatus={workingMonth(read)}
+        header={<PortfolioTitle month={month} months={reports} />}
+      >
         <StatementCalendar
           key={month.id}
           end={lastDayOfMonth(month.year, month.month)}
@@ -229,7 +242,13 @@ export default function PortfolioResults({ read }: { read: Read }) {
   }
   if (month && !query.isError) return <SelectedResults key={month.id} month={month} read={read} />;
   return (
-    <UiV2Shell active="returns" busy={query.isFetching} header={<h1>Портфель</h1>}>
+    <UiV2Shell
+      active="returns"
+      busy={query.isFetching}
+      loadMonthStatus={!query.isPending}
+      workingStatus={workingMonth(read)}
+      header={<h1>Портфель</h1>}
+    >
       {query.isError ? (
         <UiV2WidgetState title="Не удалось загрузить месяцы" retry={() => void query.refetch()} />
       ) : !isQueryReady(query) ? (

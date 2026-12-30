@@ -116,27 +116,27 @@ it.each([true, false])(
   },
 );
 
-it("does not discard valid holdings on an unavailable report or mismatched bar", async () => {
-  for (const bad of [
-    new Response(null, { status: 422 }),
-    Response.json({ monthly: [], holdings }),
-  ]) {
+it.each(["older", "unavailable", "mismatch"])(
+  "isolates chart and holdings fallback on %s",
+  async (mode) => {
     const client = new QueryClient();
-    const fetcher = vi
-      .fn()
-      .mockResolvedValueOnce(bad)
-      .mockResolvedValueOnce(Response.json(holdings));
+    const fetcher = vi.fn(async (url: string) => {
+      if (url === base + "/holdings") return Response.json(holdings);
+      if (url === path && mode === "older") return Response.json(monthly);
+      if (mode === "mismatch") return Response.json({ monthly: [], holdings });
+      return new Response(null, { status: 422 });
+    });
     vi.stubGlobal("fetch", fetcher);
     const [a, b] = await Promise.allSettled([
       client.fetchQuery(chart),
       client.fetchQuery(holdingsQuery),
     ]);
-    expect(a.status).toBe("rejected");
+    expect(a.status).toBe(mode === "older" ? "fulfilled" : "rejected");
     expect(b).toEqual({ status: "fulfilled", value: holdings });
-    expect(fetcher).toHaveBeenCalledTimes(bad.ok ? 1 : 2);
+    expect(fetcher).toHaveBeenCalledTimes(mode === "mismatch" ? 1 : 3);
     client.clear();
-  }
-});
+  },
+);
 
 it("recovers a good chart if holding rates cannot load", async () => {
   const client = new QueryClient();

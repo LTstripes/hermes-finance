@@ -29,6 +29,8 @@ import { StatementCalendar } from "./StatementCalendar";
 import { matchingRates } from "./ResultFigures";
 import { resultTableLink, selectResults } from "./resultTable";
 
+vi.unmock("../UiV2MonthPlate");
+
 const reserve = {
   purpose: "liquid_reserve",
   access: "immediate",
@@ -147,6 +149,8 @@ function setupApi(
       reads.push(`${init?.method ?? "GET"} ${pathname}${search}`);
       let data: unknown;
       if (pathname === "/api/months") data = reports;
+      else if (pathname === "/api/months/working-status")
+        data = { month: reports[0], completed_steps: 4, total_steps: 9 };
       else if (pathname === "/api/instruments" && catalogue) return catalogue();
       else if (pathname === "/api/returns/investment-results/holdings")
         data = { contract_version: "investment_holdings_v1", instruments: [] };
@@ -200,7 +204,7 @@ function setupApi(
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 10000 } },
   });
-  return { client, reads };
+  return { client, reads, reports };
 }
 function setup(path = "/v2/returns", ...options: Parameters<typeof setupApi>) {
   const { client, reads } = setupApi(...options);
@@ -224,6 +228,20 @@ function deferred() {
   });
   return { promise, resolve };
 }
+
+it("uses the latest closed month for the sidebar even on a historical report", async () => {
+  const { client, reads, reports } = setupApi();
+  reports.shift();
+  mountResults("/v2/returns?view=results&month=10", client);
+  await screen.findByRole("link", { name: /Рабочий месяц: .*28\.11\.2031/ });
+  expect(reads).not.toContain("GET /api/months/working-status");
+});
+
+it("requests live step counts when there is a newer draft", async () => {
+  const reads = setup();
+  await screen.findByRole("link", { name: /Рабочий месяц: .*4 из 9 шагов/ });
+  expect(reads).toContain("GET /api/months/working-status");
+});
 
 it("loads chart and holding rates together after Composition, with no extra detail or overview", async () => {
   const { client, reads } = setupApi();
@@ -336,6 +354,26 @@ it("shows confirmed gaps without a zero axis when all selected monthly amounts a
   expect(chart).not.toHaveTextContent(/0\s*₽/);
 });
 
+it("keeps a new period when the original paired response arrives last", async () => {
+  const { client, reads } = setupApi();
+  const fetchApi = globalThis.fetch;
+  const hold = deferred();
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const result = await fetchApi(input, init);
+    if (String(input).includes("detail_month_id=")) await hold.promise;
+    return result;
+  });
+  mountResults("/v2/returns?view=results", client);
+  await vi.waitFor(() =>
+    expect(reads.some((url) => url.includes("detail_month_id=11"))).toBe(true),
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "3 мес." }));
+  const name = "Результат по месяцам";
+  await screen.findByRole("group", { name });
+  await act(async () => hold.resolve());
+  expect(within(screen.getByRole("group", { name })).getAllByRole("button")).toHaveLength(3);
+  expect(screen.getByRole("button", { name: "3 мес." })).toHaveAttribute("aria-pressed", "true");
+});
 it("never inserts a late chart into another period", async () => {
   const hold = deferred();
   const reads = setup(undefined, undefined, async (values) => {

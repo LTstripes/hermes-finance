@@ -17340,7 +17340,10 @@ state are reread on every request. Writers retain their own validation.
 The bond reference, instrument card, working status and statement calendar
 can share evidence reads inside a single snapshot (#1598). The bond reference
 GET includes its resolved day, issue, report and threshold in the selection.
-Working status is rebuilt every time. Account links respect aliases and a
+Every working status GET rebuilds the checklist. When the newest month
+in a fresh, settled report list is closed, Returns can show its snapshot
+date in the sidebar directly. A newer draft still needs a working status
+GET, even while viewing historical results. Account links respect aliases and a
 change of payout conflicts cannot reuse a prepared instrument basis.
 Each calendar period checks its own endpoints, coverage and cash flows.
 
