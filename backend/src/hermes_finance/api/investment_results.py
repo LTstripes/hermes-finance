@@ -8,9 +8,10 @@ from sqlalchemy.orm import Session
 
 from hermes_finance.api.asset_result import AssetClass
 from hermes_finance.api.clean_return_types import CleanMetric, CleanPositionRate
-from hermes_finance.api.read_cache import cached_read_endpoint, investment_read_endpoint
+from hermes_finance.api.read_cache import investment_read_endpoint
 from hermes_finance.api.returns_view import DTO, Metric, Period, no_store
 from hermes_finance.api.settings import session_for_request
+from hermes_finance.services.investment_projections import PROJECTIONS, projected
 from hermes_finance.services.investment_results import (
     InvestmentSelectionError,
     read_investment_results,
@@ -201,8 +202,17 @@ class MonthlyWithHoldings(DTO):
     holdings: InvestmentHoldings
 
 
+class MonthlyWithDetail(DTO):
+    monthly: list[InvestmentResults]
+    detail: InvestmentResults
+
+
+def _holdings(session):
+    return projected(session, ("investment_holdings",), lambda: read_investment_holdings(session))
+
+
 @router.get("/investment-results/holdings", response_model=InvestmentHoldings)
-@cached_read_endpoint
+@investment_read_endpoint
 def investment_holdings(
     request: Request,
     response: Response,
@@ -211,7 +221,7 @@ def investment_holdings(
     no_store(response)
     if request.query_params:
         raise HTTPException(422, "returns_selection_invalid", headers={"Cache-Control": "no-store"})
-    return read_investment_holdings(session)
+    return _holdings(session)
 
 
 @router.get(
@@ -249,7 +259,7 @@ def investment_results(
 
 @router.get(
     "/investment-results/monthly",
-    response_model=list[InvestmentResults] | MonthlyWithHoldings,
+    response_model=list[InvestmentResults] | MonthlyWithHoldings | MonthlyWithDetail,
     response_model_exclude_unset=True,
 )
 @investment_read_endpoint
@@ -260,14 +270,19 @@ def monthly_results(
     asset_class: Annotated[list[AssetClass] | None, Query()] = None,
     scope: Annotated[list[str] | None, Query()] = None,
     include_holdings: Literal["true"] | None = None,
+    detail_month_id: Annotated[int | None, Query(gt=0, le=2**63 - 1)] = None,
     session: Session = Depends(session_for_request),
 ):
     no_store(response)
     if (
         set(request.query_params)
-        - {"reporting_month_id", "asset_class", "scope", "include_holdings"}
-        or len(request.query_params.getlist("include_holdings")) > 1
-        or (include_holdings and (scope or asset_class))
+        - {"reporting_month_id", "asset_class", "scope", "include_holdings", "detail_month_id"}
+        or any(
+            len(request.query_params.getlist(k)) > 1
+            for k in ("include_holdings", "detail_month_id")
+        )
+        or (include_holdings and detail_month_id is not None)
+        or ((include_holdings or detail_month_id is not None) and (scope or asset_class))
         or any(not 0 < n < 2**63 for n in reporting_month_id)
         or any(v and len(set(v)) != len(v) for v in (reporting_month_id, asset_class, scope))
     ):
@@ -278,7 +293,16 @@ def monthly_results(
     if include_holdings:
         # Native holding histories keep their own dates. Only the underlying
         # statement reads are shared with the chart, within this GET.
-        return {"monthly": monthly, "holdings": read_investment_holdings(session)}
+        return {"monthly": monthly, "holdings": _holdings(session)}
+    if detail_month_id is not None:
+        detail = _read(session, detail_month_id, (1, 12), False, None, None)
+        # On direct entry the table only knows that it needs observations
+        # after detail arrives. Reuse this snapshot for its subsequent GET.
+        if PROJECTIONS in session.info and any(
+            p["isin"] is not None for p in detail["windows"][1]["positions"]
+        ):
+            _holdings(session)
+        return {"monthly": monthly, "detail": detail}
     return monthly
 
 

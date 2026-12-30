@@ -1768,6 +1768,7 @@ def read_instrument_returns(
     available_period: bool = False,
     excluded_periods=(),
     clean_projection: bool = False,
+    _disposals_only: bool = False,
 ) -> SourceInstrumentReturns:
     """Isolate unreadable sources and individual operand gaps; perform no writes.
 
@@ -1785,6 +1786,10 @@ def read_instrument_returns(
         reconcile_account,
     )
 
+    if _disposals_only and (
+        not clean_projection or include_monthly_history or opening_date is None
+    ):
+        raise ValueError("Disposal candidates require a dated clean projection")
     if (opening_date is None) != (closing_date is None) or (
         opening_date is not None and opening_date >= closing_date
     ):
@@ -1918,12 +1923,29 @@ def read_instrument_returns(
     historical_results = {}
     account_analyses = []
     reconciliation = None
+    if _disposals_only:
+        # A disposal requires a delivered sale or redemption. A missing mark,
+        # empty boundary or purchase alone can never establish one. Preserve
+        # REPO witnesses as well, including their account-wide guard.
+        candidates = {
+            e.isin
+            for e in events
+            if e.kind in {"SELL", "REDEMPTION"} or "repo_trade_unsupported" in e.reason_codes
+        }
+        candidates.update(
+            t["core"]["isin"]
+            for v in views
+            for t in v["document"].get("trades", ())
+            if t.get("repo_observed")
+        )
     if sources:
         start = min(s.covered_from for s in sources).replace(day=1)
         end = max(s.covered_to for s in sources)
         first = opening_date or min(s.covered_from for s in sources) - timedelta(days=1)
         last = closing_date or max(s.covered_to for s in sources)
         for isin, metadata in sorted(identities.items()):
+            if _disposals_only and isin not in candidates:
+                continue
             if requested_isin is not None and isin != requested_isin:
                 continue
             kind = next(iter(metadata["types"])) if len(metadata["types"]) == 1 else None
@@ -2106,16 +2128,19 @@ def read_instrument_returns(
             instruments.append(
                 SourceInstrumentReturn(isin, name, kind, tuple(rows), _all_time(rows), analysis)
             )
-        reconciliation = reconcile_account(
-            session,
-            views,
-            first,
-            last,
-            account_analyses,
-            events,
-            filtered=requested_isin is not None,
-        )
-    if instruments:
+        # A candidate subset must never claim account coverage or be exposed
+        # as an account result. Only the private disposal reader consumes it.
+        if not _disposals_only:
+            reconciliation = reconcile_account(
+                session,
+                views,
+                first,
+                last,
+                account_analyses,
+                events,
+                filtered=requested_isin is not None,
+            )
+    if instruments and not _disposals_only:
         from hermes_finance.services.source_investment_proofs import (
             read_latest_display_candidates,
             resolve_display_name,

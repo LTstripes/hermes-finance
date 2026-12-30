@@ -600,6 +600,12 @@ export function syntheticApiResponse(
         assetClasses: params.getAll("asset_class") as InvestmentAssetClass[],
       }),
     );
+    if (params.has("detail_month_id")) {
+      const detail = investmentResultsFixture({
+        reportingMonthId: Number(params.get("detail_month_id")),
+      });
+      return { json: { monthly, detail } };
+    }
     return {
       json: params.has("include_holdings")
         ? { monthly, holdings: { contract_version: "investment_holdings_v1", instruments: [] } }

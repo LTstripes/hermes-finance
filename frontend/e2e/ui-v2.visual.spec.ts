@@ -651,6 +651,11 @@ test("ui-v2 Home sign counts open the same Portfolio rows and restore the annual
         }),
         snapshot_date: uiV2Months.find((m) => m.id === Number(id))?.snapshot_date,
       }));
+      if (url.searchParams.has("detail_month_id")) {
+        expect(url.searchParams.get("detail_month_id")).toBe("91");
+        detailReads++;
+        return route.fulfill({ json: { monthly, detail: data } });
+      }
       return route.fulfill({
         json: url.searchParams.has("include_holdings")
           ? { monthly, holdings: { contract_version: "investment_holdings_v1", instruments: [] } }

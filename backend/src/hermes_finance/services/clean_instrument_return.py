@@ -652,6 +652,7 @@ def _read_clean_account(
         include_monthly_history=False,
         available_period=True,
         clean_projection=True,
+        _disposals_only=disposals_only,
     )
     if card_sources is not None:
         # The card's event list needs this exact native read, before execution

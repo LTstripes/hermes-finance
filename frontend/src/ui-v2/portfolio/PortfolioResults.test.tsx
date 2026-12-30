@@ -162,6 +162,15 @@ function setupApi(
           modify?.(result.windows[0]);
           return result;
         });
+        if (p.has("detail_month_id")) {
+          // Exercise independent recovery when the combined request fails.
+          if (monthly) return new Response(null, { status: 503 });
+          const detail = investmentResultsFixture({
+            reportingMonthId: Number(p.get("detail_month_id")),
+          });
+          for (const w of detail.windows) modify?.(w);
+          return Response.json({ monthly: values, detail });
+        }
         if (monthly) return monthly(values);
         data = p.has("include_holdings")
           ? {
@@ -252,7 +261,10 @@ it("starts the monthly chart without waiting for the period and defers unverifie
   expect(reads.some((path) => path.includes("/returns/overall"))).toBe(false);
 });
 
-it("leaves both pending reads when entering the calendar from the default route", async () => {
+it.each([
+  ["/v2/returns", 1],
+  ["/v2/returns?view=results&months=3", 2],
+] as const)("cancels pending result requests on the calendar from %s", async (path, count) => {
   const { client, reads } = setupApi();
   const fetchApi = globalThis.fetch;
   const signals: AbortSignal[] = [];
@@ -264,8 +276,8 @@ it("leaves both pending reads when entering the calendar from the default route"
     }
     return fetchApi(input, init);
   });
-  mountResults("/v2/returns", client);
-  await vi.waitFor(() => expect(signals).toHaveLength(2));
+  mountResults(path, client);
+  await vi.waitFor(() => expect(signals).toHaveLength(count));
   await userEvent.click(await screen.findByRole("link", { name: /Год по выпискам/ }));
   await vi.waitFor(() => expect(reads.some((r) => r.includes("statement-periods?"))).toBe(true));
   expect(signals.every((s) => s.aborted)).toBe(true);
@@ -302,9 +314,10 @@ it("keeps totals readable without drawing zeros or gaps until the chart succeeds
   const ready = await screen.findByRole("group", { name: "Результат по месяцам" });
   expect(within(ready).getByRole("button", { name: /Ноябрь.*0\s*₽/i })).toBeInTheDocument();
   expect(screen.getByText(/Прочерк/)).toBeVisible();
-  expect(reads.filter((r) => r.includes("/monthly?"))).toEqual(
-    Array(2).fill("GET /api/returns/investment-results/monthly?reporting_month_id=10"),
-  );
+  expect(reads.filter((r) => r.includes("/monthly?"))).toEqual([
+    "GET /api/returns/investment-results/monthly?reporting_month_id=10&detail_month_id=11",
+    ...Array(2).fill("GET /api/returns/investment-results/monthly?reporting_month_id=10"),
+  ]);
   expect(reads.filter((r) => r.includes("view=detail"))).toHaveLength(1);
 });
 
@@ -638,7 +651,9 @@ it("opens Home sign links on the same rows, keeps zero distinct and counts close
   fireEvent.click(filter("Изменить направление сортировки"));
   expect(within(table).getAllByRole("row")[1]).toHaveTextContent("0 ₽");
   expect(within(table).getAllByRole("row")[6]).toHaveTextContent("Без оценки");
-  expect(reads.filter((read) => read.includes("view=detail"))).toHaveLength(1);
+  expect(
+    reads.filter((read) => read.includes("view=detail") || read.includes("detail_month_id=")),
+  ).toHaveLength(1);
   expect(reads).not.toContain("GET /api/instruments");
 });
 

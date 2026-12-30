@@ -204,9 +204,70 @@ def test_monthly_chart_matches_standalone_reads_for_one_snapshot(database):
                     "monthly": batch.json(),
                     "holdings": client.get(ROUTE + "/holdings").json(),
                 }
+                direct = client.get(route, params={**params, "detail_month_id": 12})
+                assert direct.json() == {
+                    "monthly": batch.json(),
+                    "detail": client.get(ROUTE, params={"reporting_month_id": 12}).json(),
+                }
         assert _known(batch.json()[-3]["windows"][0]) == "0"
         assert _known(batch.json()[-2]["windows"][0]) is None
     assert snapshot(database) == before
+
+
+def test_direct_chart_stages_holdings_only_until_next_database_change(database, monkeypatch):
+    from hermes_finance.api import investment_results as api
+
+    with database.session_factory() as session:
+        _accept(session, _xml([(9, "2", "200")], closing=("2", "220")))
+        month = _month(session)
+        _position(session, month, price="110")
+        month.status = "closed"
+        session.commit()
+    calls = []
+    original = api.read_investment_holdings
+
+    def counted(session):
+        calls.append(original(session))
+        return calls[-1]
+
+    monkeypatch.setattr(api, "read_investment_holdings", counted)
+    with TestClient(create_app(database)) as client:
+        params = {"reporting_month_id": 1, "detail_month_id": 1}
+        direct = client.get(ROUTE + "/monthly", params=params)
+        assert direct.status_code == 200, direct.text
+        assert len(calls) == 1
+        response = client.get(ROUTE + "/holdings")
+        assert response.status_code == 200 and len(calls) == 1
+        with database.session_factory() as session:
+            session.add(Account(name="Changed", account_type="savings"))
+            session.commit()
+        assert client.get(ROUTE + "/holdings").json() == response.json()
+        assert len(calls) == 2
+
+
+@pytest.mark.parametrize("sold", [True, False])
+def test_disposal_candidates_preserve_full_history_proof(database, monkeypatch, sold):
+    from hermes_finance.services import source_instrument_returns as source
+    from hermes_finance.services.clean_instrument_return import read_disposal_dates
+
+    trades = [(9, "2", "200")]
+    if sold:
+        trades.append((10, "-2", "220"))
+    with database.session_factory() as session:
+        _accept(session, _xml(trades, closing=("0", "0") if sold else ("2", "220")))
+
+    def dates():
+        with database.session_factory() as session:
+            return read_disposal_dates(session, ACCOUNT, date(2030, 3, 31), date(2030, 4, 30))
+
+    def full(session, **kwargs):
+        assert kwargs.pop("_disposals_only")
+        return read_instrument_returns(session, **kwargs)
+
+    candidates = dates()
+    monkeypatch.setattr(source, "read_instrument_returns", full)
+    assert dates() == candidates
+    assert (ISIN in candidates) == sold
 
 
 def test_monthly_chart_rejects_invalid_incomplete_and_duplicate_selections(db):
@@ -225,6 +286,12 @@ def test_monthly_chart_rejects_invalid_incomplete_and_duplicate_selections(db):
             "include_holdings=true&include_holdings=true",
             "include_holdings=true&asset_class=stock",
             "include_holdings=true&scope=account:1",
+            "detail_month_id=0",
+            "detail_month_id=2",
+            "detail_month_id=1&include_holdings=true",
+            "detail_month_id=1&detail_month_id=1",
+            "detail_month_id=1&asset_class=stock",
+            "detail_month_id=1&scope=account:1",
             "months=1",
             "view=detail",
         ):

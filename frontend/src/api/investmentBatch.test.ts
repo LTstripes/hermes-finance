@@ -2,7 +2,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { afterEach, expect, it, vi } from "vitest";
 import { investmentResultsFixture } from "../test/investmentResultsFixture";
 import { holdingsQuery } from "../ui-v2/returns/holdings";
-import { monthlyResultsQuery } from "./investmentResults";
+import { investmentResultsQuery, monthlyResultsQuery } from "./investmentResults";
 
 const monthly = [investmentResultsFixture({ reportingMonthId: 10, months: [1], view: "summary" })];
 const reports = [{ id: 10, snapshot_date: monthly[0].snapshot_date }];
@@ -12,6 +12,45 @@ const bars = [monthly[0].windows[0]];
 const base = "/api/returns/investment-results";
 const path = base + "/monthly?reporting_month_id=10";
 afterEach(() => vi.unstubAllGlobals());
+
+it("shares a direct chart with the matching 1+12 detail and validates both reports independently", async () => {
+  const direct = monthlyResultsQuery(reports, { reportingMonthId: 11, months: [12] });
+  const detail = investmentResultsQuery({ reportingMonthId: 11 });
+  for (const id of [10, 11]) {
+    const client = new QueryClient();
+    const fixture = investmentResultsFixture({ reportingMonthId: id });
+    const fetcher = vi.fn(async () => Response.json({ monthly, detail: fixture }));
+    vi.stubGlobal("fetch", fetcher);
+    const [a, b] = await Promise.allSettled([client.fetchQuery(direct), client.fetchQuery(detail)]);
+    expect(a).toEqual({ status: "fulfilled", value: bars });
+    expect(b.status).toBe(id === 11 ? "fulfilled" : "rejected");
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(fetcher).toHaveBeenCalledWith(path + "&detail_month_id=11", expect.anything());
+    client.clear();
+  }
+});
+
+it("does not batch another report's detail, a summary or a different period", async () => {
+  const direct = monthlyResultsQuery(reports, { reportingMonthId: 11, months: [12] });
+  for (const selection of [
+    { reportingMonthId: 10 },
+    { reportingMonthId: 11, view: "summary" },
+    { reportingMonthId: 11, months: [3] },
+  ] as const) {
+    const client = new QueryClient();
+    const fetcher = vi.fn(async (url: string) =>
+      Response.json(url === path ? monthly : investmentResultsFixture(selection)),
+    );
+    vi.stubGlobal("fetch", fetcher);
+    await Promise.all([
+      client.fetchQuery(investmentResultsQuery(selection)),
+      client.fetchQuery(direct),
+    ]);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher.mock.calls.map(([url]) => url)).toContain(path);
+    client.clear();
+  }
+});
 
 it.each([true, false])(
   "pairs only simultaneous reads in one client, chart first %s",
