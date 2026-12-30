@@ -867,6 +867,23 @@ def read_home_securities(session):
     return _clean_overview_projection(session, True, True, securities_only=True)
 
 
+def read_investment_holdings(session):
+    """Observed values and native account XIRRs, independent of the result window."""
+    view = _clean_overview_projection(session, False, False, securities_only=True)
+    fields = ("scope", "canonical_account_id", "valuation_date", "current_value", "xirr")
+    return {
+        "contract_version": "investment_holdings_v1",
+        "instruments": [
+            {
+                "isin": row["isin"],
+                "accounts": [{k: account[k] for k in fields} for account in row["accounts"]],
+                "aggregate": {"current_value": row["aggregate"]["current_value"]},
+            }
+            for row in view["instruments"]
+        ],
+    }
+
+
 def _withhold_inventory(position, reason):
     """Neither valuation nor the unrealized part has a proved closing inventory."""
     position.update(is_open=None, position_reason_codes=[reason])
@@ -1082,10 +1099,26 @@ def _clean_overview_projection(
                         else {"status": "partial", "reason_codes": ["clean_partial_result"]},
                         exclusion_reason=conflicts[scope][1] if conflict else None,
                     )
+        for row in instruments.values():
+            positions = row.pop("_positions")
+            if home_summary:
+                continue
+            identities = [
+                a["canonical_account_id"]
+                for a in row["accounts"]
+                if a["canonical_account_id"] is not None
+            ]
+            row["aggregate"] = aggregate_positions(
+                positions,
+                identity_conflict=any(a["scope"] in conflicts for a in row["accounts"])
+                or len(identities) != len(set(identities)),
+                # The holdings table displays rates strictly per account.
+                include_rates=not securities_only,
+            )
+            if reason := inventory_gaps.get(row["isin"]):
+                _withhold_inventory(row["aggregate"], reason)
+        legacy["instruments"] = [instruments[key] for key in sorted(instruments)]
         if securities_only:
-            for row in instruments.values():
-                row.pop("_positions")
-            legacy["instruments"] = [instruments[key] for key in sorted(instruments)]
             return legacy
         # Existing mixed totals are account-cash based and cannot be reused as
         # a clean security subtotal. Accounts remain separate, with no rate sum.
@@ -1132,23 +1165,6 @@ def _clean_overview_projection(
             income["included_accounts"] = sum(row["included"] for row in source_rows)
             income["known_total"] = _unknown("clean_account_totals_not_aggregated")
         legacy["contract_version"] = "returns_overall_v2"
-        for row in instruments.values():
-            if home_summary:
-                row.pop("_positions")
-                continue
-            identities = [
-                a["canonical_account_id"]
-                for a in row["accounts"]
-                if a["canonical_account_id"] is not None
-            ]
-            row["aggregate"] = aggregate_positions(
-                row.pop("_positions"),
-                identity_conflict=any(a["scope"] in conflicts for a in row["accounts"])
-                or len(identities) != len(set(identities)),
-            )
-            if reason := inventory_gaps.get(row["isin"]):
-                _withhold_inventory(row["aggregate"], reason)
-        legacy["instruments"] = [instruments[key] for key in sorted(instruments)]
         return legacy
 
 

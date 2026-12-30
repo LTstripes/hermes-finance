@@ -20,7 +20,8 @@ import {
   pagedResults,
 } from "../../test/investmentResultsFixture";
 import { availableReserve } from "../availableReserve";
-import { overallFixture } from "../returns/overallFixtures";
+import { m } from "../returns/fixtures";
+import { holdingsQuery, type InvestmentHoldings } from "../returns/holdings";
 import { UiV2ReturnsEntry } from "../UiV2Entry";
 import { StatementCalendar } from "./StatementCalendar";
 import { matchingRates } from "./ResultFigures";
@@ -145,7 +146,8 @@ function setupApi(
       let data: unknown;
       if (pathname === "/api/months") data = reports;
       else if (pathname === "/api/instruments" && catalogue) return catalogue();
-      else if (pathname === "/api/returns/overall") data = overallFixture();
+      else if (pathname === "/api/returns/investment-results/holdings")
+        data = { contract_version: "investment_holdings_v1", instruments: [] };
       else if (pathname === "/api/returns/investment-results/monthly") {
         const values = p.getAll("reporting_month_id").map((id) => {
           const result = investmentResultsFixture({
@@ -307,6 +309,10 @@ it("keeps the new screen on a bare entry and uses server totals with opposite pe
   expect(screen.getByText(/0 ₽ означает/)).toBeVisible();
   expect(screen.queryByText("Результат по месяцам")).toBeNull();
   expect(reads.every((r) => r.startsWith("GET "))).toBe(true);
+  expect(reads.filter((r) => r.includes("/holdings"))).toEqual([
+    "GET /api/returns/investment-results/holdings",
+  ]);
+  expect(reads.some((r) => r.includes("/returns/overall"))).toBe(false);
 });
 it("separates observed, booked and deposit dates if only payouts survive", async () => {
   setup("/v2/returns?view=results&month=11&months=12", (w) => {
@@ -646,37 +652,7 @@ it("keeps archive history separate from missing valuations and current-period sa
 
 it("sorts every visible column by its own exact value and keeps multi-account rates separate", async () => {
   const { client } = setupApi(mixedResults);
-  const overall = overallFixture();
-  const source = overall.instruments[0];
-  overall.instruments = ["1", "2", "3"].map((suffix, i) => ({
-    ...source,
-    isin: `RU000SYN000${suffix}`,
-    accounts: [
-      {
-        ...source.accounts[0],
-        scope: "account:1",
-        valuation_date: "2031-11-28",
-        current_value: {
-          ...source.accounts[0].pnl,
-          value: ["9007199254740994", "0", "9007199254740993"][i],
-        },
-        xirr: {
-          method: "xirr",
-          annualized: true,
-          status: "supported",
-          reason_codes: [],
-          assumptions: [],
-          value: ["0.9", "-1e-8", "0.100000000000000001"][i],
-          start_date: null,
-          end_date: "2031-11-28",
-          invested_kopecks: null,
-          holding_days: null,
-          weighted_holding_days: null,
-        },
-      },
-    ],
-  }));
-  client.setQueryData(["returns", "overall", "summaries"], overall);
+  client.setQueryData(holdingsQuery.queryKey, observedHoldings());
   client.setQueryData(
     ["deposits", 11],
     [
@@ -875,4 +851,78 @@ it("keeps the only linked account and other methods visible without a flow-day p
     within(grid.getByText("Ноябрь").closest("tr") as HTMLElement).getByText(/^0,00?%$/),
   ).toBeVisible();
   expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+function observedHoldings(): InvestmentHoldings {
+  return {
+    contract_version: "investment_holdings_v1",
+    instruments: ["1", "2", "3"].map((suffix, i) => ({
+      isin: `RU000SYN000${suffix}`,
+      aggregate: {
+        current_value: { value: "10000", status: "supported", reason_codes: [], assumptions: [] },
+      },
+      accounts: [
+        {
+          canonical_account_id: 1,
+          scope: "account:1",
+          valuation_date: "2031-11-28",
+          current_value: m(["9007199254740994", "0", "9007199254740993"][i]),
+          xirr: {
+            method: "xirr",
+            annualized: true,
+            status: "supported",
+            reason_codes: [],
+            assumptions: [],
+            value: ["0.9", "-1e-8", "0.100000000000000001"][i],
+            start_date: null,
+            end_date: "2031-11-28",
+            invested_kopecks: null,
+            holding_days: null,
+            weighted_holding_days: null,
+          },
+        },
+      ],
+    })),
+  };
+}
+
+it("matches observed dates and account identity independently and hides invalidated data", async () => {
+  const { client } = setupApi();
+  const data = observedHoldings();
+  const [north, east, west] = data.instruments;
+  north.accounts.push({ ...north.accounts[0], scope: "account:2", canonical_account_id: 9 });
+  east.accounts[0].xirr.end_date = "2031-11-29";
+  west.accounts[0].valuation_date = "2031-11-29";
+  client.setQueryData(holdingsQuery.queryKey, data);
+  mountResults("/v2/returns?view=results&month=11&months=12", client);
+  const table = await screen.findByRole(
+    "table",
+    { name: "Результат по инструментам" },
+    { timeout: 4000 },
+  );
+  const row = (name: RegExp) => within(table).getByRole("row", { name });
+  const cost = (name: RegExp) => within(row(name)).getAllByRole("cell")[1];
+  expect(cost(/Север/)).toHaveTextContent("По счетам");
+  expect(cost(/Восток/)).toHaveTextContent(/^0\s*₽$/);
+  expect(row(/Восток/)).not.toHaveTextContent("XIRR");
+  expect(row(/Запад/)).toHaveTextContent("XIRR");
+  expect(cost(/Запад/)).toHaveTextContent("—");
+  await act(async () =>
+    client.invalidateQueries({ queryKey: holdingsQuery.queryKey, refetchType: "none" }),
+  );
+  expect(table).not.toHaveTextContent(/Стоимость|Годовых|XIRR/);
+});
+
+it("includes hidden instruments when sorting the entire result by observed XIRR", async () => {
+  const { client } = setupApi(pagedResults);
+  client.setQueryData(holdingsQuery.queryKey, observedHoldings());
+  mountResults("/v2/returns?view=results&month=11&months=12&order=impact", client);
+  const table = await screen.findByRole(
+    "table",
+    { name: "Результат по инструментам" },
+    { timeout: 4000 },
+  );
+  expect(table).not.toHaveTextContent("Запад");
+  fireEvent.click(within(table).getByRole("button", { name: "Годовых" }));
+  expect(within(table).getAllByRole("row")[1]).toHaveTextContent(/Запад.*XIRR/);
 });

@@ -12,9 +12,9 @@ import { toKopecks } from "../../lib/money";
 import { queryKeys } from "../../queryClient";
 import sheet from "../ReportSheet.module.css";
 import { executionCheckNote, positionRateMetric, positionRatePeriod } from "../returns/cards";
+import { type HoldingInstrument, holdingsQuery } from "../returns/holdings";
 import { displayCompactRate, displayMetric, displayWhole, periodLabel } from "../returns/model";
 import { validIsin } from "../returns/navigation";
-import { type Overall, overviewQuery } from "../returns/overall";
 import { useReturnsInvalidated } from "../returns/useReturnsInvalidated";
 import { sectionEntry } from "../sectionEntry";
 import { UiV2Loading } from "../UiV2StateBlocks";
@@ -32,7 +32,7 @@ type Snapshot = {
   month: ReportingMonth;
   deposits: DepositSnapshot[];
   securities: PositionSnapshot[];
-  overall?: Overall;
+  instruments: Map<string, HoldingInstrument>;
 };
 type Holding = ReturnType<typeof observedHolding>;
 
@@ -41,10 +41,14 @@ function cardLink(isin: string, params: URLSearchParams) {
   return { to, ...sectionEntry(to) };
 }
 
+function matchesAccount(account: HoldingInstrument["accounts"][number], item: InvestmentPosition) {
+  return account.scope === item.scope && account.canonical_account_id === item.account_id;
+}
+
 function observedHolding(item: InvestmentPosition, snapshot: Snapshot) {
-  const { month, deposits, securities, overall } = snapshot;
-  const security = item.isin ? overall?.instruments.find((i) => i.isin === item.isin) : null;
-  const broker = security?.accounts.find((a) => a.scope === item.scope);
+  const { month, deposits, securities, instruments } = snapshot;
+  const security = item.isin ? instruments.get(item.isin) : null;
+  const broker = security?.accounts.find((a) => matchesAccount(a, item));
   // Current prices and account rates can have a different history. Never borrow a later date.
   const observed =
     broker?.valuation_date && broker.valuation_date <= month.snapshot_date ? broker : null;
@@ -263,9 +267,9 @@ export function ResultInstruments({
     queryFn: ({ signal }) => listPositions(month.id, undefined, signal),
     enabled: positions.some((p) => p.asset_class !== "deposit" && p.snapshot_id != null),
   });
-  const overall = useQuery({ ...overviewQuery, enabled: hasSecurities });
-  const stale = useReturnsInvalidated(overviewQuery.queryKey);
-  const extra = [securities, deposits, overall].filter((q) => q.isEnabled);
+  const observed = useQuery({ ...holdingsQuery, enabled: hasSecurities });
+  const stale = useReturnsInvalidated(holdingsQuery.queryKey);
+  const extra = [securities, deposits, observed].filter((q) => q.isEnabled);
   const loading = extra.some((q) => q.isPending || q.isFetching);
   const missing = (sources: typeof extra) =>
     sources.some((q) => q.isPending || q.isFetching)
@@ -277,7 +281,9 @@ export function ResultInstruments({
     month,
     deposits: deposits.isSuccess ? deposits.data : [],
     securities: securities.isSuccess ? securities.data : [],
-    overall: !stale && overall.isSuccess ? overall.data : undefined,
+    instruments: new Map(
+      !stale && observed.isSuccess ? observed.data.instruments.map((i) => [i.isin, i]) : [],
+    ),
   };
   const byId = new Map(positions.map((p) => [p.id, p]));
   const rows = (window.instruments ?? []).map((group) => {
@@ -285,14 +291,13 @@ export function ResultInstruments({
     const holdings = members.map((p) => observedHolding(p, snapshot));
     const first = holdings[0];
     const shared = holdings.length > 1;
-    const source =
-      shared && first?.item.isin
-        ? snapshot.overall?.instruments.find((i) => i.isin === first.item.isin)
-        : null;
+    const source = shared && first?.item.isin ? snapshot.instruments.get(first.item.isin) : null;
     const aggregate =
       source?.accounts.length === members.length &&
       source.accounts.every(
-        (a) => a.valuation_date === month.snapshot_date && members.some((m) => m.scope === a.scope),
+        (a) =>
+          a.valuation_date === month.snapshot_date &&
+          members.some((m) => m.isin === source.isin && matchesAccount(a, m)),
       )
         ? source.aggregate?.current_value
         : null;
@@ -357,7 +362,7 @@ export function ResultInstruments({
     if (!first) return null;
     const item = first.item;
     const date = item.asset_class === "deposit" ? item.period?.end : first.date;
-    const rateSources = item.asset_class === "deposit" ? [deposits] : item.isin ? [overall] : [];
+    const rateSources = item.asset_class === "deposit" ? [deposits] : item.isin ? [observed] : [];
     const valueSources =
       item.asset_class !== "deposit" && holdings.some((h) => h.item.snapshot_id != null)
         ? [...rateSources, securities]

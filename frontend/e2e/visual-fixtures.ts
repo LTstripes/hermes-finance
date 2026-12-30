@@ -587,6 +587,8 @@ export function syntheticApiResponse(
   const spending = spendingVisualResponse(url, method, state);
   if (spending) return spending;
   const path = url.pathname;
+  if (path === "/api/returns/investment-results/holdings" && method === "GET")
+    return { json: { contract_version: "investment_holdings_v1", instruments: [] } };
   if (path === "/api/returns/investment-results/monthly" && method === "GET") {
     const params = url.searchParams;
     return {

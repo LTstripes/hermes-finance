@@ -115,7 +115,7 @@ def position_results(analysis, clean, isin, instrument_type):
     }
 
 
-def aggregate_positions(items, *, identity_conflict=False):
+def aggregate_positions(items, *, identity_conflict=False, include_rates=True):
     """All-account instrument totals, with complete coverage per metric.
 
     Rates use the union of dated cash flows, with each open account's terminal
@@ -152,6 +152,8 @@ def aggregate_positions(items, *, identity_conflict=False):
     result["position_reason_codes"] = (
         [] if result["is_open"] is not None else ["instrument_accounts_incomplete"]
     )
+    if not include_rates:
+        return result
     flows, purchases = [], []
     invested = total("buys")
     weighted = None

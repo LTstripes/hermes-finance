@@ -7,14 +7,16 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy.orm import Session
 
 from hermes_finance.api.asset_result import AssetClass
-from hermes_finance.api.read_cache import investment_read_endpoint
-from hermes_finance.api.returns_view import DTO, Period, no_store
+from hermes_finance.api.clean_return_types import CleanMetric, CleanPositionRate
+from hermes_finance.api.read_cache import cached_read_endpoint, investment_read_endpoint
+from hermes_finance.api.returns_view import DTO, Metric, Period, no_store
 from hermes_finance.api.settings import session_for_request
 from hermes_finance.services.investment_results import (
     InvestmentSelectionError,
     read_investment_results,
 )
 from hermes_finance.services.reporting_months import ReportingMonthNotFoundError
+from hermes_finance.services.returns_overall import read_investment_holdings
 
 router = APIRouter(prefix="/api/returns", tags=["returns"])
 
@@ -169,6 +171,42 @@ class InvestmentResults(DTO):
     currency: Literal["RUB"]
     unit: Literal["integer_kopecks"]
     windows: list[Window]
+
+
+class HoldingAccount(DTO):
+    scope: str
+    canonical_account_id: int | None
+    valuation_date: date | None
+    current_value: Metric
+    xirr: CleanPositionRate
+
+
+class HoldingAggregate(DTO):
+    current_value: CleanMetric
+
+
+class HoldingInstrument(DTO):
+    isin: str
+    accounts: list[HoldingAccount]
+    aggregate: HoldingAggregate
+
+
+class InvestmentHoldings(DTO):
+    contract_version: Literal["investment_holdings_v1"]
+    instruments: list[HoldingInstrument]
+
+
+@router.get("/investment-results/holdings", response_model=InvestmentHoldings)
+@cached_read_endpoint
+def investment_holdings(
+    request: Request,
+    response: Response,
+    session: Session = Depends(session_for_request),
+):
+    no_store(response)
+    if request.query_params:
+        raise HTTPException(422, "returns_selection_invalid", headers={"Cache-Control": "no-store"})
+    return read_investment_holdings(session)
 
 
 @router.get(

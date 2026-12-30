@@ -1029,6 +1029,59 @@ def _overall_security(client):
     return next(row for row in response.json()["instruments"] if row["isin"] == ISIN)
 
 
+@pytest.mark.parametrize("conflicting_inventory", [False, True])
+def test_holdings_match_guarded_accounts_without_portfolio_or_combined_rates(
+    database, monkeypatch, conflicting_inventory
+):
+    from hermes_finance.services import portfolio_annual_return, position_results, returns_overall
+
+    with database.session_factory() as session:
+        other = _second_account(session)
+        _accept(session, _xml([(9, "2", "200"), (10, "-2", "220")], closing=("0", "0")))
+        _other_statement(session, _xml([(9, "3", "300")], closing=("3", "330")))
+        month = _month(session)
+        _position(session, month, account_id=other, quantity="3", price="110")
+        if conflicting_inventory:
+            _position(session, month, quantity="1")
+        month.status = "closed"
+        session.commit()
+    before = snapshot(database)
+    route = ROUTE + "/holdings"
+    with TestClient(create_app(database)) as client:
+        full = client.get("/api/returns/overall?include_instrument_summaries=true")
+        assert full.status_code == 200, full.text
+        (instrument,) = full.json()["instruments"]
+        assert len(instrument["accounts"]) == 2
+        value = instrument["aggregate"]["current_value"]
+        assert value["value"] == (None if conflicting_inventory else "33000")
+        if conflicting_inventory:
+            assert "snapshot_return_quantity_conflict" in value["reason_codes"]
+
+        def unexpected(*args, **kwargs):
+            pytest.fail("holdings must not read legacy history or compute combined rates")
+
+        monkeypatch.setattr(returns_overall, "read_overall", unexpected)
+        monkeypatch.setattr(portfolio_annual_return, "read_annual_return", unexpected)
+        monkeypatch.setattr(position_results, "_position_rates", unexpected)
+        reply = client.get(route)
+        assert reply.status_code == 200, reply.text
+        assert reply.headers["cache-control"] == "no-store"
+        fields = ("scope", "canonical_account_id", "valuation_date", "current_value", "xirr")
+        assert reply.json() == {
+            "contract_version": "investment_holdings_v1",
+            "instruments": [
+                {
+                    "isin": ISIN,
+                    "accounts": [{k: a[k] for k in fields} for a in instrument["accounts"]],
+                    "aggregate": {"current_value": value},
+                }
+            ],
+        }
+        assert client.get(route + "?scope=account:1").status_code == 422
+        assert client.post(route).status_code == 405
+    assert snapshot(database) == before
+
+
 def _assert_inventory_gap(row, reason):
     assert row["is_open"] is None
     assert row["position_reason_codes"] == [reason]
