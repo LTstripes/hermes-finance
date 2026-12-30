@@ -2185,6 +2185,77 @@ def test_clean_card_matches_full_legacy_index(db, monkeypatch):
     assert candidate == baseline
 
 
+@pytest.mark.parametrize("case", ["absent", "current", "extended", "stale", "missing_clean"])
+def test_clean_card_matches_full_details_without_discarded_reads(db, monkeypatch, case):
+    from hermes_finance.api.returns_overall import InstrumentCard
+    from hermes_finance.services import (
+        clean_instrument_return,
+        returns_overall,
+        source_monthly_returns,
+    )
+
+    if case == "absent":
+        save(db, stock=("0", "1", "0", "120"), trades=((ISIN, "1", "100", "0", "3"),))
+    else:
+        _saved_investment(db, monkeypatch)
+        if case != "current":
+            save(db, 2)
+        if case == "stale":
+            with db.session_factory() as session:
+                entry = session.scalar(
+                    select(SourceMoneyClassification).order_by(SourceMoneyClassification.id)
+                )
+                entry.classification = "unknown" if entry.classification != "unknown" else "fee"
+                session.commit()
+
+    def card():
+        with db.session_factory() as session:
+            result = returns_overall.read_clean_instrument_card(session, ISIN)
+            return InstrumentCard.model_validate(result).model_dump_json(exclude_unset=True)
+
+    legacy = returns_overall._instrument_card
+    clean = clean_instrument_return.read_clean_overview
+
+    def overview(session, *, _card_sources=None, **kwargs):
+        data = clean(session, _card_sources=_card_sources, **kwargs)
+        if case == "missing_clean":
+            data["accounts"][0]["result"]["instruments"].clear()
+        return data
+
+    before = snapshot(db)
+    with monkeypatch.context() as patch:
+        patch.setattr(returns_overall, "_instrument_card", lambda s, isin, **kw: legacy(s, isin))
+        patch.setattr(
+            clean_instrument_return,
+            "read_clean_overview",
+            lambda s, *, _card_sources, **kw: overview(s, **kw),
+        )
+        expected = card()
+    monkeypatch.setattr(clean_instrument_return, "read_clean_overview", overview)
+    reader = returns_view.read_instrument_returns
+
+    def checked(*args, **kwargs):
+        assert not kwargs["clean_projection"], "card already read this exact source and ISIN"
+        assert case != "absent", "the native endpoint is already in the index"
+        return reader(*args, **kwargs)
+
+    monkeypatch.setattr(returns_view, "read_instrument_returns", checked)
+    if case != "missing_clean":
+        monkeypatch.setattr(
+            source_monthly_returns,
+            "read_monthly_for_card_history",
+            lambda *a, **kw: pytest.fail("clean card should not extend the account history"),
+        )
+    assert card() == expected
+    account = json.loads(expected)["accounts"][0]
+    assert account["proof_status"] == (case if case in {"absent", "stale"} else "current")
+    if case == "missing_clean":
+        assert account["clean"] is None
+    else:
+        assert account["detail"] is not None
+    assert snapshot(db) == before
+
+
 def test_instrument_preparation_reused_across_periods_without_exposing_mutable_state(
     db, monkeypatch
 ):

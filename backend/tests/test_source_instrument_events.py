@@ -5787,3 +5787,21 @@ def test_card_checks_other_issues_with_no_bookings_before_corroborating(db, monk
             monkeypatch.setattr(source_instrument_returns, "read_instrument_returns", read_all)
             rec = card_reconciliation(session, account, isin)
             assert sum(int(r["instrument_kopecks"]) for r in rec) == expected
+            monkeypatch.setattr(
+                source_instrument_returns,
+                "read_instrument_returns",
+                lambda *a, **k: pytest.fail("card already read the competing issues"),
+            )
+            assert (
+                card_reconciliation(
+                    session,
+                    {**account, "scope": f"source:{ACCOUNT}"},
+                    isin,
+                    _evidence={
+                        "scope": f"source:{ACCOUNT}",
+                        "period": account["period"],
+                        "native_details": {i: {"analysis": analysis(i)} for i in observed},
+                    },
+                )
+                == rec
+            )

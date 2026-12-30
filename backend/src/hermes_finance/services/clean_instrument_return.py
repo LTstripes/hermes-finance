@@ -632,6 +632,7 @@ def _read_clean_account(
     disposals_only=False,
     card_rights=None,
     analyses=None,
+    card_sources=None,
 ):
     """Return one exact source scope and period without saving an attestation."""
     from hermes_finance.services.investment_executions import (
@@ -651,6 +652,10 @@ def _read_clean_account(
         available_period=True,
         clean_projection=True,
     )
+    if card_sources is not None:
+        # The card's event list needs this exact native read, before execution
+        # coverage, repo and purchase projections. Keep it out of cached DTOs.
+        card_sources[source_account, start, end, isin] = source
     if analyses is not None:
         # Reconciliation needs the original statement evidence, before any
         # clean projection or FIFO filtering, including competing payments.
@@ -866,6 +871,7 @@ def read_clean_overview(
     include_position_rates=False,
     include_position_results=False,
     card_rights=None,
+    _card_sources=None,
 ):
     """Read each source account's outer saved period in one source snapshot."""
     from hermes_finance.services.returns_view import _accounts, _source_scopes
@@ -877,6 +883,11 @@ def read_clean_overview(
     with source_read_snapshot(session):
         canonical = _source_scopes(session)
         labels = {a["id"]: a["label"] for a in _accounts(session, canonical)}
+        read = read_clean_account
+        if _card_sources is not None:
+            from functools import partial
+
+            read = partial(_read_clean_account, card_sources=_card_sources)
         accounts = []
         for account in sorted(set(canonical.values())):
             selected, _ = _source_read_inputs(session, account)
@@ -890,7 +901,7 @@ def read_clean_overview(
                     "scope": f"source:{account}",
                     "label": labels.get(f"source:{account}", account),
                     "period": {"start": start, "end": end},
-                    "result": read_clean_account(
+                    "result": read(
                         session,
                         account,
                         start,

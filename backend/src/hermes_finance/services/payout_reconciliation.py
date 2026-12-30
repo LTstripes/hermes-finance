@@ -250,7 +250,7 @@ class PayoutReconciliation:
         ]
 
 
-def card_reconciliation(session, account, isin):
+def card_reconciliation(session, account, isin, *, _evidence=None):
     """Show booked amounts for the selected account, including its other securities."""
     from hermes_finance.services.source_instrument_returns import read_instrument_returns
 
@@ -267,7 +267,17 @@ def card_reconciliation(session, account, isin):
     # A second observation may belong to an issue without any booked flows.
     # Use the entire linked account just as the export does, even for one ISIN.
     analyses = {}
-    if account.get("clean") and account["period"]:
+    if (
+        _evidence is not None
+        and account.get("clean")
+        and account["period"]
+        and _evidence["scope"] == account["scope"] == f"source:{link['source_account_id']}"
+        and _evidence["period"] == account["period"]
+    ):
+        # The adjacent holdings check read every competing issue for this
+        # account and period. The selected ISIN alone is never sufficient.
+        analyses = {issue: row["analysis"] for issue, row in _evidence["native_details"].items()}
+    elif account.get("clean") and account["period"]:
         try:
             result = read_instrument_returns(
                 session,
