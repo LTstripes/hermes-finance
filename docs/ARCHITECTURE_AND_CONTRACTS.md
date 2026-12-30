@@ -17341,7 +17341,7 @@ The bond reference, instrument card, working status and statement calendar
 can share evidence reads inside a single snapshot (#1598). The bond reference
 GET includes its resolved day, issue, report and threshold in the selection.
 Every working status GET rebuilds the checklist. When the newest month
-in a fresh, settled report list is closed, Returns can show its snapshot
+in a fresh, settled report list is closed, Home, Composition and Returns show its snapshot
 date in the sidebar directly. A newer draft still needs a working status
 GET, even while viewing historical results. Account links respect aliases and a
 change of payout conflicts cannot reuse a prepared instrument basis.
