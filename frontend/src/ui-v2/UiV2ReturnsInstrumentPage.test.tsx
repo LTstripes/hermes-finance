@@ -275,7 +275,135 @@ function addIsinSummary(card: ReturnType<typeof instrumentCardFixture>) {
       exclusions: [{ account_ref: "source-account-2", reason_codes: ["clean_trades_incomplete"] }],
     },
   };
+  return card.isin_summary;
 }
+
+function payoutCardFixture() {
+  const card = instrumentCardFixture();
+  const summary = addIsinSummary(card);
+  for (const [i, account] of card.accounts.entries()) {
+    const clean = account.clean;
+    if (!clean) throw new Error("Missing synthetic account");
+    account.period = card.accounts[0].period;
+    account.detail = null;
+    clean.opening_date = "2030-04-30";
+    clean.closing_date = "2030-05-31";
+    clean.coupons.value = "0";
+    clean.dividends.value = clean.payouts.value = i ? "479" : "725";
+    clean.payouts.status = "supported";
+  }
+  card.summary.coupons.value = "0";
+  card.summary.dividends.value = card.summary.payouts.value = "1204";
+  summary.dividends.value = summary.dividends.known_kopecks = "1204";
+  summary.payouts.value = summary.payouts.known_kopecks = "1204";
+  summary.total_result = { value: "800", known_kopecks: "800", exclusions: [] };
+  return { card, summary };
+}
+
+async function openIsinTotals(card: ReturnType<typeof instrumentCardFixture>) {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => response(card)),
+  );
+  setup("/v2/returns/instrument/RU000A000002?detail_scope=source%3ASYNTH-A");
+  const toggle = await screen.findByText("Итого по всем счетам");
+  fireEvent.click(toggle);
+  return within(toggle.closest("details") as HTMLElement);
+}
+
+test("all-account result includes statement payouts once even when the journal starts later", async () => {
+  const { card, summary } = payoutCardFixture();
+  for (const part of [summary.dividends, summary.payouts]) {
+    part.value = null;
+    part.known_kopecks = "301";
+    part.exclusions = [
+      { account_ref: "source-account-2", reason_codes: ["booked_income_incomplete"] },
+    ];
+  }
+  const totals = await openIsinTotals(card);
+  expect(totals.getByText("Результат с выплатами").parentElement).toHaveTextContent("8 ₽");
+  const statements = totals.getByText("Выплаты по выпискам").parentElement;
+  expect(statements).toHaveTextContent("Дивиденды 12,04");
+  expect(statements).not.toHaveTextContent("3,01");
+  const journal = totals.getByText("Подтверждено в журнале").parentElement;
+  expect(journal).toHaveTextContent("Дивиденды 3,01 ₽ · известная часть");
+  expect(journal).toHaveTextContent("Купоны 0 ₽");
+  expect(totals.getAllByText(/12,04/)).toHaveLength(1);
+  expect(totals.getAllByText(/3,01/)).toHaveLength(1);
+  expect(totals.getByText(/Учебный счёт Б — выплаты сверены не полностью/)).toBeVisible();
+  expect(totals.getByText(/Выплаты по выпискам уже входят в результат/)).toBeVisible();
+});
+
+test("equal complete statement and journal coverage needs only one breakdown", async () => {
+  const { card, summary } = payoutCardFixture();
+  summary.account_refs.reverse();
+  const totals = await openIsinTotals(card);
+  expect(totals.getByText("Выплаты по выпискам").parentElement).toHaveTextContent(
+    "Дивиденды 12,04",
+  );
+  expect(totals.queryByText("Подтверждено в журнале")).toBeNull();
+  expect(totals.getByText(/Суммы в журнале совпадают/)).toBeVisible();
+});
+
+test("an equal journal subtotal is still partial when a booking is missing", async () => {
+  const { card, summary } = payoutCardFixture();
+  const clean = card.accounts[0].clean;
+  if (!clean) throw new Error("Missing synthetic account");
+  clean.coupons.value = "300";
+  clean.dividends.value = "425";
+  clean.dividends.status = clean.payouts.status = "provisional";
+  card.summary.coupons.value = summary.coupons.value = summary.coupons.known_kopecks = "300";
+  card.summary.dividends.value = summary.dividends.known_kopecks = "904";
+  summary.dividends.value = summary.payouts.value = null;
+  summary.total_result.value = null;
+  const totals = await openIsinTotals(card);
+  const statements = totals.getByText("Выплаты по выпискам").parentElement;
+  expect(statements).toHaveTextContent("12,04 ₽ · оценка");
+  expect(statements).toHaveTextContent("Купоны 3 ₽");
+  expect(statements).toHaveTextContent("Дивиденды 9,04 ₽ · оценка");
+  const journal = totals.getByText("Подтверждено в журнале").parentElement;
+  expect(journal).toHaveTextContent("12,04 ₽ · известная часть");
+  expect(totals.queryByText(/уже входят в результат|Суммы в журнале совпадают/)).toBeNull();
+});
+
+test("known zero, incomplete zero and unknown remain distinct even with equal subtotals", async () => {
+  const { card, summary } = payoutCardFixture();
+  for (const account of card.accounts) {
+    const clean = account.clean;
+    if (!clean) throw new Error("Missing synthetic account");
+    clean.coupons.value = null;
+    clean.coupons.status = "unavailable";
+    clean.dividends.value = clean.payouts.value = "0";
+    clean.dividends.status = clean.payouts.status = "partial";
+  }
+  card.summary.coupons.value = null;
+  card.summary.dividends.value = card.summary.payouts.value = "0";
+  summary.dividends.value = summary.payouts.value = null;
+  summary.dividends.known_kopecks = summary.payouts.known_kopecks = "0";
+  summary.total_result.value = null;
+  const totals = await openIsinTotals(card);
+  const statements = totals.getByText("Выплаты по выпискам").parentElement;
+  expect(statements).toHaveTextContent("Дивиденды 0 ₽ · известная часть");
+  expect(statements).toHaveTextContent("Купоны Неизвестно");
+  const journal = totals.getByText("Подтверждено в журнале").parentElement;
+  expect(journal).toHaveTextContent("Купоны 0 ₽");
+  expect(journal).toHaveTextContent("Дивиденды 0 ₽ · известная часть");
+  expect(totals.queryByText(/уже входят в результат/)).toBeNull();
+});
+
+test.each(["period", "account", "duplicate"])(
+  "the statement aggregate is not attributed to a different ISIN %s scope",
+  async (mismatch) => {
+    const { card, summary } = payoutCardFixture();
+    if (mismatch === "period") summary.period_start = "2030-03-31";
+    if (mismatch === "account") summary.account_refs[1] = "snapshot-account-3";
+    if (mismatch === "duplicate") card.accounts[1].ai_account_ref = "source-account-1";
+    const totals = await openIsinTotals(card);
+    expect(totals.queryByText("Выплаты по выпискам")).toBeNull();
+    expect(totals.getByText("Подтверждено в журнале").parentElement).toHaveTextContent("12,04");
+    expect(totals.queryByText(/уже входят в результат|Суммы в журнале совпадают/)).toBeNull();
+  },
+);
 
 test("ISIN totals preserve selected scope and show a monthly execution gap", async () => {
   const card = instrumentCardFixture();
