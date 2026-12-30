@@ -78,6 +78,14 @@ class PlannerTaxBenefitTotalsOut(BaseModel):
     rejected: MoneyValue
 
 
+class PlannerTaxBenefitYearOut(BaseModel):
+    tax_year: int
+    planned: MoneyValue | None
+    submitted: MoneyValue | None
+    received: MoneyValue | None
+    rejected: MoneyValue | None
+
+
 class PlannerIisAccountOut(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -88,6 +96,7 @@ class PlannerIisAccountOut(BaseModel):
     eligible_close_at: date | None
     contributions_by_tax_year: list[PlannerContributionOut]
     tax_benefits: PlannerTaxBenefitTotalsOut
+    tax_benefits_by_tax_year: list[PlannerTaxBenefitYearOut]
 
 
 class PlannerAsOfOut(BaseModel):
@@ -159,6 +168,16 @@ def _iis_account_out(snapshot: IisPlannerAccountSnapshot) -> PlannerIisAccountOu
                 is_target_reached=row.is_target_reached,
             )
             for row in snapshot.contributions
+        ],
+        tax_benefits_by_tax_year=[
+            PlannerTaxBenefitYearOut(
+                tax_year=year,
+                planned=_money_opt(values.get("planned")),
+                submitted=_money_opt(values.get("submitted")),
+                received=_money_opt(values.get("received")),
+                rejected=_money_opt(values.get("rejected")),
+            )
+            for year, values in sorted(snapshot.tax_benefits_by_tax_year.items())
         ],
         tax_benefits=PlannerTaxBenefitTotalsOut(
             planned=_money(benefits.planned_kopecks),

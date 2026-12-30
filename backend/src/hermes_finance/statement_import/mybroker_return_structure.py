@@ -142,7 +142,7 @@ def _repo_zero_field(node, trade, references):
     )
 
 
-def _recognized(root, source, references, *, cancellation_tree=None):
+def _recognized(root, source, references, *, cancellation_tree=None, money_only=False):
     expected = {
         "Name": digest("MyBroker"),
         "Textbox5": digest("Отчет по сделкам и операциям (Отчет брокера)"),
@@ -166,6 +166,8 @@ def _recognized(root, source, references, *, cancellation_tree=None):
         ):
             return False
         report = wrapper[0]
+        if money_only and outer != "Trades2":
+            continue
         if outer in {"Trades3", "Trades4"}:
             cancellation = (
                 outer == "Trades3"
@@ -277,6 +279,8 @@ def _recognized(root, source, references, *, cancellation_tree=None):
         ("Trades", "Details2", sum(t["section"] == "pending" for t in source["trades"])),
         ("Trades2", "p_code", len(source["money"])),
     ):
+        if money_only and outer != "Trades2":
+            continue
         count = sum(
             n.tag == N + tag and (tag != "p_code" or "volume" in n.attrib)
             for n in root.find(N + outer).iter()
@@ -384,6 +388,19 @@ def original_cancellation_dates(view, original):
         return tuple(dates)
     except (ValueError, TypeError, KeyError, IndexError, ET.ParseError):
         return None
+
+
+def money_inventory_complete(view):
+    """Validate only the structure of the domestic cash ledger for tax comparisons.
+
+    This cannot remove a blocker from a return, trade or custody calculation.
+    """
+    try:
+        references = {}
+        root = _inventory_tree(view.get("observations", []), references=references)
+        return _recognized(root, view["document"], references, money_only=True)
+    except (ValueError, TypeError, KeyError, IndexError):
+        return False
 
 
 def source_return_blockers(view):

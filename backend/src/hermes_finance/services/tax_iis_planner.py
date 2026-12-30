@@ -81,6 +81,7 @@ class IisPlannerAccountSnapshot:
     eligible_close_at: date | None
     contributions: tuple[IisContributionPlannerSnapshot, ...]
     tax_benefits: IisTaxBenefitTotals
+    tax_benefits_by_tax_year: dict[int, dict[str, int]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -251,9 +252,12 @@ def _iis_accounts(
             for row in list_iis_contributions(session, account.id)
         )
         totals = {status.value: 0 for status in TaxBenefitStatus}
+        by_year: dict[int, dict[str, int]] = {}
         for benefit in list_tax_benefits(session, account.id):
             if benefit.status in totals:
                 totals[benefit.status] += benefit.amount_kopecks
+                year = by_year.setdefault(benefit.tax_year, {})
+                year[benefit.status] = year.get(benefit.status, 0) + benefit.amount_kopecks
 
         result.append(
             IisPlannerAccountSnapshot(
@@ -263,6 +267,7 @@ def _iis_accounts(
                 opened_at=profile.opened_at,
                 eligible_close_at=profile.eligible_close_at,
                 contributions=contributions,
+                tax_benefits_by_tax_year=by_year,
                 tax_benefits=IisTaxBenefitTotals(
                     planned_kopecks=totals[TaxBenefitStatus.PLANNED.value],
                     submitted_kopecks=totals[TaxBenefitStatus.SUBMITTED.value],

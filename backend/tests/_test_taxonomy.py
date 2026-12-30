@@ -241,6 +241,7 @@ def semantic_markers_for(test_path: Path) -> tuple[str, ...]:
     if filename.endswith("_api.py"):
         markers.add("api")
     if filename.endswith("_service.py") or filename in {
+        "test_alfa_tax_document.py",
         "test_source_instrument_events.py",
         "test_spending_diary.py",
         "test_spending_reserve.py",
