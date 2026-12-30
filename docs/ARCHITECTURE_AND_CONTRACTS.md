@@ -8438,6 +8438,15 @@ principal includes documented accrued interest (NKD) once. If no individual
 purchase can be proved, unsupported histories return `purchases=null` and
 underlying operations remain visible.
 
+The card alone adds nullable `purchases[].holding_days` (#1600) with the
+delivery date `start_date` and integer `minimum` and `maximum` calendar days
+to FIFO deliveries on disposal, redemption or the valuation date for the
+remaining units. Missing history, unpriced residuals or inconsistent dates
+yield null. This does not change exports, allocations or annualize returns.
+The cross-account panel distinguishes statement totals from the journal's
+known receipts. Only matching account sets and periods can tie statement
+payments to the combined result. Never sum the two presentations (#1599).
+
 The instrument card and full AI history share `purchases[].total` (#1595).
 The short pair projects the same results in `clean_returns.data.purchase_results`.
 A confirmed full
@@ -8446,7 +8455,8 @@ redemption disposes of the remaining units and contributes to
 (`payout_kopecks`) to the price result and deducts `buy_fee_kopecks` and
 `sell_fee_kopecks`, both positive costs or explicit zero. Sale commissions
 follow the same FIFO split and largest-remainder rule as proceeds. This
-excludes account-wide charges and taxes outside the credited payments.
+excludes account-wide charges, including daily settlement fees, and taxes
+outside the credited payments. The card explains this tariff limitation (#1601).
 `result_kopecks` divided by principal plus purchase fee gives the holding-period
 `return_fraction` with no annualization. Amounts and fractions are strings.
 Unknown operands stay null. An unavailable result preserves known components
@@ -17316,6 +17326,12 @@ Close/readiness, backup state, command/form responses and generation timestamps
 are not cached by this mechanism. Workflow, readiness and broker-source GETs
 share source evidence only within their current read snapshot; backup and Close
 state are reread on every request. Writers retain their own validation.
+
+The bond reference, instrument card and statement calendar can share source
+reads inside a single snapshot (#1598). Account links must respect aliases,
+and a change of payout conflicts must not reuse a prepared instrument basis.
+Each calendar period still checks its own endpoints, coverage and cash flows.
+This adds no cross-request cache and no stored financial results.
 
 `GET /api/returns/home-summary` returns the existing Home known subtotal,
 positive/negative/zero/unknown counts and at most three leaders on each side.

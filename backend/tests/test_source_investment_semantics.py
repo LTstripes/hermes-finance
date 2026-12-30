@@ -199,9 +199,11 @@ SEMANTIC_MODULES = (
 # #1432 verifies existing account endpoints, payouts and source cash before
 # exact TWRR reads. #1595 projects proofs into per-lot income and costs in
 # the card and exports. Neither changes how V40 source reports are sealed.
+# #1598 shares evidence inside one read. #1600 projects holding durations
+# from existing settlement dates. Neither changes how V40 proofs are sealed.
 SEMANTICS_PIN = (
     "source_investment_semantics_v40",
-    "5c8d970787a7638b1b1248581ea863293d9be3f5431350431c93e7234dc35158",
+    "c4abf1a11cca093bdfec3e7da5318d4e433c398f641d68d9e1e78e8ddcafffd5",
 )
 
 
