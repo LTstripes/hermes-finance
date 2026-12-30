@@ -11307,7 +11307,10 @@ affiliation. Coverage is per line. No document proves completeness of a year.
   deductions 201, 225, 253 and issue dates where present. Check each complete
   certificate rate block separately, reject ambiguous pages and duplicate rates.
   The user confirms an IIS (1544) or agent-wide non-IIS report (1530). Reject a
-  type mismatch at preview and confirmation. A single brokerage account anchors
+  missing or mismatched income code at preview and confirmation. Changing the
+  type of a storage account requires withdrawing its active file uploads first.
+  This restriction does not affect manual lines, renaming or Monthly Close.
+  A single brokerage account anchors
   the agent XML, the certificate covering all accounts and any archive evidence.
   Each MyBroker archive contract has its own version chain. Preserve existing
   single-archive keys. Archives supply individual dividends or dated tax debits,
@@ -11329,7 +11332,9 @@ affiliation. Coverage is per line. No document proves completeness of a year.
   source, target, state and reason. Both AI modes retain `tax_year_review`
   with file-local references, fixed labels and nullable integer `document_kopecks`
   and `record_kopecks`. Never sum comparison rows as payments. Limit document
-  versions by recording and issue date through the financial snapshot. Require
+  versions by Moscow recording date and issue date before selecting the latest
+  version through the financial snapshot. A withdrawal retires the chain.
+  Require
   year-end for annual facts. Before year-end keep observed deposits separate.
   Paired IIS context uses the same cutoff for undated annual contributions,
   benefit statuses and explicitly dated receipts, including the optional

@@ -343,6 +343,9 @@ function localizeLinkedPairMessage(error: ApiClientError): string | null {
 }
 
 function localizeApiMessage(error: ApiClientError): string {
+  if (error.message === "withdraw annual tax uploads before changing account type") {
+    return "Перед сменой типа счёта отзови загруженные документы в разделе «Доходы → Налоги и ИИС». История версий сохранится.";
+  }
   const linkedPairMessage = localizeLinkedPairMessage(error);
   if (linkedPairMessage) return linkedPairMessage;
 

@@ -6,8 +6,9 @@ from hashlib import sha256
 from typing import Literal
 
 from pydantic import BaseModel
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 
+from hermes_finance.market_data.moscow import moscow_calendar_date
 from hermes_finance.persistence import AnnualTaxFact, SourceIntakeOriginal
 from hermes_finance.services import alfa_tax_document
 from hermes_finance.statement_import.mybroker import digest
@@ -82,6 +83,21 @@ def _archive_key(parsed):
     return _ARCHIVE + parsed["account_digest"][: 64 - len(_ARCHIVE)]
 
 
+def has_active_uploads(session, account_id):
+    """Changing account type must not strand the only copy of an agent report."""
+    heads = (
+        select(func.max(AnnualTaxFact.id))
+        .where(AnnualTaxFact.account_id == account_id, automatic_line())
+        .group_by(AnnualTaxFact.tax_year, AnnualTaxFact.line_key)
+    )
+    return any(
+        not json.loads(raw).get("withdrawn")
+        for raw in session.scalars(
+            select(AnnualTaxFact.document_json).where(AnnualTaxFact.id.in_(heads))
+        )
+    )
+
+
 def _scope_of(parsed):
     if parsed["format"] == "alfa_xml" and "securities_income" not in parsed["amounts"]:
         return "account"
@@ -142,8 +158,14 @@ def history(session, year, as_of=date.max):
         .where(AnnualTaxFact.tax_year == year, automatic_line())
         .order_by(AnnualTaxFact.id)
     ):
-        if row.recorded_at.date() <= as_of:
-            by_key.setdefault((row.account_id, row.line_key), []).append(row)
+        if moscow_calendar_date(row.recorded_at) > as_of:
+            continue
+        if as_of != date.max:
+            saved = json.loads(row.document_json)
+            issued = saved["data"].get("issued_on")
+            if issued and not saved.get("withdrawn") and date.fromisoformat(issued) > as_of:
+                continue
+        by_key.setdefault((row.account_id, row.line_key), []).append(row)
     return by_key
 
 
@@ -158,8 +180,6 @@ def current(session, account_id, year, as_of=date.max):
             if saved.get("withdrawn"):
                 continue
             parsed = saved["data"]
-            if parsed.get("issued_on") and date.fromisoformat(parsed["issued_on"]) > as_of:
-                continue
             kind = parsed["format"]
             if parsed["year"] != year or (
                 KEYS[kind] != key and not (kind == "alfa_archive" and _archive_key(parsed) == key)
@@ -182,11 +202,18 @@ def current(session, account_id, year, as_of=date.max):
     return documents, views
 
 
-def archive_available(session, parsed):
+def archive_available(session, parsed, as_of=date.max):
     # Recheck on read in case that account has since entered the statement ledger.
+    from hermes_finance.services.broker_sources import _retired_source_ids
+
+    original = SourceIntakeOriginal
     return not any(
         digest(["native", alias]) == parsed["account_digest"]
-        for aliases in session.scalars(select(SourceIntakeOriginal.native_accounts_json))
+        for aliases in session.scalars(
+            select(original.native_accounts_json).where(
+                original.covered_from <= as_of, original.id.not_in(_retired_source_ids(session))
+            )
+        )
         for alias in json.loads(aliases)
     )
 
@@ -222,9 +249,9 @@ def submit(session, account_id, year, scope, evidence, token=None):
         raise DocumentError("annual_tax_pdf_brokerage")
     if kind == "alfa_xml":
         amounts = parsed["amounts"]
-        if ("income_1544" in amounts and report.account_type != "iis") or (
-            "securities_income" in amounts and report.account_type != "brokerage"
-        ):
+        if "income_1544" not in amounts and "securities_income" not in amounts:
+            raise DocumentError("annual_tax_invalid_file")
+        if ("income_1544" in amounts) != (report.account_type == "iis"):
             raise DocumentError("annual_tax_xml_scope")
     if kind == "alfa_archive" and not archive_available(session, parsed):
         raise DocumentError("annual_tax_archive_scope")

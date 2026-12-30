@@ -490,6 +490,7 @@ def test_reject_ambiguous_archive_rows():
         _archive(valid, ("2030-04-18", "Перевод", _DIV, "12.001")),
         _archive(valid, ("2030-04-18", "Перевод", _DIV.split("(Удержан")[0], "4")),
         _archive(valid, ("2031-01-08", "НДФЛ", _TAX, "8")),
+        _archive(("2029-12-31", "НДФЛ", _TAX, "-7")),
     ):
         with pytest.raises(ValueError, match="^unsupported_tax_archive$") as exc:
             parse_archive(data, 2030)

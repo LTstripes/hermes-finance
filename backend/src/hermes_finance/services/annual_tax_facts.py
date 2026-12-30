@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import event, func, select
 
 from hermes_finance.domain import RubleAmount, TaxBenefitStatus
+from hermes_finance.market_data.moscow import moscow_calendar_date
 from hermes_finance.persistence import (
     Account,
     AnnualTaxFact,
@@ -190,7 +191,7 @@ def _versions(session, report, as_of=date.max):
         )
         .order_by(AnnualTaxFact.id)
     ):
-        if fact.recorded_at.date() > as_of:
+        if moscow_calendar_date(fact.recorded_at) > as_of:
             continue
         lines[fact.line_key].append(
             Version(id=fact.id, document=Document.model_validate_json(fact.document_json))

@@ -96,12 +96,7 @@ def _receipt(session, benefit, as_of):
         entry
         for entry in session.scalars(
             select(IncomeEntry)
-            .filter_by(
-                income_type="other",
-                include_in_cash_flow=True,
-                include_in_passive_income=False,
-                actual_fact_origin="saved_actual_v1",
-            )
+            .filter_by(include_in_cash_flow=True)
             .join(ReportingMonth, ReportingMonth.id == IncomeEntry.reporting_month_id)
             .where(ReportingMonth.period_start <= as_of)
         )
@@ -119,8 +114,15 @@ def _receipt(session, benefit, as_of):
     if any(len(group) > 1 for group in (peers, bank)):
         return None, None, "Есть несколько возможных совпадений. Автоматическая привязка исключена."
     credited = -bank[0].amount_kopecks if bank else None
+    entry = receipts[0] if receipts else None
     recorded = (
-        receipts[0].net_amount_kopecks if receipts and receipts[0].received_at == day else None
+        entry.net_amount_kopecks
+        if entry
+        and entry.received_at == day
+        and entry.income_type == "other"
+        and not entry.include_in_passive_income
+        and entry.actual_fact_origin == "saved_actual_v1"
+        else None
     )
     if credited is not None and credited not in (recorded, benefit.amount_kopecks):
         return (
@@ -267,7 +269,7 @@ def _monthly(dividends):
     return dict(totals)
 
 
-def _agent(pdf, xml, statements, archives, stale, *, ambiguous=False):
+def _agent(pdf, xml, statements, archives, stale, *, ambiguous=False, other_withholding=False):
     values = pdf["amounts"]
     x = xml["amounts"] if xml else {}
     unsupported = ambiguous or "securities_income" not in x or "income_1544" in x
@@ -277,9 +279,9 @@ def _agent(pdf, xml, statements, archives, stale, *, ambiguous=False):
         ("securities_deduction", "Вычет по коду 201"),
         ("deduction_253", "Вычет по коду 253"),
     ):
-        if not (name in values and name in x) and not (values.get(name) or x.get(name)):
+        if name not in values and name not in x:
             continue
-        if name not in values or name not in x or values[name] != x[name]:
+        if values.get(name) != x.get(name) and (values.get(name) or x.get(name)):
             compatible = False
         yield _check(
             "agent_" + name,
@@ -336,6 +338,8 @@ def _agent(pdf, xml, statements, archives, stale, *, ambiguous=False):
     limit = ""
     if unsupported and xml:
         limit = "Не подтверждён состав сводного отчёта вне ИИС."
+    elif other_withholding:
+        limit = "В отчёте ИИС есть отдельное удержание. Нельзя подтвердить состав общей суммы."
     elif not compatible and xml:
         limit = "Сначала сверь доходы и вычеты по отдельным кодам."
     elif compatible and tax is not None and "securities_income" in values:
@@ -434,8 +438,9 @@ def _build(session, account, year, book, as_of, actuals=None):
     if iis:
         rows.extend(_iis(session, aid, year, statement, as_of))
     xml = docs.get("alfa_xml")
-    archives = docs.get("alfa_archive", [])
-    stale = any(not tax_documents.archive_available(session, a) for a in archives)
+    saved_archives = docs.get("alfa_archive", [])
+    archives = [a for a in saved_archives if tax_documents.archive_available(session, a, as_of)]
+    stale = len(archives) != len(saved_archives)
     is_agent = bool(xml and "securities_income" in xml["amounts"])
     mismatch = bool(
         xml and ((iis and "income_1544" not in xml["amounts"]) or (not iis and not is_agent))
@@ -454,12 +459,12 @@ def _build(session, account, year, book, as_of, actuals=None):
                 )
             ]
         debits = [v for s in sources if not s.conflict for _, v in s.debits]
-        if is_agent and not stale:
+        if is_agent:
             debits.extend(
                 amount
                 for archive in archives
                 for day, amount in archive.get("tax_debit_rows", [])
-                if date.fromisoformat(day) <= as_of
+                if date(year, 1, 1) <= date.fromisoformat(day) <= as_of
             )
         zero_confirmed = (
             iis
@@ -484,7 +489,7 @@ def _build(session, account, year, book, as_of, actuals=None):
                 f"Налоговый XML Альфы · удержано. В отчёте исчислено {rub(x['calculated'])}, база {rub(x['base'])}.",
                 "Списания с прямым указанием года"
                 + (" по обычным договорам Альфы" if is_agent else " по ИИС")
-                + (" и архивам" if archives and not stale else ""),
+                + (" и архивам" if archives else ""),
                 x["withheld"],
                 sum(debits) if debits or zero_confirmed else None,
                 scope="agent" if is_agent else "account",
@@ -511,21 +516,32 @@ def _build(session, account, year, book, as_of, actuals=None):
     if pdf := docs.get("alfa_pdf"):
         # The storage account is not the tax scope. More than one linked
         # brokerage account is valid, but another active agent XML is not additive.
-        ambiguous = mismatch or not linked
+        ambiguous = mismatch
+        other_withholding = False
         for (other, key), chain in tax_documents.history(session, year, as_of).items():
             if key == tax_documents.KEYS["alfa_xml"] and other != aid:
                 saved = json.loads(chain[-1].document_json)
-                if (
-                    saved["data"].get("issued_on")
-                    and date.fromisoformat(saved["data"]["issued_on"]) > as_of
-                ):
+                if saved.get("withdrawn"):
                     continue
-                if not saved.get("withdrawn") and (
+                amounts = saved["data"]["amounts"]
+                if (
                     session.get(Account, other).account_type == "brokerage"
-                    or saved["data"]["amounts"]["withheld"] != 0
+                    or "securities_income" in amounts
                 ):
                     ambiguous = True
-        rows.extend(_agent(pdf, xml, list(linked.values()), archives, stale, ambiguous=ambiguous))
+                elif amounts["withheld"] != 0:
+                    other_withholding = True
+        rows.extend(
+            _agent(
+                pdf,
+                xml,
+                list(linked.values()),
+                archives,
+                stale,
+                ambiguous=ambiguous,
+                other_withholding=other_withholding,
+            )
+        )
     return annual
 
 

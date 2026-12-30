@@ -360,7 +360,7 @@ def _archive_rows(data: bytes, year: int) -> dict:
         if operation == "НДФЛ" and settlement.fullmatch(narrative):
             debit = _minor(row, set())
             key = posted, narrative, debit
-            if debit is None or debit >= 0 or key in seen:
+            if posted.year < year or debit is None or debit >= 0 or key in seen:
                 raise ValueError
             seen.add(key)
             tax_debit_rows.append((posted.isoformat(), -debit))

@@ -11,7 +11,13 @@ from test_annual_tax_facts_api import DOC, URL, report, save
 from test_statement_import_mybroker import database as database
 
 from hermes_finance.main import create_app
-from hermes_finance.persistence import AnnualTaxFact, IncomeEntry, SpendingOperation, SpendingUpload
+from hermes_finance.persistence import (
+    AnnualTaxFact,
+    IncomeEntry,
+    SourceIntakeOriginal,
+    SpendingOperation,
+    SpendingUpload,
+)
 from hermes_finance.services import tax_statement_rows
 from hermes_finance.services.accounts import create_account
 from hermes_finance.services.iis import (
@@ -63,7 +69,8 @@ def test_versions_scope_and_withdrawal(setup, database):
     client, brokerage, iis = setup
     a = report(client, brokerage, 2030)
     b = report(client, iis, 2030)
-    xml = _XML.encode()
+    xml = coded_report("1530")
+    replacement = coded_report("1544")
     original = upload(client, a, xml)
     stamp = original["token"]
     assert report(client, brokerage, 2030)["annual"]["documents"] == []
@@ -71,13 +78,15 @@ def test_versions_scope_and_withdrawal(setup, database):
     assert upload(client, a, b"bad", status=422)["error"]["code"] == "annual_tax_invalid_file"
     upload(client, a, b"x" * (4 * 1024 * 1024 + 1), status=413)
     upload(client, report(client, brokerage, 2031), xml, status=422)
-    upload(client, b, xml, stamp, 409)
+    upload(client, b, replacement, stamp, 409)
     updated = xml.replace(b'7.00"', b'8.00"')
     upload(client, a, updated, stamp, 409)
     first = upload(client, a, xml, stamp)
     assert first == upload(client, a, xml, stamp)
     assert upload(client, a, xml)["duplicate"]
-    assert upload(client, b, xml, status=422)["error"]["code"] == "annual_tax_other_account"
+    assert upload(client, b, xml, status=422)["error"]["code"] == "annual_tax_xml_scope"
+    for token in (None, stamp):
+        upload(client, a, _XML.encode(), token, 422)
     change = upload(client, a, updated)
     assert change["previous_id"] == first["id"]
     second = upload(client, a, updated, change["token"])
@@ -95,14 +104,36 @@ def test_versions_scope_and_withdrawal(setup, database):
     retired = withdraw(second)
     assert retired.status_code == 200 and retired.json() == withdraw(second).json()
     assert not report(client, brokerage, 2030)["annual"]["documents"]
-    upload(client, b, updated, upload(client, b, updated)["token"])
-    upload(client, a, updated, change["token"], 422)
+    upload(client, b, replacement, upload(client, b, replacement)["token"])
+    upload(client, a, updated, change["token"], 409)
     with database.session_factory() as s:
         assert s.scalar(select(func.count()).select_from(AnnualTaxFact)) == 4
         assert all(
             "NameBroker" not in r and "private-name" not in r
             for r in s.scalars(select(AnnualTaxFact.document_json))
         )
+
+
+def test_account_anchor_requires_withdrawal_before_type_change(setup, database):
+    client, broker, _ = setup
+    with database.session_factory() as s:
+        other = create_account(s, name="C", account_type="brokerage").id
+    a, b = (report(client, account, 2030) for account in (broker, other))
+    xml = coded_report("1530")
+    saved = upload(client, a, xml, upload(client, a, xml)["token"])
+    url = f"/api/accounts/{broker}"
+    assert client.patch(url, json={"account_type": "brokerage"}).status_code == 200
+    for kind in ("cash", "iis"):
+        error = client.patch(url, json={"account_type": kind})
+        assert error.status_code == 422 and "withdraw annual tax" in error.text
+    assert upload(client, b, xml, status=422)["error"]["code"] == "annual_tax_other_account"
+    fields = {key: a[key] for key in ("account_id", "tax_year", "scope")}
+    assert (
+        client.post(URL + "/withdraw", json={**fields, "previous_id": saved["id"]}).status_code
+        == 200
+    )
+    assert client.patch(url, json={"account_type": "cash"}).status_code == 200
+    upload(client, b, xml, upload(client, b, xml)["token"])
 
 
 def test_pdf_and_archive_scope(setup, monkeypatch, database):
@@ -114,7 +145,7 @@ def test_pdf_and_archive_scope(setup, monkeypatch, database):
     upload(client, b, pdf, status=422)
     for raw in (
         pdf,
-        coded_report("1530"),
+        coded_report("1530").replace(b'f1530="123.45"', b'f1530="12000.00"'),
         _archive(
             ("2030-04-15", "Перевод", _DIV, "10.23"),
             ("2031-01-12", "НДФЛ", _TAX + " по переводу trn_no=1234", "-7"),
@@ -125,10 +156,25 @@ def test_pdf_and_archive_scope(setup, monkeypatch, database):
     checks = {r["code"]: r for r in report(client, brokerage, 2030)["annual"]["checks"]}
     assert checks["agent_withheld"]["state"] == "incomparable"
     assert checks["agent_credit"]["scope"] == "agent"
+    assert checks["agent_securities_income"]["state"] == "match"
+    personal = coded_report("1544")
+    upload(client, b, personal, upload(client, b, personal)["token"])
+    assert (
+        next(
+            row["state"]
+            for row in report(client, brokerage, 2030)["annual"]["checks"]
+            if row["code"] == "agent_securities_income"
+        )
+        == "match"
+    )
     with database.session_factory() as s:
 
         def debit(day):
-            return next(row["record"] for row in export_rows(s, day) if row["code"] == "tax_debits")
+            return next(
+                row["record"]
+                for row in export_rows(s, day)
+                if row["code"] == "tax_debits" and row["account_id"] == brokerage
+            )
 
         assert debit(date(2030, 12, 31)) is None
         assert debit(date(2031, 1, 12)) == "7,00 ₽"
@@ -154,7 +200,8 @@ def test_manual_document_disagreement_visible_in_export(setup, database):
     assert all(r["state"] != "different" for r in report(client, iis, 2030)["annual"]["checks"])
 
 
-def test_cross_year_receipt_and_bank_status(setup, database):
+@pytest.mark.parametrize("passive", [True, False])
+def test_cross_year_receipt_and_bank_status(setup, database, passive):
     client, _, iis = setup
     posted = date(2031, 1, 2)
     with database.session_factory() as s:
@@ -250,6 +297,7 @@ def test_cross_year_receipt_and_bank_status(setup, database):
             IncomeEntry(
                 reporting_month_id=second.id,
                 income_type="other",
+                include_in_passive_income=passive,
                 name=income.name,
                 gross_amount_kopecks=2000,
                 tax_amount_kopecks=0,
@@ -367,6 +415,17 @@ def test_broker_scope_and_months_must_agree():
     }
     assert statuses(True)["agent_securities_income"] == "incomparable"
     assert statuses(True)["agent_withheld"] == "incomparable"
+    xml["amounts"]["deduction_253"] = 0
+    (deduction,) = [
+        r for r in _agent(pdf, xml, [proof], [], False) if r.code == "agent_deduction_253"
+    ]
+    assert (deduction.state, deduction.document_kopecks, deduction.record_kopecks) == (
+        "missing",
+        None,
+        0,
+    )
+    pdf["amounts"]["deduction_253"] = 0
+    assert statuses()["agent_deduction_253"] == "match"
     pdf["dividends"] = [[2, 100]]
     assert statuses()["agent_dividends"] == "incomparable"
     assert statuses()["agent_withheld"] == "missing"
@@ -414,7 +473,7 @@ def test_scope_validation_for_both_endpoints(setup):
         assert current["documents"][0]["notice"] == preview["notice"]
 
 
-def test_two_archive_contracts_have_independent_chains(setup, database):
+def test_two_archive_contracts_have_independent_chains(setup, database, monkeypatch):
     client, broker, _ = setup
     view = report(client, broker, 2030)
     xml = coded_report("1530")
@@ -436,6 +495,25 @@ def test_two_archive_contracts_have_independent_chains(setup, database):
 
         assert amount(date(2031, 1, 7)) == 400
         assert amount(date(2031, 1, 8)) == 700
+        first = SourceIntakeOriginal(
+            document_sha256="1" * 64,
+            byte_length=7,
+            filename_digest="2" * 64,
+            provider="alfa_mybroker",
+            covered_from=date(2032, 1, 1),
+            covered_to=date(2032, 1, 31),
+            native_accounts_json='["1234567-000"]',
+            captured_at=datetime.now(UTC),
+        )
+        session.add(first)
+        session.commit()
+        assert amount(date(2031, 1, 8)) == 700
+        assert amount(date(2032, 1, 31)) == 300
+        with monkeypatch.context() as m:
+            m.setattr(
+                "hermes_finance.services.broker_sources._retired_source_ids", lambda *_: {first.id}
+            )
+            assert amount(date(2032, 1, 31)) == 700
     corrected = two.replace(b'volume="-3"', b'volume="-5"')
     preview = upload(client, view, corrected)
     assert not preview["duplicate"] and preview["previous_id"] == ids[2]
@@ -465,7 +543,33 @@ def test_partial_year_cannot_use_future_annual_total_or_undated_plan(setup, data
             (r["code"], r["record_kopecks"], r["document_kopecks"], r["state"]) for r in rows
         ] == [("contribution", None, 2000, "incomparable")]
         doc = s.scalar(select(AnnualTaxFact))
-        doc.recorded_at = datetime(2031, 1, 8, tzinfo=UTC)
+        doc.recorded_at = datetime(2031, 1, 7, 21, 30, tzinfo=UTC)
         s.commit()
         assert not any(r["code"] == "tax_debits" for r in export_rows(s, date(2031, 1, 7)))
         assert any(r["code"] == "tax_debits" for r in export_rows(s, date(2031, 1, 8)))
+
+
+def test_issue_date_selects_eligible_version_without_reviving_withdrawals(setup, database):
+    client, broker, _ = setup
+    view = report(client, broker, 2030)
+    for month in ("01", "02"):
+        xml = (
+            coded_report("1530")
+            .replace(b'Name="1_Taxes"', f'Name="1_Taxes" IssueDate="2031-{month}-01"'.encode())
+            .replace(b'f1587="7.00"', f'f1587="{month}.00"'.encode())
+        )
+        current = upload(client, view, xml, upload(client, view, xml)["token"])
+
+    def seen(day):
+        with database.session_factory() as s:
+            return [r["document_kopecks"] for r in export_rows(s, day) if r["code"] == "tax_debits"]
+
+    assert seen(date(2030, 12, 31)) == []
+    assert seen(date(2031, 1, 31)) == [100]
+    assert seen(date(2031, 2, 1)) == [200]
+    fields = {key: view[key] for key in ("account_id", "tax_year", "scope")}
+    assert (
+        client.post(URL + "/withdraw", json={**fields, "previous_id": current["id"]}).status_code
+        == 200
+    )
+    assert seen(date(2031, 1, 31)) == seen(date(2031, 2, 1)) == []

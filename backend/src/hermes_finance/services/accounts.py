@@ -112,6 +112,15 @@ def update_account(
     )
     normalized_status = _coerce_account_status(status) if status is not None else None
     has_linked_debt = _has_linked_debt(session, account.id)
+    if (
+        normalized_account_type
+        and normalized_account_type.value != account.account_type
+        and account.account_type in {"brokerage", "iis"}
+    ):
+        from hermes_finance.services.tax_documents import has_active_uploads
+
+        if has_active_uploads(session, account_id):
+            raise ValueError("withdraw annual tax uploads before changing account type")
 
     if (
         has_linked_debt
