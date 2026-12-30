@@ -8,10 +8,11 @@ import {
   useLocation,
 } from "react-router";
 import { it, afterEach, beforeEach, vi, expect } from "vitest";
-import type {
-  InvestmentMonths,
-  InvestmentAssetClass,
-  InvestmentWindow,
+import {
+  investmentResultsQuery,
+  type InvestmentMonths,
+  type InvestmentAssetClass,
+  type InvestmentWindow,
 } from "../../api/investmentResults";
 import {
   investmentResultsFixture,
@@ -162,7 +163,12 @@ function setupApi(
           return result;
         });
         if (monthly) return monthly(values);
-        data = values;
+        data = p.has("include_holdings")
+          ? {
+              monthly: values,
+              holdings: { contract_version: "investment_holdings_v1", instruments: [] },
+            }
+          : values;
       } else if (
         pathname === "/api/returns/investment-results" ||
         pathname === "/api/returns/asset-result"
@@ -209,6 +215,24 @@ function deferred() {
   });
   return { promise, resolve };
 }
+
+it("loads chart and holding rates together after Composition, with no extra detail or overview", async () => {
+  const { client, reads } = setupApi();
+  client.setQueryData(
+    investmentResultsQuery({ reportingMonthId: 11 }).queryKey,
+    investmentResultsFixture(),
+  );
+  mountResults("/v2/returns?view=results", client);
+  await screen.findByRole("group", { name: "Результат по месяцам" });
+  expect(client.getQueryData(holdingsQuery.queryKey)).toEqual({
+    contract_version: "investment_holdings_v1",
+    instruments: [],
+  });
+  expect(reads.filter((url) => url.includes("investment-results"))).toEqual([
+    "GET /api/returns/investment-results/monthly?reporting_month_id=10&include_holdings=true",
+  ]);
+  expect(reads.some((url) => url.includes("/returns/overall"))).toBe(false);
+});
 
 it("starts the monthly chart without waiting for the period and defers unverified rates", async () => {
   const { client, reads } = setupApi();

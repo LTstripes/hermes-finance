@@ -196,6 +196,11 @@ class InvestmentHoldings(DTO):
     instruments: list[HoldingInstrument]
 
 
+class MonthlyWithHoldings(DTO):
+    monthly: list[InvestmentResults]
+    holdings: InvestmentHoldings
+
+
 @router.get("/investment-results/holdings", response_model=InvestmentHoldings)
 @cached_read_endpoint
 def investment_holdings(
@@ -244,7 +249,7 @@ def investment_results(
 
 @router.get(
     "/investment-results/monthly",
-    response_model=list[InvestmentResults],
+    response_model=list[InvestmentResults] | MonthlyWithHoldings,
     response_model_exclude_unset=True,
 )
 @investment_read_endpoint
@@ -254,18 +259,27 @@ def monthly_results(
     reporting_month_id: Annotated[list[int], Query(min_length=1, max_length=12)],
     asset_class: Annotated[list[AssetClass] | None, Query()] = None,
     scope: Annotated[list[str] | None, Query()] = None,
+    include_holdings: Literal["true"] | None = None,
     session: Session = Depends(session_for_request),
 ):
     no_store(response)
     if (
-        set(request.query_params) - {"reporting_month_id", "asset_class", "scope"}
+        set(request.query_params)
+        - {"reporting_month_id", "asset_class", "scope", "include_holdings"}
+        or len(request.query_params.getlist("include_holdings")) > 1
+        or (include_holdings and (scope or asset_class))
         or any(not 0 < n < 2**63 for n in reporting_month_id)
         or any(v and len(set(v)) != len(v) for v in (reporting_month_id, asset_class, scope))
     ):
         raise HTTPException(422, "returns_selection_invalid", headers={"Cache-Control": "no-store"})
     # The endpoint wrapper holds one source_read_snapshot. Reuse verified
     # statements, while each report retains its own boundary and coverage.
-    return [_read(session, key, (1,), True, asset_class, scope) for key in reporting_month_id]
+    monthly = [_read(session, key, (1,), True, asset_class, scope) for key in reporting_month_id]
+    if include_holdings:
+        # Native holding histories keep their own dates. Only the underlying
+        # statement reads are shared with the chart, within this GET.
+        return {"monthly": monthly, "holdings": read_investment_holdings(session)}
+    return monthly
 
 
 def _read(session, reporting_month_id, months, summary, asset_class, scope):

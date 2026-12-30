@@ -195,6 +195,15 @@ def test_monthly_chart_matches_standalone_reads_for_one_snapshot(database):
                 for n in ids
             ]
             assert client.get(route, params=params).json() == batch.json()
+            paired = client.get(route, params={**params, "include_holdings": "true"})
+            if filters:
+                assert paired.status_code == 422
+            else:
+                assert paired.headers["cache-control"] == "no-store"
+                assert paired.json() == {
+                    "monthly": batch.json(),
+                    "holdings": client.get(ROUTE + "/holdings").json(),
+                }
         assert _known(batch.json()[-3]["windows"][0]) == "0"
         assert _known(batch.json()[-2]["windows"][0]) is None
     assert snapshot(database) == before
@@ -212,6 +221,10 @@ def test_monthly_chart_rejects_invalid_incomplete_and_duplicate_selections(db):
         for bad in (
             "scope=invalid",
             "asset_class=stock&asset_class=stock",
+            "include_holdings=all",
+            "include_holdings=true&include_holdings=true",
+            "include_holdings=true&asset_class=stock",
+            "include_holdings=true&scope=account:1",
             "months=1",
             "view=detail",
         ):
@@ -1124,6 +1137,10 @@ def test_holdings_match_guarded_accounts_without_portfolio_or_combined_rates(
             ],
         }
         assert client.get(route + "?scope=account:1").status_code == 422
+        chart = ROUTE + "/monthly?reporting_month_id=1"
+        paired = client.get(chart + "&include_holdings=true")
+        assert paired.status_code == 200, paired.text
+        assert paired.json() == {"monthly": client.get(chart).json(), "holdings": reply.json()}
         assert client.post(route).status_code == 405
     assert snapshot(database) == before
 

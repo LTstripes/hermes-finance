@@ -1452,7 +1452,10 @@ test("ui-v2 Portfolio results keep filters, keyboard focus and the two-account c
         url.pathname === "/api/returns/investment-results/monthly" &&
         !url.searchParams.get("asset_class")
       ) {
-        for (const data of body.json as import("../src/api/investmentResults").InvestmentResults[]) {
+        const monthly = Array.isArray(body.json)
+          ? body.json
+          : (body.json as { monthly: unknown[] }).monthly;
+        for (const data of monthly as import("../src/api/investmentResults").InvestmentResults[]) {
           const month = data.reporting_month_id;
           const amount = data.windows[0].totals.result;
           amount.known_kopecks = [

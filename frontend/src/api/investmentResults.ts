@@ -1,5 +1,6 @@
 import { queryOptions } from "@tanstack/react-query";
 import { apiRequest } from "./client";
+import { readInvestmentPart } from "./investmentBatch";
 import type { ReturnPeriod } from "./returnAccount";
 import type { ReportingMonth } from "./types";
 
@@ -179,11 +180,12 @@ export function monthlyResultsQuery(
     queryKey: [...investmentResultsKey, "monthly", params.toString(), dates],
     enabled: reports.length > 0,
     retry: false,
-    queryFn: async ({ signal }) => {
-      const data = await apiRequest<InvestmentResults[]>(
-        `/api/returns/investment-results/monthly?${params}`,
-        { signal },
-      );
+    queryFn: async ({ client, signal }) => {
+      const path = `/api/returns/investment-results/monthly?${params}`;
+      const data =
+        scopes?.length || assetClasses?.length
+          ? await apiRequest<InvestmentResults[]>(path, { signal })
+          : await readInvestmentPart<InvestmentResults[]>(client, "monthly", path, signal);
       if (!Array.isArray(data) || data.length !== reports.length)
         throw new Error("Incomplete monthly results");
       return data.map((result, index) => {

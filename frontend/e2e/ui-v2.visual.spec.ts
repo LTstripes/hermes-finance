@@ -642,17 +642,21 @@ test("ui-v2 Home sign counts open the same Portfolio rows and restore the annual
       detailReads++;
       return route.fulfill({ json: data });
     }
-    if (url.pathname === "/api/returns/investment-results/monthly")
+    if (url.pathname === "/api/returns/investment-results/monthly") {
+      const monthly = url.searchParams.getAll("reporting_month_id").map((id) => ({
+        ...investmentResultsFixture({
+          reportingMonthId: Number(id),
+          months: [1],
+          view: "summary",
+        }),
+        snapshot_date: uiV2Months.find((m) => m.id === Number(id))?.snapshot_date,
+      }));
       return route.fulfill({
-        json: url.searchParams.getAll("reporting_month_id").map((id) => ({
-          ...investmentResultsFixture({
-            reportingMonthId: Number(id),
-            months: [1],
-            view: "summary",
-          }),
-          snapshot_date: uiV2Months.find((m) => m.id === Number(id))?.snapshot_date,
-        })),
+        json: url.searchParams.has("include_holdings")
+          ? { monthly, holdings: { contract_version: "investment_holdings_v1", instruments: [] } }
+          : monthly,
       });
+    }
     if (url.pathname === "/api/returns/asset-result")
       return route.fulfill({ json: { performance: null } });
     if (url.pathname === "/api/deposits") return route.fulfill({ json: [] });
