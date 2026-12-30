@@ -62,18 +62,37 @@ def _sum_cash_flows(
     return RubleAmount(int(total or 0))
 
 
-def _sum_tax_benefits(session: Session, account_id: int, status: TaxBenefitStatus) -> RubleAmount:
-    """Sum ``amount_kopecks`` for tax benefits of a single status (all time)."""
+def benefit_visible_at(as_of: date | None):
+    """Preserve all-time account totals unless a dated export requests a cutoff."""
+    if as_of is None:
+        return True
+    completed = as_of.year if as_of == date(as_of.year, 12, 31) else as_of.year - 1
+    return (TaxBenefit.tax_year <= as_of.year) & (
+        (TaxBenefit.received_at <= as_of)
+        | (
+            TaxBenefit.received_at.is_(None)
+            & (TaxBenefit.status != "received")
+            & (TaxBenefit.tax_year <= completed)
+        )
+    )
+
+
+def _sum_tax_benefits(
+    session: Session, account_id: int, status: TaxBenefitStatus, through: date | None
+) -> RubleAmount:
     total = session.scalar(
         select(func.coalesce(func.sum(TaxBenefit.amount_kopecks), 0)).where(
             TaxBenefit.account_id == account_id,
             TaxBenefit.status == status.value,
+            benefit_visible_at(through),
         )
     )
     return RubleAmount(int(total or 0))
 
 
-def iis_result(session: Session, *, account_id: int, reporting_month_id: int) -> IisResult:
+def iis_result(
+    session: Session, *, account_id: int, reporting_month_id: int, tax_through: date | None = None
+) -> IisResult:
     """Assemble IIS account-result input from the database and calculate.
 
     Parameters
@@ -86,7 +105,10 @@ def iis_result(session: Session, *, account_id: int, reporting_month_id: int) ->
     reporting_month_id:
         The month whose position snapshots determine the unrealized result.
         Coupons, dividends and realized PnL include dated flows through that
-        month's period_end, inclusive. Tax benefits retain their all-time scope.
+        month's period_end, inclusive.
+    tax_through:
+        Optional tax evidence cutoff for historical AI pairs. The account view
+        retains its all-time scope.
 
     Raises
     ------
@@ -127,9 +149,15 @@ def iis_result(session: Session, *, account_id: int, reporting_month_id: int) ->
     )
     realized_pnl = RubleAmount(realized_profit.kopecks + realized_loss.kopecks)
 
-    received_tax_benefits = _sum_tax_benefits(session, account_id, TaxBenefitStatus.RECEIVED)
-    planned_tax_benefits = _sum_tax_benefits(session, account_id, TaxBenefitStatus.PLANNED)
-    submitted_tax_benefits = _sum_tax_benefits(session, account_id, TaxBenefitStatus.SUBMITTED)
+    received_tax_benefits = _sum_tax_benefits(
+        session, account_id, TaxBenefitStatus.RECEIVED, tax_through
+    )
+    planned_tax_benefits = _sum_tax_benefits(
+        session, account_id, TaxBenefitStatus.PLANNED, tax_through
+    )
+    submitted_tax_benefits = _sum_tax_benefits(
+        session, account_id, TaxBenefitStatus.SUBMITTED, tax_through
+    )
 
     return calculate_iis_result(
         IisResultInput(

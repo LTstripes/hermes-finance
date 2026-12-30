@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { describe, it, expect, vi } from "vitest";
 import { ApiClientError, apiMultipart, apiRequest } from "../api/client";
@@ -189,7 +189,7 @@ describe("Годовые документы Альфы", () => {
       /—0 ₽Нет подтверждения/,
     );
     expect(screen.getByRole("row", { name: /Проверка 3/ })).toHaveTextContent(
-      /По всему налоговому агенту.*Несравнимо.*Причина 3/,
+      /Сводно по Альфе.*Несравнимо.*Причина 3/,
     );
     expect(screen.getByText("Источник 1")).not.toBeVisible();
     fireEvent.click(screen.getAllByText("Источники")[1]);
@@ -240,6 +240,7 @@ describe("Годовые документы Альфы", () => {
   });
 
   it.each([
+    ["alfa_xml", "source.xml", /сводный отчёт Альфы.*вне ИИС/],
     ["alfa_pdf", "source.pdf", /налоговому агенту в целом/],
     ["alfa_archive", "source.xml", /архивного счёта.*только для сверки/],
   ] as const)(
@@ -259,7 +260,7 @@ describe("Годовые документы Альфы", () => {
       upload
         .mockResolvedValueOnce({
           ...preview,
-          document: { ...preview.document, format },
+          document: { ...preview.document, format, scope: "agent" },
           previous_id: 1,
         })
         .mockRejectedValueOnce(
@@ -284,6 +285,7 @@ describe("Годовые документы Альфы", () => {
   );
 
   it.each([
+    ["annual_tax_xml_scope", "другому виду счёта"],
     ["annual_tax_wrong_year", "Проверь год сверки"],
     ["annual_tax_archive_scope", "отдельного счёта"],
     ["annual_tax_other_account", "другому счёту"],
@@ -319,7 +321,7 @@ describe("Годовые документы Альфы", () => {
     fireEvent.click(await screen.findByText("Отмена"));
     expect(upload.mock.calls[0][2]?.aborted).toBe(true);
     await chooseFile();
-    settle(preview);
+    await act(async () => settle(preview));
     expect(await screen.findByText(/Такой документ уже есть/)).toBeVisible();
     expect(screen.queryByRole("checkbox")).toBeNull();
     expect(upload).toHaveBeenCalledTimes(2);
@@ -586,7 +588,7 @@ describe("Годовая сверка", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Не удалось загрузить сверку");
     fireEvent.click(screen.getByText("Перечитать"));
     await screen.findByText(/За этот год нет поддерживаемых/);
-    complete(saved);
+    await act(async () => complete(saved));
     await waitFor(() => expect(request).toHaveBeenCalledTimes(5));
     expect(screen.queryByText("Справка А")).toBeNull();
     expect(request.mock.calls[4][0]).toBe("/api/annual-tax-facts?account_id=2&tax_year=2031");

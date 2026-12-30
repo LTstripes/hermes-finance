@@ -38,6 +38,9 @@ type DocumentValues = { label: string; value: string }[];
 export type AnnualDocument = {
   id: number;
   format: "alfa_xml" | "alfa_pdf" | "alfa_archive";
+  scope: "account" | "agent";
+  notice: string;
+  issued_on: string | null;
   year: number;
   values: DocumentValues;
   versions: number;

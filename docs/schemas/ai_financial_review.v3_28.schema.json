@@ -3429,6 +3429,12 @@
               "null"
             ]
           },
+          "document_kopecks": {
+            "type": ["integer", "null"]
+          },
+          "record_kopecks": {
+            "type": ["integer", "null"]
+          },
           "state": {
             "enum": [
               "match",

@@ -2,7 +2,7 @@
 
 import json
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date
 from typing import Literal
 
@@ -16,10 +16,12 @@ from hermes_finance.persistence import (
     IisContribution,
     IisProfile,
     IncomeEntry,
+    ReportingMonth,
     SpendingOperation,
     TaxBenefit,
 )
 from hermes_finance.services import tax_documents
+from hermes_finance.services.iis_result import benefit_visible_at
 from hermes_finance.services.source_monthly_returns import source_read_snapshot
 from hermes_finance.services.tax_documents import DocumentView, rub
 from hermes_finance.services.tax_statement_rows import StatementYear, collect
@@ -32,6 +34,8 @@ class Check(BaseModel):
     target: str
     document: str | None
     record: str | None
+    document_kopecks: int | None
+    record_kopecks: int | None
     state: Literal["match", "different", "missing", "incomparable"]
     reason: str
     scope: Literal["agent", "account"] = "account"
@@ -58,12 +62,14 @@ def _check(code, label, source, target, document, record, *, scope="account", li
         scope=scope,
         document=rub(document),
         record=rub(record),
+        document_kopecks=document,
+        record_kopecks=record,
         state=state,
         reason=reason,
     )
 
 
-def _receipt(session, benefit):
+def _receipt(session, benefit, as_of):
     day = benefit.received_at
     peers = session.scalars(select(TaxBenefit).filter_by(status="received", received_at=day)).all()
     bank = [
@@ -89,22 +95,33 @@ def _receipt(session, benefit):
     receipts = [
         entry
         for entry in session.scalars(
-            select(IncomeEntry).filter_by(
+            select(IncomeEntry)
+            .filter_by(
                 income_type="other",
-                received_at=day,
                 include_in_cash_flow=True,
                 include_in_passive_income=False,
                 actual_fact_origin="saved_actual_v1",
             )
+            .join(ReportingMonth, ReportingMonth.id == IncomeEntry.reporting_month_id)
+            .where(ReportingMonth.period_start <= as_of)
         )
-        if re.fullmatch(
+        if (entry.received_at is None or entry.received_at <= as_of)
+        and re.fullmatch(
             rf"вычет по иис за {benefit.tax_year}(?: год)?", " ".join(entry.name.casefold().split())
         )
     ]
-    if any(len(group) > 1 for group in (peers, bank, receipts)):
+    if len(receipts) > 1:
+        return (
+            None,
+            None,
+            "В денежном потоке несколько записей вычета за этот налоговый год. Проверь даты и повторы.",
+        )
+    if any(len(group) > 1 for group in (peers, bank)):
         return None, None, "Есть несколько возможных совпадений. Автоматическая привязка исключена."
     credited = -bank[0].amount_kopecks if bank else None
-    recorded = receipts[0].net_amount_kopecks if receipts else None
+    recorded = (
+        receipts[0].net_amount_kopecks if receipts and receipts[0].received_at == day else None
+    )
     if credited is not None and credited not in (recorded, benefit.amount_kopecks):
         return (
             credited,
@@ -115,11 +132,20 @@ def _receipt(session, benefit):
 
 
 def _iis(session, aid, year, statement, as_of):
-    contribution = session.scalar(select(IisContribution).filter_by(account_id=aid, tax_year=year))
+    year_complete = date(year, 12, 31) <= as_of
+    contribution = (
+        session.scalar(select(IisContribution).filter_by(account_id=aid, tax_year=year))
+        if year_complete
+        else None
+    )
     if contribution or statement.deposits:
         limit = ""
         if statement.conflict or statement.uncertain_deposit:
             limit = "Есть несогласованные или неразобранные денежные строки."
+        elif not year_complete:
+            limit = (
+                f"Пополнения по {as_of:%d.%m.%Y}. Сумма за полный год на эту дату не сравнивается."
+            )
         elif not statement.covered:
             limit = "Нет непрерывного охвата с начала года или открытия ИИС до 31 декабря."
         count = len(statement.deposits)
@@ -163,7 +189,9 @@ def _iis(session, aid, year, statement, as_of):
             and sorted(posted) == sorted(statement.deposits)
             else "Только отдельные принятые операции. Годовой охват не доказан.",
         )
-    lines = facts._versions(session, facts._scope(session, aid, year))
+    lines = (
+        facts._versions(session, facts._scope(session, aid, year), as_of) if year_complete else {}
+    )
     for idx, chain in enumerate(lines.values(), 1):
         doc = chain[-1].document
         if doc.kind != "contribution" or doc.withdrawn or doc.coverage != "annual":
@@ -184,13 +212,14 @@ def _iis(session, aid, year, statement, as_of):
     }
     for index, benefit in enumerate(
         session.scalars(
-            select(TaxBenefit).filter_by(account_id=aid, tax_year=year).order_by(TaxBenefit.id)
+            select(TaxBenefit)
+            .filter_by(account_id=aid, tax_year=year, benefit_type="type_a")
+            .where(benefit_visible_at(None if as_of == date.max else as_of))
+            .order_by(TaxBenefit.id)
         ),
         1,
     ):
         day = benefit.received_at
-        if day and day > as_of:
-            continue
         status = benefit.status
         target = f"ИИС · {labels[status]} за {year}"
         note = "Статус из карточки ИИС. Зачисление этим статусом не подтверждается."
@@ -199,7 +228,7 @@ def _iis(session, aid, year, statement, as_of):
         limit = ""
         if status == "received" and day:
             source = f"УФК · зачисление {day:%d.%m.%Y}"
-            value, recorded, limit = _receipt(session, benefit)
+            value, recorded, limit = _receipt(session, benefit, as_of)
             note = (
                 "Зачисление УФК за эту дату не найдено."
                 if value is None
@@ -238,71 +267,82 @@ def _monthly(dividends):
     return dict(totals)
 
 
-def _agent(pdf, xml, statements, archive, stale, *, ambiguous=False):
+def _agent(pdf, xml, statements, archives, stale, *, ambiguous=False):
     values = pdf["amounts"]
-    if xml and "income_1544" in xml["amounts"]:
-        ambiguous = True
-    if xml:
-        for name, label in (
-            ("securities_income", "Доход по коду 1530"),
-            ("securities_deduction", "Вычет по коду 201"),
-        ):
-            if name in values and name in xml["amounts"]:
-                yield _check(
-                    "agent_" + name,
-                    label,
-                    "Справка Альфы · раздел 3",
-                    "Налоговый отчёт Альфы · тот же код",
-                    values[name],
-                    xml["amounts"][name],
-                    scope="agent",
-                    limit="Разный охват счетов." if ambiguous else "",
-                )
+    x = xml["amounts"] if xml else {}
+    unsupported = ambiguous or "securities_income" not in x or "income_1544" in x
+    compatible = not unsupported and "income_1544" not in values
+    for name, label in (
+        ("securities_income", "Доход по коду 1530"),
+        ("securities_deduction", "Вычет по коду 201"),
+        ("deduction_253", "Вычет по коду 253"),
+    ):
+        if not (name in values and name in x) and not (values.get(name) or x.get(name)):
+            continue
+        if name not in values or name not in x or values[name] != x[name]:
+            compatible = False
+        yield _check(
+            "agent_" + name,
+            label,
+            "Справка Альфы · раздел 3",
+            "Сводный XML Альфы по операциям вне ИИС",
+            values.get(name),
+            x.get(name),
+            scope="agent",
+            limit="Не подтверждён охват отчёта."
+            if (xml and unsupported) or (name == "deduction_253" and "income_1544" in values)
+            else "",
+        )
+
     dividends = [d for result in statements for d in result.dividends]
-    incomplete = not statements or any(s.conflict or not s.covered for s in statements)
+    complete = (
+        bool(statements) and not stale and all(s.covered and not s.conflict for s in statements)
+    )
+    pairs = [(day.month, net + held) for day, net, held in dividends if held is not None]
+    complete = complete and len(pairs) == len(dividends)
+    for archive in archives:
+        pairs.extend(map(tuple, archive["dividends"]))
     tax = None
-    if not stale and not incomplete and all(d[2] is not None for d in dividends):
-        pairs = [(day.month, net + held) for day, net, held in dividends]
-        if archive:
-            pairs.extend(archive["dividends"])
-        if pairs and _monthly(pairs) == _monthly(pdf["dividends"]):
-            tax = sum(held for _, _, held in dividends)
-            if archive:
-                tax += archive["amounts"]["withheld"]
     if "dividend_income" in values:
-        total = None
-        if (
-            (dividends or (archive and not stale))
-            and not incomplete
-            and all(d[2] is not None for d in dividends)
-        ):
-            total = sum(net + held for _, net, held in dividends)
-            if archive and not stale:
-                total += archive["amounts"]["dividend_income"]
+        equal_months = complete and pairs and _monthly(pairs) == _monthly(pdf["dividends"])
+        equal_items = equal_months and Counter(pairs) == Counter(map(tuple, pdf["dividends"]))
+        if equal_months:
+            tax = sum(held for _, _, held in dividends) + sum(
+                a["amounts"]["withheld"] for a in archives if a["dividends"]
+            )
+        limit = ""
+        if stale:
+            limit = "Архивный счёт уже есть среди источников. Проверь состав."
+        elif not equal_months:
+            limit = "Суммы за каждый месяц не подтверждены. Проверь охват выписок и архивы."
+        elif not equal_items:
+            limit = "Итоги по месяцам совпали, но разбивка выплат различается. Справка может объединять несколько выплат."
         yield _check(
             "agent_dividends",
             "Дивиденды до удержаний",
             "Справка Альфы · код 1010",
             "Выписки Альфы · дивиденды и явные удержания",
             values["dividend_income"],
-            total,
+            sum(gross for _, gross in pairs) if complete and pairs else None,
             scope="agent",
-            limit=""
-            if tax is not None
-            else (
-                "Архивный счёт уже есть среди источников. Проверь состав."
-                if stale
-                else "Строки по месяцам не подтверждены полностью. Проверь и архивные счета."
-            ),
-            note="Суммы подтверждены по каждому месяцу справки.",
+            limit=limit,
+            note="Совпали месяц, сумма и число строк. Справка не подтверждает конкретную бумагу.",
         )
+
+    # The certificate has a single withholding total. Even a balanced sum cannot
+    # independently verify the split between securities and dividend withholding.
     held = None
-    # No assumed zero for missing dividends, no IIS liability and no salary rates.
-    if not ambiguous and tax is not None and xml and "securities_income" in values:
-        held = xml["amounts"]["withheld"] + tax
-    target = "Отчёт по бумагам и явные удержания с дивидендов"
-    if held is not None:
-        target = f"XML {rub(xml['amounts']['withheld'])} и дивиденды {rub(tax)}"
+    target = "XML по бумагам и явные удержания с дивидендов"
+    limit = ""
+    if unsupported and xml:
+        limit = "Не подтверждён состав сводного отчёта вне ИИС."
+    elif not compatible and xml:
+        limit = "Сначала сверь доходы и вычеты по отдельным кодам."
+    elif compatible and tax is not None and "securities_income" in values:
+        held = x["withheld"] + tax
+        target = f"По бумагам {rub(x['withheld'])}, с дивидендов {rub(tax)}"
+        if held == values["withheld"]:
+            limit = "Общий итог сходится. В справке нет отдельных удержаний с дивидендов и операций с бумагами для проверки каждой суммы."
     yield _check(
         "agent_withheld",
         "Удержано за год",
@@ -311,34 +351,61 @@ def _agent(pdf, xml, statements, archive, stale, *, ambiguous=False):
         values["withheld"],
         held,
         scope="agent",
-        limit="Нельзя установить общий охват отчётов брокера и справки по всем счетам."
-        if ambiguous
-        else "",
-        note="Состав по документам. Списание со счёта проверяется отдельно."
+        limit=limit,
+        note="Суммы по источникам различаются. Это не расчёт долга."
         if held is not None
-        else "Нужен отчёт брокера и совпадение дивидендов по месяцам.",
+        else "Нужны сводный XML и подтверждённые месячные итоги дивидендов.",
+    )
+    adjustments = values.get("unwithheld") or values.get("excess")
+    rates_conflict = any(
+        block["amounts"]["calculated"] - block["amounts"]["credit"] != block["amounts"]["withheld"]
+        for block in pdf.get("rate_sections", [])
     )
     yield _check(
         "agent_credit",
-        "Исчислено с учётом зачёта",
+        "Арифметика справки",
         "Справка Альфы · удержано",
         f"Исчислено {rub(values['calculated'])}, зачтено {rub(values['credit'])}",
         values["withheld"],
-        values["calculated"] - values["credit"],
+        None if adjustments else values["calculated"] - values["credit"],
         scope="agent",
-        note="Арифметика раздела 5 справки. Сумма к уплате здесь не определяется.",
+        limit="В справке есть неудержанные или излишне удержанные суммы. Простое сравнение неприменимо."
+        if adjustments
+        else "Арифметика отдельных ставок различается при равном общем итоге."
+        if rates_conflict and values["withheld"] == values["calculated"] - values["credit"]
+        else "",
+        note="Сопоставлены только строки одной справки. Сумма к уплате здесь не определяется.",
     )
 
 
-def _payout(actuals, as_of, code, label, payments):
-    applied = [(day, net, tax) for day, net, tax in actuals.get(code, ()) if day <= as_of]
+def _payout(actuals, as_of, code, label, payments, instrument_ids):
+    applied = [row for row in actuals.get(code, ()) if row[0] <= as_of]
     taxes = [held for _, _, held in payments if held is not None]
-    known = [held for _, _, held in applied if held is not None]
+    known = [held for _, _, held, _ in applied if held is not None]
     limit = ""
-    if applied and sorted((day, net) for day, net, _ in payments) != sorted(
-        (day, net) for day, net, _ in applied
-    ):
-        limit = "Даты или суммы зачислений различаются. Удержания несопоставимы."
+    if applied:
+        if (
+            len(instrument_ids) != len(payments)
+            or None in instrument_ids
+            or any(instrument is None for _, _, _, instrument in applied)
+        ):
+            limit = "Нет однозначной привязки каждой выплаты к бумаге."
+        else:
+            evidence = [
+                (day, net, held, instrument)
+                for (day, net, held), instrument in zip(payments, instrument_ids, strict=True)
+            ]
+            if Counter((d, n, i) for d, n, _, i in evidence) != Counter(
+                (d, n, i) for d, n, _, i in applied
+            ):
+                limit = "Бумаги, даты, количество или суммы зачислений различаются."
+            elif (
+                len(taxes) == len(payments)
+                and len(known) == len(applied)
+                and Counter(evidence) != Counter(applied)
+                and sum(taxes) == sum(known)
+            ):
+                limit = "Итоги равны, но удержания по отдельным выплатам различаются."
     return _check(
         code + "_withheld",
         label + " · удержано",
@@ -348,7 +415,7 @@ def _payout(actuals, as_of, code, label, payments):
         sum(known) if applied and len(known) == len(applied) else None,
         limit=limit,
         note=(
-            "Сопоставлены зачисления по датам и суммам."
+            "Сопоставлены зачисления по бумагам, датам, суммам и удержаниям."
             if applied and len(taxes) == len(payments) and len(known) == len(applied)
             else "Нет полной разбивки удержаний в выплатах Finance."
             if len(taxes) == len(payments)
@@ -359,38 +426,72 @@ def _payout(actuals, as_of, code, label, payments):
 
 def _build(session, account, year, book, as_of, actuals=None):
     aid = account.id
-    docs, views = tax_documents.current(session, aid, year)
+    docs, views = tax_documents.current(session, aid, year, as_of)
     annual = Annual(documents=views)
     statement = book.get((aid, year), StatementYear())
     rows = annual.checks
-    if account.account_type == "iis":
+    iis = account.account_type == "iis"
+    if iis:
         rows.extend(_iis(session, aid, year, statement, as_of))
     xml = docs.get("alfa_xml")
-    archive = docs.get("alfa_archive")
-    stale = bool(archive and not tax_documents.archive_available(session, archive))
+    archives = docs.get("alfa_archive", [])
+    stale = any(not tax_documents.archive_available(session, a) for a in archives)
+    is_agent = bool(xml and "securities_income" in xml["amounts"])
+    mismatch = bool(
+        xml and ((iis and "income_1544" not in xml["amounts"]) or (not iis and not is_agent))
+    )
+    linked = {a: r for (a, y), r in book.items() if y == year}
     if xml:
-        debits = [v for _, v in statement.debits] if not statement.conflict else []
-        if archive and not stale:
+        x = xml["amounts"]
+        sources = [statement]
+        if is_agent:
+            sources = [
+                linked[broker_id]
+                for broker_id in session.scalars(
+                    select(Account.id).where(
+                        Account.account_type == "brokerage", Account.id.in_(linked)
+                    )
+                )
+            ]
+        debits = [v for s in sources if not s.conflict for _, v in s.debits]
+        if is_agent and not stale:
             debits.extend(
                 amount
+                for archive in archives
                 for day, amount in archive.get("tax_debit_rows", [])
                 if date.fromisoformat(day) <= as_of
             )
-        x = xml["amounts"]
+        zero_confirmed = (
+            iis
+            and not mismatch
+            and not debits
+            and statement.settlement_covered
+            and x["withheld"] == 0
+        )
+        limit = ""
+        if mismatch:
+            limit = "Проверь вид отчёта и выбранный счёт перед повторной загрузкой."
+        elif stale:
+            limit = "Архив уже вошёл в выписки. Проверь состав источников."
+        elif debits:
+            limit = (
+                "Видны отдельные списания за налоговый год. Они не доказывают полноту удержаний."
+            )
         rows.append(
             _check(
                 "tax_debits",
                 "Списания НДФЛ",
                 f"Налоговый XML Альфы · удержано. В отчёте исчислено {rub(x['calculated'])}, база {rub(x['base'])}.",
-                "Строки НДФЛ с прямым указанием года"
-                + (" и архив" if archive and not stale else ""),
-                xml["amounts"]["withheld"],
-                sum(debits) if debits else None,
-                scope="agent" if archive else "account",
-                limit="Видны отдельные списания, в том числе за пределами года. Это не весь налог по справке."
-                if debits
-                else "",
-                note="Нет отдельных списаний с явной привязкой к году.",
+                "Списания с прямым указанием года"
+                + (" по обычным договорам Альфы" if is_agent else " по ИИС")
+                + (" и архивам" if archives and not stale else ""),
+                x["withheld"],
+                sum(debits) if debits or zero_confirmed else None,
+                scope="agent" if is_agent else "account",
+                limit=limit,
+                note="На ИИС за период владения в этом году и следующий январь отдельных списаний за этот год нет. Это не оценка долга."
+                if zero_confirmed
+                else "Нет отдельных списаний с явной привязкой к году.",
             )
         )
     for code, label, payments in (
@@ -404,29 +505,27 @@ def _build(session, account, year, book, as_of, actuals=None):
 
             actuals = defaultdict(list)
             facts._payments(session, facts._scope(session, aid, year), annual_payments=actuals)
-        rows.append(_payout(actuals, as_of, code, label, payments))
-    if pdf := docs.get("alfa_pdf"):
-        statements = [r for (_, y), r in book.items() if y == year]
-        linked = {a for (a, y) in book if y == year}
-        # A summary certificate may be stored on any brokerage account. Its
-        # totals are only comparable when the linked scope has a single broker
-        # tax report. Never infer that another account's XML is additive.
-        brokerage_ids = set(
-            session.scalars(
-                select(Account.id).where(
-                    Account.account_type == "brokerage", Account.id.in_(linked)
-                )
-            )
+        rows.append(
+            _payout(actuals, as_of, code, label, payments, getattr(statement, code + "_ids"))
         )
-        for (other, key), chain in tax_documents.history(session, year).items():
+    if pdf := docs.get("alfa_pdf"):
+        # The storage account is not the tax scope. More than one linked
+        # brokerage account is valid, but another active agent XML is not additive.
+        ambiguous = mismatch or not linked
+        for (other, key), chain in tax_documents.history(session, year, as_of).items():
             if key == tax_documents.KEYS["alfa_xml"] and other != aid:
                 saved = json.loads(chain[-1].document_json)
+                if (
+                    saved["data"].get("issued_on")
+                    and date.fromisoformat(saved["data"]["issued_on"]) > as_of
+                ):
+                    continue
                 if not saved.get("withdrawn") and (
                     session.get(Account, other).account_type == "brokerage"
                     or saved["data"]["amounts"]["withheld"] != 0
                 ):
-                    brokerage_ids.add(other)
-        rows.extend(_agent(pdf, xml, statements, archive, stale, ambiguous=brokerage_ids != {aid}))
+                    ambiguous = True
+        rows.extend(_agent(pdf, xml, list(linked.values()), archives, stale, ambiguous=ambiguous))
     return annual
 
 

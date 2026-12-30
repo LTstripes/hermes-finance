@@ -53,7 +53,7 @@ from hermes_finance.services.deterministic_insights import (
 )
 from hermes_finance.services.forecast_passive_income import forecast_passive_income
 from hermes_finance.services.goal_achievement import build_goal_achievement_summary
-from hermes_finance.services.iis_result import iis_result
+from hermes_finance.services.iis_result import benefit_visible_at, iis_result
 from hermes_finance.services.instruments import list_instruments, unused_archived_ids
 from hermes_finance.services.liquid_capital import liquid_capital_for_month
 from hermes_finance.services.monthly_summary import DEFAULT_FORECAST_VERSION
@@ -394,16 +394,24 @@ def _salary_reconciliation(snapshot: SalaryTaxSnapshot) -> tuple[str, list[str]]
     return "consistent", codes
 
 
-def _iis_contributions(session, account_id: int) -> list:
+def _iis_contributions(session, account_id: int, through: date | None = None) -> list:
     """Return IIS contribution rows for an account ordered by tax year."""
     return session.scalars(
         select(IisContribution)
-        .where(IisContribution.account_id == account_id)
+        .where(IisContribution.account_id == account_id, _contribution_visible_at(through))
         .order_by(IisContribution.tax_year)
     ).all()
 
 
-def _iis_benefit_sums(session, account_id: int) -> dict[str, int]:
+def _contribution_visible_at(through):
+    if through is None:
+        return True
+    return IisContribution.tax_year <= (
+        through.year if through == date(through.year, 12, 31) else through.year - 1
+    )
+
+
+def _iis_benefit_sums(session, account_id: int, through: date | None = None) -> dict[str, int]:
     """Return factual per-status tax-benefit sums for an account.
 
     The tables are the authoritative source: statuses without rows sum
@@ -411,7 +419,7 @@ def _iis_benefit_sums(session, account_id: int) -> dict[str, int]:
     """
     benefits = {status: 0 for status in ("planned", "submitted", "received", "rejected")}
     for benefit in session.scalars(
-        select(TaxBenefit).where(TaxBenefit.account_id == account_id)
+        select(TaxBenefit).where(TaxBenefit.account_id == account_id, benefit_visible_at(through))
     ).all():
         benefits[benefit.status] = benefits.get(benefit.status, 0) + benefit.amount_kopecks
     return benefits
@@ -687,6 +695,7 @@ class ReviewInputs:
 def assemble_ai_analysis_bundle(
     session: Session,
     *,
+    _tax_as_of: date | None = None,
     generated_at: datetime | None = None,
     forecast_version: str = DEFAULT_FORECAST_VERSION,
     _cash_results: dict | None = None,
@@ -1621,11 +1630,14 @@ def assemble_ai_analysis_bundle(
             profile.account_id in {row.id for row in active_iis_accounts}
             and not session.scalar(
                 select(func.count(IisContribution.id)).where(
-                    IisContribution.account_id == profile.account_id
+                    IisContribution.account_id == profile.account_id,
+                    _contribution_visible_at(_tax_as_of),
                 )
             )
             and not session.scalar(
-                select(func.count(TaxBenefit.id)).where(TaxBenefit.account_id == profile.account_id)
+                select(func.count(TaxBenefit.id)).where(
+                    TaxBenefit.account_id == profile.account_id, benefit_visible_at(_tax_as_of)
+                )
             )
             for profile in profiles
         ):
@@ -1652,10 +1664,15 @@ def assemble_ai_analysis_bundle(
             "partial" if iis_coverage_reasons else "complete", *iis_coverage_reasons
         )
     for profile in profiles:
-        result = iis_result(session, account_id=profile.account_id, reporting_month_id=current.id)
+        result = iis_result(
+            session,
+            account_id=profile.account_id,
+            reporting_month_id=current.id,
+            tax_through=_tax_as_of,
+        )
         iis_result_ineligible = profile.account_id in future_dated_iis_account_ids
-        contributions = _iis_contributions(session, profile.account_id)
-        benefits = _iis_benefit_sums(session, profile.account_id)
+        contributions = _iis_contributions(session, profile.account_id, _tax_as_of)
+        benefits = _iis_benefit_sums(session, profile.account_id, _tax_as_of)
         iis_accounts.append(
             {
                 "account_ref": account_refs[profile.account_id],
@@ -1700,8 +1717,8 @@ def assemble_ai_analysis_bundle(
         # being guessed, while recorded contributions/benefits are factual.
         if row.id in profiled_account_ids:
             continue
-        contributions = _iis_contributions(session, row.id)
-        benefits = _iis_benefit_sums(session, row.id)
+        contributions = _iis_contributions(session, row.id, _tax_as_of)
+        benefits = _iis_benefit_sums(session, row.id, _tax_as_of)
         unconfigured_reasons = [IIS_TAX_DATA_UNCONFIGURED]
         if row.id in future_dated_iis_account_ids:
             unconfigured_reasons.append(FUTURE_DATED_VALUATION)

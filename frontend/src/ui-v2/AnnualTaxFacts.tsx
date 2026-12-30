@@ -299,7 +299,7 @@ function Reconciliation({ initialYear }: { initialYear: number }) {
         throw new Error();
       setReport(latest);
       setNotice(
-        latest.annual.documents.some((row) => row.format === document.format)
+        latest.annual.documents.some((row) => row.history?.some((v) => v.id === document.id))
           ? "После отзыва появилась новая версия документа. Показана актуальная сверка."
           : "Документ отозван. История версий сохранена.",
       );

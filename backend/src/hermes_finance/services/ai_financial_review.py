@@ -1999,6 +1999,8 @@ def _tax_year_review(session: Session, as_of: date, accounts: Mapping[int, str])
         "target",
         "document",
         "record",
+        "document_kopecks",
+        "record_kopecks",
         "state",
         "reason",
     )
@@ -2034,6 +2036,7 @@ def assemble_ai_financial_review(
     cash_results = {}
     bundle = assemble_ai_analysis_bundle(
         session,
+        _tax_as_of=inputs.current.snapshot_date,
         _cash_results=cash_results,
         _inputs=inputs,
         generated_at=generated_at,

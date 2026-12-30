@@ -11303,14 +11303,21 @@ affiliation. Coverage is per line. No document proves completeness of a year.
   `/withdraw` requires the current version and retires it without deleting history.
   A PDF with the same extracted facts is a duplicate. A correction supersedes
   the previous version. No path, document bytes or taxpayer details are saved.
-- Only supported Alfa annual XML totals and single-page text certificates are
-  imported. The user confirms the account because these forms omit its number.
-  A certificate is agent-wide, even when stored under one brokerage account.
-  Reconcile observed gross dividends by month with code 1010 before comparing
-  withheld amounts across documents. Restrict comparison to a single unambiguous
-  brokerage scope. Never add a calculated IIS amount to a withholding total.
-  An optional MyBroker archive supplies dated debit evidence and individual
-  dividends only. It does not prove full coverage or change account membership.
+- Supported Alfa annual XML and text certificates retain explicitly identified
+  deductions 201, 225, 253 and issue dates where present. Check each complete
+  certificate rate block separately, reject ambiguous pages and duplicate rates.
+  The user confirms an IIS (1544) or agent-wide non-IIS report (1530). Reject a
+  type mismatch at preview and confirmation. A single brokerage account anchors
+  the agent XML, the certificate covering all accounts and any archive evidence.
+  Each MyBroker archive contract has its own version chain. Preserve existing
+  single-archive keys. Archives supply individual dividends or dated tax debits,
+  never prove full coverage and never change portfolio membership.
+- Monthly gross totals can corroborate a certificate without proving its
+  individual rows or an allocation of the combined tax. Require agreement on
+  instrument, amount, date, occurrence and tax for each comparable payout.
+  A zero IIS withholding can agree with no separate tax debits only with a
+  continuous reconciled ledger through the following January. Do not infer a
+  liability from calculated tax or impute tax from a net receipt.
 - Compare annual IIS records with the linked RUB ledger. Preserve occurrences
   within one report and reconcile duplicates across intersecting periods.
   Keep bank deposits identified by narrative distinct from accepted receipts.
@@ -11320,8 +11327,13 @@ affiliation. Coverage is per line. No document proves completeness of a year.
   A debit subtotal does not establish all settlements for an agent.
 - The annual checks expose formatted document and record values, scope,
   source, target, state and reason. Both AI modes retain `tax_year_review`
-  with file-local account references and fixed labels only. These comparisons
-  describe the same underlying facts and must never be summed as payments.
+  with file-local references, fixed labels and nullable integer `document_kopecks`
+  and `record_kopecks`. Never sum comparison rows as payments. Limit document
+  versions by recording and issue date through the financial snapshot. Require
+  year-end for annual facts. Before year-end keep observed deposits separate.
+  Paired IIS context uses the same cutoff for undated annual contributions,
+  benefit statuses and explicitly dated receipts, including the optional
+  result with receipts. Standalone accounts and planner retain all-time totals.
 
 <a id="c8-0002-opening-ytd-gross-21"></a>
 ### Opening tax YTD selection and double-count prevention

@@ -1,11 +1,12 @@
 """Versioned, owner-attested Alfa evidence. No raw files or changes to postings."""
 
 import json
+from datetime import date
 from hashlib import sha256
 from typing import Literal
 
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from hermes_finance.persistence import AnnualTaxFact, SourceIntakeOriginal
 from hermes_finance.services import alfa_tax_document
@@ -26,6 +27,9 @@ class DocumentView(BaseModel):
     id: int
     format: Literal["alfa_xml", "alfa_pdf", "alfa_archive"]
     year: int
+    scope: Literal["agent", "account"]
+    notice: str
+    issued_on: date | None = None
     values: list[dict[str, str]]
     versions: int
     history: list[PreviousView] = []
@@ -44,6 +48,8 @@ _LABELS = {
     "securities_income": "Доход по коду 1530",
     "income_1544": "Доход по коду 1544",
     "securities_deduction": "Вычет по коду 201",
+    "deduction_225": "Вычет по коду 225",
+    "deduction_253": "Накопленный купонный доход · вычет 253",
     "dividend_income": "Дивиденды до удержаний",
     "base": "База по документу",
     "calculated": "Исчислено",
@@ -51,16 +57,44 @@ _LABELS = {
     "withheld": "Удержано",
     "tax_debits": "Отдельные списания НДФЛ за год",
     "unwithheld": "Не удержано",
-    "reported_due": "К доплате по отчёту брокера",
+    "excess": "Излишне удержано",
+    "reported_due": "К доплате в XML брокера",
     "reported_refund": "К возврату по отчёту брокера",
 }
 _NOTICES = {
-    "alfa_xml": "В XML нет номера договора. Проверь выбранный счёт. Суммы приведены по отчёту брокера и не определяют твой долг.",
+    "alfa_xml": "В XML нет номера договора. Проверь выбранный счёт. Суммы из отчёта сами по себе не подтверждают долг.",
     "alfa_pdf": "Справка относится ко всей Альфе, включая другие счета. Выбранный брокерский счёт служит местом хранения.",
-    "alfa_archive": "Дивиденды и отдельные списания НДФЛ за выбранный год. Архивная выписка не доказывает полноту года. Счёт останется вне портфеля.",
+    "alfa_archive": "Только найденные выплаты и списания НДФЛ. Архивная выписка не доказывает полноту года. Счёт останется вне портфеля.",
 }
 # Namespaced keys cannot overlap the three-component manual line identity.
 KEYS = {kind: digest(["annual-alfa-v1", kind]) for kind in _NOTICES}
+_ARCHIVE = "arc:"
+
+
+def automatic_line():
+    return or_(
+        AnnualTaxFact.line_key.in_(KEYS.values()),
+        AnnualTaxFact.line_key.startswith(_ARCHIVE),
+    )
+
+
+def _archive_key(parsed):
+    return _ARCHIVE + parsed["account_digest"][: 64 - len(_ARCHIVE)]
+
+
+def _scope_of(parsed):
+    if parsed["format"] == "alfa_xml" and "securities_income" not in parsed["amounts"]:
+        return "account"
+    return "agent"
+
+
+def _notice(parsed):
+    if parsed["format"] == "alfa_xml":
+        if _scope_of(parsed) == "agent":
+            return "Сводный отчёт Альфы по операциям вне ИИС. Выбранный счёт служит местом хранения. По этому отчёту нельзя определить прибыль одного счёта или долг."
+        if "income_1544" in parsed["amounts"]:
+            return "Проверь договор ИИС. Исчисленная сумма и строка «К доплате» в XML сами по себе не подтверждают долг. Удержание указано отдельно."
+    return _NOTICES[parsed["format"]]
 
 
 def rub(amount):
@@ -72,46 +106,69 @@ def rub(amount):
 
 
 def _values(parsed):
-    return [
+    rows = [
         {"label": label, "value": rub(parsed["amounts"][key])}
         for key, label in _LABELS.items()
         if key in parsed["amounts"]
     ]
+    for section in parsed.get("rate_sections", []):
+        for key in ("income", "base", "withheld"):
+            rows.append(
+                {
+                    "label": f"{_LABELS[key]} · {section['rate']}%",
+                    "value": rub(section["amounts"][key]),
+                }
+            )
+    return rows
 
 
 def _view(parsed, row_id, versions):
     return DocumentView(
         id=row_id,
         format=parsed["format"],
+        scope=_scope_of(parsed),
+        notice=_notice(parsed),
+        issued_on=parsed.get("issued_on"),
         year=parsed["year"],
         versions=versions,
         values=_values(parsed),
     )
 
 
-def history(session, year):
+def history(session, year, as_of=date.max):
     by_key = {}
     for row in session.scalars(
         select(AnnualTaxFact)
-        .where(AnnualTaxFact.tax_year == year, AnnualTaxFact.line_key.in_(KEYS.values()))
+        .where(AnnualTaxFact.tax_year == year, automatic_line())
         .order_by(AnnualTaxFact.id)
     ):
-        by_key.setdefault((row.account_id, row.line_key), []).append(row)
+        if row.recorded_at.date() <= as_of:
+            by_key.setdefault((row.account_id, row.line_key), []).append(row)
     return by_key
 
 
-def current(session, account_id, year):
+def current(session, account_id, year, as_of=date.max):
     documents, views = {}, []
-    for (aid, key), rows in history(session, year).items():
+    if date(year, 12, 31) > as_of:
+        return documents, views
+    for (aid, key), rows in history(session, year, as_of).items():
         if aid == account_id:
             latest = rows[-1]
             saved = json.loads(latest.document_json)
             if saved.get("withdrawn"):
                 continue
             parsed = saved["data"]
-            if parsed["year"] != year or KEYS[parsed["format"]] != key:
+            if parsed.get("issued_on") and date.fromisoformat(parsed["issued_on"]) > as_of:
+                continue
+            kind = parsed["format"]
+            if parsed["year"] != year or (
+                KEYS[kind] != key and not (kind == "alfa_archive" and _archive_key(parsed) == key)
+            ):
                 raise ValueError("tax evidence scope mismatch")
-            documents[parsed["format"]] = parsed
+            if kind == "alfa_archive":
+                documents.setdefault(kind, []).append(parsed)
+            else:
+                documents[kind] = parsed
             views.append(_view(parsed, latest.id, len(rows)))
             for row in reversed(rows[:-1]):
                 prior = json.loads(row.document_json)
@@ -163,19 +220,34 @@ def submit(session, account_id, year, scope, evidence, token=None):
     kind = parsed["format"]
     if kind != "alfa_xml" and report.account_type != "brokerage":
         raise DocumentError("annual_tax_pdf_brokerage")
+    if kind == "alfa_xml":
+        amounts = parsed["amounts"]
+        if ("income_1544" in amounts and report.account_type != "iis") or (
+            "securities_income" in amounts and report.account_type != "brokerage"
+        ):
+            raise DocumentError("annual_tax_xml_scope")
     if kind == "alfa_archive" and not archive_available(session, parsed):
         raise DocumentError("annual_tax_archive_scope")
     versions = history(session, year)
     key = KEYS[kind]
-    for (other, other_key), rows in versions.items():
+    if kind == "alfa_archive":
+        # Reuse the original single-slot chain only for its own contract.
+        legacy = versions.get((account_id, key))
+        if (
+            not legacy
+            or json.loads(legacy[-1].document_json)["data"]["account_digest"]
+            != parsed["account_digest"]
+        ):
+            key = _archive_key(parsed)
+    for (other, _), rows in versions.items():
         if other == account_id:
             continue
         current_row = json.loads(rows[-1].document_json)
         if current_row.get("withdrawn"):
             continue
-        if (kind != "alfa_xml" and other_key != KEYS["alfa_xml"]) or current_row[
-            "sha256"
-        ] == evidence["sha256"]:
+        if (
+            _scope_of(parsed) == "agent" and _scope_of(current_row["data"]) == "agent"
+        ) or current_row["sha256"] == evidence["sha256"]:
             raise DocumentError("annual_tax_other_account")
     prior = versions.get((account_id, key), [])
     latest = prior[-1] if prior else None
@@ -192,7 +264,7 @@ def submit(session, account_id, year, scope, evidence, token=None):
             previous_id=None if saved.get("withdrawn") else previous_id,
             token=stamp(previous_id),
             duplicate=duplicate,
-            notice=_NOTICES[kind],
+            notice=_notice(parsed),
         )
     if duplicate and token in (stamp(previous_id), stamp(latest.previous_id)):
         return latest.id

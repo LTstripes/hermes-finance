@@ -51,6 +51,14 @@ def upload(client, selection, data, stamp=None, status=200):
     return r.json()
 
 
+def coded_report(code):
+    section = (
+        f'<TablixF1530 Textbox11="Доход от реализации и погашения (код дохода {code})" '
+        'f1530="123.45"/>'
+    )
+    return _XML.replace("<Details1>", "<Details1>" + section).encode()
+
+
 def test_versions_scope_and_withdrawal(setup, database):
     client, brokerage, iis = setup
     a = report(client, brokerage, 2030)
@@ -106,7 +114,7 @@ def test_pdf_and_archive_scope(setup, monkeypatch, database):
     upload(client, b, pdf, status=422)
     for raw in (
         pdf,
-        _XML.encode(),
+        coded_report("1530"),
         _archive(
             ("2030-04-15", "Перевод", _DIV, "10.23"),
             ("2031-01-12", "НДФЛ", _TAX + " по переводу trn_no=1234", "-7"),
@@ -124,6 +132,8 @@ def test_pdf_and_archive_scope(setup, monkeypatch, database):
 
         assert debit(date(2030, 12, 31)) is None
         assert debit(date(2031, 1, 12)) == "7,00 ₽"
+        assert not any(r["code"] == "agent_credit" for r in export_rows(s, date(2031, 1, 31)))
+        assert any(r["code"] == "agent_credit" for r in export_rows(s, date(2031, 2, 1)))
 
 
 def test_manual_document_disagreement_visible_in_export(setup, database):
@@ -153,7 +163,7 @@ def test_cross_year_receipt_and_bank_status(setup, database):
             s,
             account_id=iis,
             tax_year=2030,
-            benefit_type="private_type",
+            benefit_type="type_a",
             status="received",
             amount="20",
             received_at=posted,
@@ -235,6 +245,24 @@ def test_cross_year_receipt_and_bank_status(setup, database):
             r["code"].startswith("benefit_received") for r in export_rows(s, date(2030, 12, 31))
         )
         assert s.scalar(select(func.count()).select_from(IncomeEntry)) == 1
+        second = create_reporting_month(s, year=2031, month=2, snapshot_date=date(2031, 2, 28))
+        s.add(
+            IncomeEntry(
+                reporting_month_id=second.id,
+                income_type="other",
+                name=income.name,
+                gross_amount_kopecks=2000,
+                tax_amount_kopecks=0,
+                net_amount_kopecks=2000,
+                received_at=date(2031, 2, 2),
+            )
+        )
+        s.commit()
+        assert [r["state"] for r in checks()] == ["incomparable", "incomparable"]
+        assert [r["state"] for r in export_rows(s, posted) if r["code"].startswith("benefit_")] == [
+            "match",
+            "match",
+        ]
     totals = client.get("/api/tax-iis-planner?tax_year=2031").json()["iis_accounts"][0]
     old, new = totals["tax_benefits_by_tax_year"]
     assert (
@@ -291,7 +319,9 @@ def test_no_tax_from_net_or_technically_zero_amount():
     assert _tax("Не удержан налог 5 руб.") is None
     assert _tax("(Удержан налог 0 руб.)") == 0
     for held, state in [(None, "missing"), (0, "match"), (500, "different")]:
-        row = _payout({"coupon": [(day, 10, held)]}, date.max, "coupon", "Купон", [(day, 10, 0)])
+        row = _payout(
+            {"coupon": [(day, 10, held, 7)]}, date.max, "coupon", "Купон", [(day, 10, 0)], [7]
+        )
         assert row.state == state
 
 
@@ -324,12 +354,118 @@ def test_broker_scope_and_months_must_agree():
         ),
         "dividends": [[1, 100]],
     }
-    xml = {"amounts": {"withheld": 20}}
+    xml = {"amounts": {"withheld": 20, "securities_income": 200}}
 
     def statuses(ambiguous=False):
-        return [r.state for r in _agent(pdf, xml, [proof], None, False, ambiguous=ambiguous)]
+        return {r.code: r.state for r in _agent(pdf, xml, [proof], [], False, ambiguous=ambiguous)}
 
-    assert statuses() == ["match", "match", "match"]
-    assert statuses(True)[1] == "incomparable"
+    assert statuses() == {
+        "agent_securities_income": "match",
+        "agent_dividends": "match",
+        "agent_withheld": "incomparable",
+        "agent_credit": "match",
+    }
+    assert statuses(True)["agent_securities_income"] == "incomparable"
+    assert statuses(True)["agent_withheld"] == "incomparable"
     pdf["dividends"] = [[2, 100]]
-    assert statuses()[0:2] == ["incomparable", "missing"]
+    assert statuses()["agent_dividends"] == "incomparable"
+    assert statuses()["agent_withheld"] == "missing"
+    pdf["dividends"] = [[1, 100]]
+    proof.dividends = [(day, 50, 5), (day, 40, 5)]
+    assert statuses()["agent_dividends"] == "incomparable"
+    xml["amounts"]["withheld"] -= 3
+    proof.dividends = [(day, 87, 13)]
+    assert statuses()["agent_withheld"] == "incomparable"
+    pdf["amounts"]["unwithheld"] = 1
+    assert statuses()["agent_credit"] == "incomparable"
+
+
+def test_check_tax_and_instrument_for_each_payment():
+    day = date(2030, 2, 4)
+    rows = [(day, 50, 10), (day, 50, 20)]
+
+    def check(applied, ids):
+        return _payout({"dividend": applied}, date.max, "dividend", "Дивиденды", rows, ids)
+
+    actuals = [(day, 50, 10, 1), (day, 50, 20, 2)]
+    assert check(actuals[::-1], [1, 2]).state == "match"
+    assert check(actuals, [2, 1]).state != "match"
+    assert check(actuals, [1, 3]).state != "match"
+    assert check(actuals, [None, 2]).state != "match"
+    assert check([(day, 50, 11, 1), (day, 50, 19, 2)], [1, 2]).state != "match"
+
+
+def test_scope_validation_for_both_endpoints(setup):
+    client, brokerage, iis = setup
+    broker = report(client, brokerage, 2030)
+    personal = report(client, iis, 2030)
+    for code, valid, wrong, expected in (
+        ("1544", personal, broker, "account"),
+        ("1530", broker, personal, "agent"),
+    ):
+        xml = coded_report(code)
+        preview = upload(client, valid, xml)
+        assert preview["document"]["scope"] == expected
+        for token in (None, preview["token"]):
+            assert upload(client, wrong, xml, token, 422)["error"]["code"] == "annual_tax_xml_scope"
+        upload(client, valid, xml, preview["token"])
+        current = report(client, valid["account_id"], 2030)["annual"]
+        assert current["checks"][0]["scope"] == expected
+        assert current["documents"][0]["notice"] == preview["notice"]
+
+
+def test_two_archive_contracts_have_independent_chains(setup, database):
+    client, broker, _ = setup
+    view = report(client, broker, 2030)
+    xml = coded_report("1530")
+    one = _archive(("2030-04-15", "Перевод", _DIV, "10.23"), ("2031-01-07", "НДФЛ", _TAX, "-4"))
+    two = _archive(("2031-01-08", "НДФЛ", _TAX, "-3")).replace(b"1234567-000", b"7654321-000")
+    ids = []
+    for data in (xml, one, two):
+        item = upload(client, view, data)
+        assert item["previous_id"] is None
+        ids.append(upload(client, view, data, item["token"])["id"])
+        assert upload(client, view, data)["duplicate"]
+    assert len(report(client, broker, 2030)["annual"]["documents"]) == 3
+    with database.session_factory() as session:
+
+        def amount(when):
+            return next(
+                r["record_kopecks"] for r in export_rows(session, when) if r["code"] == "tax_debits"
+            )
+
+        assert amount(date(2031, 1, 7)) == 400
+        assert amount(date(2031, 1, 8)) == 700
+    corrected = two.replace(b'volume="-3"', b'volume="-5"')
+    preview = upload(client, view, corrected)
+    assert not preview["duplicate"] and preview["previous_id"] == ids[2]
+    upload(client, view, corrected, preview["token"])
+    fields = {key: view[key] for key in ("account_id", "tax_year", "scope")}
+    assert client.post(URL + "/withdraw", json={**fields, "previous_id": ids[1]}).status_code == 200
+    current = report(client, broker, 2030)["annual"]
+    assert len(current["documents"]) == 2
+    assert current["checks"][0]["record_kopecks"] == 500
+
+
+def test_partial_year_cannot_use_future_annual_total_or_undated_plan(setup, database, monkeypatch):
+    client, broker, iis = setup
+    xml = coded_report("1530")
+    view = report(client, broker, 2030)
+    upload(client, view, xml, upload(client, view, xml)["token"])
+    with database.session_factory() as s:
+        create_tax_benefit(
+            s, account_id=iis, tax_year=2030, benefit_type="type_a", status="planned", amount="12"
+        )
+        monkeypatch.setattr(
+            "hermes_finance.services.tax_year_review._book",
+            lambda *_: {(iis, 2030): StatementYear(deposits=[2000])},
+        )
+        rows = export_rows(s, date(2030, 6, 30))
+        assert [
+            (r["code"], r["record_kopecks"], r["document_kopecks"], r["state"]) for r in rows
+        ] == [("contribution", None, 2000, "incomparable")]
+        doc = s.scalar(select(AnnualTaxFact))
+        doc.recorded_at = datetime(2031, 1, 8, tzinfo=UTC)
+        s.commit()
+        assert not any(r["code"] == "tax_debits" for r in export_rows(s, date(2031, 1, 7)))
+        assert any(r["code"] == "tax_debits" for r in export_rows(s, date(2031, 1, 8)))

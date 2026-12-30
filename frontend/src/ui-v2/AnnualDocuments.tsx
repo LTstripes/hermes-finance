@@ -19,7 +19,9 @@ export const labels = {
 
 function title(doc: AnnualDocument, report: AnnualReport) {
   if (doc.format === "alfa_archive")
-    return `Архивная выписка · ${doc.year} · для общей сверки Альфы`;
+    return `Архивная выписка${doc.id ? ` №${doc.id}` : ""} · ${doc.year} · для общей сверки Альфы`;
+  if (doc.format === "alfa_xml" && doc.scope === "agent")
+    return `Отчёт Альфы · ${doc.year} · по всем договорам вне ИИС`;
   return doc.format === "alfa_pdf"
     ? `Общая справка Альфы · ${doc.year} · по всем счетам`
     : `Отчёт Альфы · ${doc.year} · ${report.account_name} №${report.account_id}`;
@@ -28,6 +30,8 @@ function title(doc: AnnualDocument, report: AnnualReport) {
 function consent(doc: AnnualDocument, report: AnnualReport) {
   switch (doc.format) {
     case "alfa_xml":
+      if (doc.scope === "agent")
+        return `Подтверждаю сводный отчёт Альфы за ${doc.year} год по всем договорам вне ИИС`;
       return `Подтверждаю, что отчёт за ${doc.year} год относится к счёту «${report.account_name}» №${report.account_id}`;
     case "alfa_pdf":
       return `Подтверждаю справку Альфы за ${doc.year} год по налоговому агенту в целом, без отнесения суммы к отдельному счёту`;
@@ -81,7 +85,7 @@ export function AnnualChecks({
               <tr>
                 <th scope="col">Показатель</th>
                 <th scope="col">Документ</th>
-                <th scope="col">Запись Hermes</th>
+                <th scope="col">С чем сверяем</th>
                 <th scope="col">Сверка</th>
               </tr>
             </thead>
@@ -90,16 +94,19 @@ export function AnnualChecks({
                 <tr key={row.code}>
                   <th scope="row">
                     {row.label}
-                    {row.scope === "agent" && <small>По всему налоговому агенту</small>}
+                    {row.scope === "agent" && <small>Сводно по Альфе</small>}
                     <details>
                       <summary>Источники</summary>
                       <p>{row.source}</p>
-                      <p>{row.target}</p>
+                      {row.scope !== "agent" && <p>{row.target}</p>}
                       {row.state === "match" && <p>{row.reason}</p>}
                     </details>
                   </th>
                   <td>{row.document ?? "—"}</td>
-                  <td>{row.record ?? "—"}</td>
+                  <td>
+                    {row.record ?? "—"}
+                    {row.scope === "agent" && <small>{row.target}</small>}
+                  </td>
                   <td data-state={row.state}>
                     <strong>{labels[row.state]}</strong>
                     {row.state !== "match" && <small>{row.reason}</small>}
@@ -116,6 +123,8 @@ export function AnnualChecks({
             {title(doc, report)}
             {doc.versions > 1 && ` · версий ${doc.versions}`}
           </summary>
+          {doc.notice && <p className={styles.nonAggregateNote}>{doc.notice}</p>}
+          {doc.issued_on && <p>Дата справки · {doc.issued_on.split("-").reverse().join(".")}</p>}
           <Values doc={doc} />
           {!!doc.history?.length && (
             <details className={styles.annualMore}>
@@ -150,7 +159,7 @@ export function AnnualChecks({
       <p className={styles.nonAggregateNote}>
         {report.account_type === "iis"
           ? "Загрузи годовой XML по ИИС. Для общей справки Альфы выбери брокерский счёт."
-          : "Загрузи годовой XML по счёту или общую справку Альфы в PDF. Для сверки общей справки можно добавить XML архивного счёта без изменения портфеля."}{" "}
+          : "Загрузи сводный XML Альфы по операциям вне ИИС и общую справку в PDF. Выписки архивных договоров можно добавить отдельно. Они не изменят портфель."}{" "}
         По одному файлу до 4 МБ.
       </p>
     </>
@@ -170,6 +179,8 @@ function message(error: unknown) {
     switch (error.code) {
       case "annual_tax_wrong_year":
         return "Год в документе отличается от выбранного. Проверь год сверки.";
+      case "annual_tax_xml_scope":
+        return "Отчёт относится к другому виду счёта. Для сводного XML выбери брокерский счёт, для отчёта ИИС — свой ИИС.";
       case "annual_tax_pdf_brokerage":
         return "Для справки PDF выбери брокерский счёт.";
       case "annual_tax_archive_scope":
@@ -260,7 +271,10 @@ export function AnnualImport({
         return;
       }
       const current = latest.annual?.documents.find(
-        (doc) => doc.format === preview.document.format && doc.year === report.tax_year,
+        (doc) =>
+          doc.format === preview.document.format &&
+          doc.year === report.tax_year &&
+          (doc.id === id || doc.history?.some((v) => v.id === id)),
       );
       if (!current) throw new Error();
       finish(

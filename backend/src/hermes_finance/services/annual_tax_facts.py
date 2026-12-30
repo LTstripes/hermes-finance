@@ -179,17 +179,19 @@ def _scope(session, account_id, year):
     )
 
 
-def _versions(session, report):
+def _versions(session, report, as_of=date.max):
     lines = defaultdict(list)
     for fact in session.scalars(
         select(AnnualTaxFact)
         .where(
             AnnualTaxFact.account_id == report.account_id,
             AnnualTaxFact.tax_year == report.tax_year,
-            AnnualTaxFact.line_key.not_in(tax_documents.KEYS.values()),
+            ~tax_documents.automatic_line(),
         )
         .order_by(AnnualTaxFact.id)
     ):
+        if fact.recorded_at.date() > as_of:
+            continue
         lines[fact.line_key].append(
             Version(id=fact.id, document=Document.model_validate_json(fact.document_json))
         )
@@ -498,6 +500,7 @@ def _payments(session, report, *, annual_payments=None):
                     flow.event_date,
                     flow.net_amount_kopecks,
                     tax if pdf_identity or xml_identity else None,
+                    flow.instrument_id,
                 )
             )
         # SQLite can reuse deleted ICF ids. A standalone manual ICF has no durable generation.

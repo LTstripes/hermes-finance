@@ -636,10 +636,21 @@ def test_pair_preserves_annual_tax_checks_with_local_refs_only(db, monkeypatch):
         AiFinancialReviewValidationError,
         validate_ai_financial_review,
     )
+    from hermes_finance.services.iis import create_iis_contribution, create_tax_benefit
 
     with TestClient(create_app(db)) as client:
         ids = _seed_history(client)
         with db.session_factory() as session:
+            create_iis_contribution(session, account_id=ids["iis"], tax_year=2026, amount="900")
+            create_tax_benefit(
+                session,
+                account_id=ids["iis"],
+                tax_year=2025,
+                benefit_type="type_a",
+                amount="100",
+                status="received",
+                received_at=date(2026, 5, 1),
+            )
             named_upload(session, csv_file(bank_row(amount="42")))
             session.commit()
 
@@ -655,6 +666,8 @@ def test_pair_preserves_annual_tax_checks_with_local_refs_only(db, monkeypatch):
                 "target": "Вычет",
                 "document": "0 ₽",
                 "record": "0 ₽",
+                "document_kopecks": 0,
+                "record_kopecks": 0,
                 "state": "match",
                 "reason": "Сумма совпала",
                 "file": "private-original.pdf",
@@ -662,7 +675,13 @@ def test_pair_preserves_annual_tax_checks_with_local_refs_only(db, monkeypatch):
             }
             return [
                 base,
-                base | {"tax_year": 2026, "state": "missing", "document": None},
+                base
+                | {
+                    "tax_year": 2026,
+                    "state": "missing",
+                    "document": None,
+                    "document_kopecks": None,
+                },
                 base
                 | {
                     "account_type": "brokerage",
@@ -671,6 +690,7 @@ def test_pair_preserves_annual_tax_checks_with_local_refs_only(db, monkeypatch):
                     "code": "withheld",
                     "state": "incomparable",
                     "record": None,
+                    "record_kopecks": None,
                 },
             ]
 
@@ -684,7 +704,14 @@ def test_pair_preserves_annual_tax_checks_with_local_refs_only(db, monkeypatch):
     assert "private-" not in str(data) and "account_id" not in str(data)
     assert all("scope=agent" in report["reading_notes"]["guide"] for report in (full, brief))
     first, second, combined = data
+    assert first["document_kopecks"] == first["record_kopecks"] == 0
+    assert second["document_kopecks"] is combined["record_kopecks"] is None
+    assert all(
+        "tax_year_review нельзя складывать" in x["reading_notes"]["guide"] for x in (full, brief)
+    )
     account = full["sections"]["iis_and_tax"]["data"]["iis_accounts"][0]
+    assert [c["tax_year"] for c in account["contributions_by_tax_year"]] == [2025]
+    assert account["tax_benefits"]["received"]["amount"] == "52000.00"
     assert first["account_ref"] == second["account_ref"] == account["account_ref"]
     assert combined["account_ref"] != first["account_ref"] and combined["scope"] == "agent"
     assert first["tax_year"] == 2025 and first["document"] == first["record"] == "0 ₽"
