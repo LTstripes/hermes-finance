@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
-import { Link, type LinkProps, useLocation, useSearchParams } from "react-router";
+import { useEffect, useLayoutEffect, useRef } from "react";
+import { Link, type LinkProps, useLocation, useNavigate, useSearchParams } from "react-router";
 import { listDeposits } from "../../api/deposits";
 import { listInstruments } from "../../api/instruments";
 import type { InvestmentPosition, InvestmentWindow } from "../../api/investmentResults";
@@ -10,7 +10,7 @@ import { SidePanel } from "../../components/ui/SidePanel";
 import { formatDate, formatPercent, pluralRu } from "../../lib/format";
 import { toKopecks } from "../../lib/money";
 import { queryKeys } from "../../queryClient";
-import { rememberInstrumentScroll } from "../instrumentScroll";
+import { followInstrumentRow, rememberInstrumentScroll } from "../instrumentScroll";
 import sheet from "../ReportSheet.module.css";
 import { executionCheckNote, positionRateMetric, positionRatePeriod } from "../returns/cards";
 import { type HoldingInstrument, holdingsQuery } from "../returns/holdings";
@@ -27,7 +27,7 @@ import { classNames, colors, kopecks, resultLabel } from "./investmentPresentati
 import styles from "./Portfolio.module.css";
 import { ResultControls } from "./ResultControls";
 import { priceExplanation, ResultValue, shortPeriodWarning } from "./ResultFigures";
-import { orderParams, type ResultOrder, selectResults } from "./resultTable";
+import { orderParams, pageForIndex, type ResultOrder, selectResults } from "./resultTable";
 
 type Snapshot = {
   month: ReportingMonth;
@@ -307,6 +307,17 @@ export function ResultInstruments({
     catalogue.isEnabled && catalogue.isSuccess ? catalogue.data : [],
   );
   const { current, selected, order, ascending } = table;
+  const navigate = useNavigate();
+  const dependsOnQuote = order === "rate" || order === "value";
+  const ordering = searching || (dependsOnQuote && loading);
+  useLayoutEffect(() => {
+    if (ordering || !dependsOnQuote) return;
+    const path = location.pathname + location.search + location.hash;
+    const next = followInstrumentRow(path, (id) =>
+      pageForIndex(selected.findIndex(({ group }) => `result-row-${group.id}` === id)),
+    );
+    if (next) navigate(next, { replace: true, preventScrollReset: true });
+  }, [ordering, dependsOnQuote, location, selected, navigate]);
   const focusId = current && `result-row-${current.group.id}`;
   function cardLink(isin: string, scope?: string): LinkProps {
     const list = new URLSearchParams(params);
@@ -467,7 +478,7 @@ export function ResultInstruments({
         id="result-table"
         ref={section}
         tabIndex={-1}
-        aria-busy={searching}
+        aria-busy={ordering}
         aria-label="Активы и выплаты"
       >
         <ResultControls table={table} change={change} searching={searching} />

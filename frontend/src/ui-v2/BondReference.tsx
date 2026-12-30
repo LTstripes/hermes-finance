@@ -25,6 +25,7 @@ import {
 import layout from "./BondReference.module.css";
 import styles from "./OwnerReference.module.css";
 import { useNearViewport } from "./useNearViewport";
+import { useReturnsInvalidated } from "./returns/useReturnsInvalidated";
 
 const url = "/api/owner-reference/bonds";
 
@@ -52,8 +53,10 @@ export function BondReference({
   if (monthId) params.set("month_id", String(monthId));
   if (isin) params.set("isin", isin);
   addThreshold(params, threshold);
+  const queryKey = ["bond-reference", monthId, isin, threshold];
+  const invalidated = useReturnsInvalidated(queryKey);
   const query = useQuery<Coverage>({
-    queryKey: ["bond-reference", monthId, isin, threshold],
+    queryKey,
     enabled: !isin || near || open,
     placeholderData: (prior, old) =>
       old?.queryKey[1] === monthId && old?.queryKey[2] === isin ? prior : undefined,
@@ -75,7 +78,7 @@ export function BondReference({
   const busy = editing || proofPending;
   const [message, setMessage] = useState("");
   const [selected, setSelected] = useState("");
-  const data = query.data;
+  const data = isin && invalidated ? undefined : query.data;
   const rows = useMemo(() => data?.records?.map(bondRow) ?? [], [data]);
   const issues = rows.filter((row) => row.card.isin).length;
   const ready = !query.isPlaceholderData && !query.isError;

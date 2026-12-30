@@ -2582,6 +2582,32 @@ test.each(["scroll", "open"])(
   },
 );
 
+test("hides an invalidated bond date while the replacement read is pending", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryKey = ["bond-reference", undefined, referenceIsin, ""];
+  client.setQueryData(queryKey, { ...bondCoverage("Архив"), as_of: "2028-01-31" });
+  await client.invalidateQueries({ queryKey, refetchType: "none" });
+  let finish!: (value: Response) => void;
+  const pending = new Promise<Response>((resolve) => {
+    finish = resolve;
+  });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => {
+      if (path === instrumentEndpoint)
+        return response({ ...instrumentCardFixture(), kind: "bond" });
+      if (path === `${bondEndpoint}?isin=${referenceIsin}`) return pending;
+      throw new Error(path);
+    }),
+  );
+  setup(referenceRoute, client);
+  fireEvent.click(await screen.findByText("Карточка облигации"));
+  expect(screen.queryByText(/31.01.2028/)).toBeNull();
+  expect(await screen.findByText("Загружаю облигации…")).toBeVisible();
+  await act(async () => finish(response(bondCoverage("Обновлена"))));
+  expect(await screen.findByText(/^Карточка облигации ·/)).toBeVisible();
+});
+
 test.each(["confirmed", "lost response", "server failure"])(
   "keeps the instrument and bond form on apply with %s",
   async (outcome) => {

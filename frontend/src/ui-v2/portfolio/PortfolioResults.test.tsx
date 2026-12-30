@@ -20,6 +20,7 @@ import {
   pagedResults,
 } from "../../test/investmentResultsFixture";
 import { availableReserve } from "../availableReserve";
+import { rememberInstrumentScroll } from "../instrumentScroll";
 import { m } from "../returns/fixtures";
 import { holdingsQuery, type InvestmentHoldings } from "../returns/holdings";
 import { UiV2ReturnsEntry } from "../UiV2Entry";
@@ -225,6 +226,27 @@ it("starts the monthly chart without waiting for the period and defers unverifie
   await screen.findByRole("group", { name: "Результат по месяцам" });
   expect(reads.filter((path) => path.includes("/monthly?"))).toHaveLength(1);
   expect(reads.some((path) => path.includes("/returns/overall"))).toBe(false);
+});
+
+it("leaves both pending reads when entering the calendar from the default route", async () => {
+  const { client, reads } = setupApi();
+  const fetchApi = globalThis.fetch;
+  const signals: AbortSignal[] = [];
+  const hold = deferred();
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).includes("investment-results") && init?.signal) {
+      signals.push(init.signal);
+      await hold.promise;
+    }
+    return fetchApi(input, init);
+  });
+  mountResults("/v2/returns", client);
+  await vi.waitFor(() => expect(signals).toHaveLength(2));
+  await userEvent.click(await screen.findByRole("link", { name: /Год по выпискам/ }));
+  await vi.waitFor(() => expect(reads.some((r) => r.includes("statement-periods?"))).toBe(true));
+  expect(signals.every((s) => s.aborted)).toBe(true);
+  expect(reads.some((r) => r.includes("returns/overall"))).toBe(false);
+  await act(async () => hold.resolve());
 });
 
 it("keeps totals readable without drawing zeros or gaps until the chart succeeds", async () => {
@@ -935,6 +957,40 @@ it("matches observed dates and account identity independently and hides invalida
     client.invalidateQueries({ queryKey: holdingsQuery.queryKey, refetchType: "none" }),
   );
   expect(table).not.toHaveTextContent(/Стоимость|Годовых|XIRR/);
+});
+
+it("follows the saved paper to its new page after delayed rate sorting", async () => {
+  const { client } = setupApi(pagedResults);
+  const fetchApi = globalThis.fetch;
+  const hold = deferred();
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).includes("/holdings")) {
+      await hold.promise;
+      return Response.json(observedHoldings());
+    }
+    return fetchApi(input, init);
+  });
+  const path = "/v2/returns?view=results&month=11&months=12&order=rate&page=2";
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+      unobserve() {}
+    },
+  );
+  const focusId = "result-row-isin:RU000SYN0003";
+  const here = location.href;
+  history.replaceState(null, "", `${path}&instrument=isin%3ARU000SYN0003`);
+  rememberInstrumentScroll(undefined, { path, focusId });
+  history.replaceState(null, "", here);
+  mountResults(path, client);
+  await screen.findByRole("table", { name: "Результат по инструментам" });
+  expect(screen.getByTestId("location")).toHaveTextContent("page=2");
+  await act(async () => hold.resolve());
+  await vi.waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("page=1"));
+  expect(document.getElementById(focusId)).toHaveFocus();
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 it("includes hidden instruments when sorting the entire result by observed XIRR", async () => {

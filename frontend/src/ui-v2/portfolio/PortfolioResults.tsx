@@ -43,10 +43,9 @@ function SelectedResults({ month, read }: { month: ReportingMonth; read: Read })
   const filtered = Boolean(asset || account);
   const validAccount = !account || !!available?.accounts?.some((a) => a.id === account);
   const detail = investmentResultsQuery(selection);
-  const calendarOpen = params.get("statement_year") === "1";
   const query = useQuery({
     ...detail,
-    enabled: !calendarOpen && filtered && !!available && validAccount,
+    enabled: filtered && !!available && validAccount,
   });
   // Bars need the closed reports and validated selection. Rates still need
   // the actual position scopes and valuation dates returned by the server.
@@ -54,7 +53,7 @@ function SelectedResults({ month, read }: { month: ReportingMonth; read: Read })
     selection,
     month,
     reports,
-    !calendarOpen && !invalid && validAccount && !unfiltered.isError,
+    !invalid && validAccount && !unfiltered.isError,
   );
   const filteredStale = useReturnsInvalidated(detail.queryKey);
   const window = filtered
@@ -93,20 +92,9 @@ function SelectedResults({ month, read }: { month: ReportingMonth; read: Read })
   };
   const update = (name: string, value: string) =>
     change({ [name]: value, instrument: null, page: null }, false);
-  const regular = new URLSearchParams(params);
-  regular.delete("statement_year");
-  const calendar = new URLSearchParams(regular);
+  const calendar = new URLSearchParams(params);
+  calendar.set("view", "results");
   calendar.set("statement_year", "1");
-  if (calendarOpen)
-    return (
-      <UiV2Shell active="returns" header={<PortfolioTitle month={month} months={reports} />}>
-        <StatementCalendar
-          key={month.id}
-          end={lastDayOfMonth(month.year, month.month)}
-          back={`${pathname}?${regular}`}
-        />
-      </UiV2Shell>
-    );
   return (
     <UiV2Shell
       active="returns"
@@ -224,7 +212,21 @@ function SelectedResults({ month, read }: { month: ReportingMonth; read: Read })
 
 export default function PortfolioResults({ read }: { read: Read }) {
   const [params] = useSearchParams();
-  const { query, month } = read;
+  const { pathname } = useLocation();
+  const { query, month, reports } = read;
+  if (month && !query.isError && params.get("statement_year") === "1") {
+    const regular = new URLSearchParams(params);
+    regular.delete("statement_year");
+    return (
+      <UiV2Shell active="returns" header={<PortfolioTitle month={month} months={reports} />}>
+        <StatementCalendar
+          key={month.id}
+          end={lastDayOfMonth(month.year, month.month)}
+          back={`${pathname}?${regular}`}
+        />
+      </UiV2Shell>
+    );
+  }
   if (month && !query.isError) return <SelectedResults key={month.id} month={month} read={read} />;
   return (
     <UiV2Shell active="returns" busy={query.isFetching} header={<h1>Портфель</h1>}>
