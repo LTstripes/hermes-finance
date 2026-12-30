@@ -33,7 +33,6 @@ from hermes_finance.services.source_money_classifications import (
     _linked_purchase_nkd,
     source_reference,
 )
-from hermes_finance.services.source_monthly_returns import _money
 from hermes_finance.services.source_trade_identity import (
     deferred_trade,
     repo_return_identities,
@@ -273,6 +272,7 @@ def payout_attribution(
     raw=None,
     views=None,
     historical_evidence=None,
+    historical_matches=None,
     canonical_matches=None,
     analytical_payouts=None,
     overlap_index=None,
@@ -290,19 +290,37 @@ def payout_attribution(
         and raw is not None
     )
     if historical_evidence and check_receipt:
+        from hermes_finance.services.mybroker_import import import_scope_key
         from hermes_finance.services.source_return_evidence import effective_historical_payout
 
-        proven, conflict = effective_historical_payout(
-            session,
-            views,
-            view,
-            raw,
-            saved,
-            resolver,
-            historical_evidence,
-            allow_multiple=analytical_payouts is not None,
-            overlap_index=overlap_index,
+        # PayoutReadInputs owns these exact rows, views and resolver during the
+        # event/income pair. Only the historical check is independent of the
+        # growing identities map. Re-evaluate all text attribution below.
+        multiple = analytical_payouts is not None
+        key = (
+            id(view),
+            id(raw),
+            id(saved),
+            id(historical_evidence),
+            multiple,
+            import_scope_key(session),
         )
+        if historical_matches is not None and key in historical_matches:
+            proven, conflict = historical_matches[key]
+        else:
+            proven, conflict = effective_historical_payout(
+                session,
+                views,
+                view,
+                raw,
+                saved,
+                resolver,
+                historical_evidence,
+                allow_multiple=multiple,
+                overlap_index=overlap_index,
+            )
+            if historical_matches is not None:
+                historical_matches[key] = proven, conflict
         if conflict:
             return None, "current_source_proof", ("source_payout_evidence_conflict",)
         if proven is not None:
@@ -652,6 +670,7 @@ def read_events(
         _attribute_reader,
         _bond_total_basis,
         _face_signature,
+        _instrument_money,
         _minor,
         _native_total_basis,
         _trade_cash_total,
@@ -701,7 +720,7 @@ def read_events(
         local = []
         validated_refs = set()
         try:
-            for key, flow in _money(session, view, None, local, payout_groups=payout_groups):
+            for key, flow in _instrument_money(session, view, local, payout_groups=payout_groups):
                 ref = flow.source_references[0]
                 validated_refs.add(ref)
                 row = saved[ref]
@@ -715,6 +734,7 @@ def read_events(
                         raw=raw[ref],
                         views=views,
                         historical_evidence=historical_evidence,
+                        historical_matches=payout_inputs.historical_matches,
                         canonical_matches=payout_groups,
                         overlap_index=overlap_index,
                         attribute_reader=attribute_reader,
@@ -1727,6 +1747,7 @@ def analyse(views, isin, kind, start, end, events, references, gaps, *, reviewed
 
 def reconcile_account(session, views, start, end, analyses, events, *, filtered=False):
     """Compare account growth with instrument P; never distribute the residual."""
+    from hermes_finance.services.source_instrument_returns import _instrument_money
     from hermes_finance.services.source_monthly_returns import _saved_totals
 
     endpoints = [set(), set()]
@@ -1748,7 +1769,7 @@ def reconcile_account(session, views, start, end, analyses, events, *, filtered=
     local_gaps = []
     for view in views:
         try:
-            for key, flow in _money(session, view, None, local_gaps):
+            for key, flow in _instrument_money(session, view, local_gaps):
                 if start < flow.event_date <= end:
                     flows[key].append(flow)
         except (MyBrokerError, ValueError, TypeError, KeyError, ArithmeticError):

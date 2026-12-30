@@ -13,6 +13,29 @@ from hermes_finance.services.mybroker_money_candidates import _original_equal
 from hermes_finance.statement_import.mybroker import digest
 
 
+def _private_document_cache(session, view):
+    """Only the snapshot's private read-only document can skip another full scan.
+
+    Instrument builders add fields to a shallow view. Mutable selections and
+    consumer copies must still verify their own document even with the same SHA.
+    """
+    from hermes_finance.services.source_monthly_returns import (
+        _SOURCE_READ_VIEWS,
+        _SOURCE_SCOPE_READS,
+    )
+
+    original = session.info.get(_SOURCE_READ_VIEWS, {}).get(view.get("id"))
+    if (
+        original is not None
+        and original["document"] is view["document"]
+        and original["document_sha256"] == view["document_sha256"]
+        and original["covered_from"] == view["covered_from"]
+        and original["covered_to"] == view["covered_to"]
+    ):
+        return session.info.get(_SOURCE_SCOPE_READS)
+    return None
+
+
 def bound_import(session, view):
     from hermes_finance.services.returns_read_inputs import normalized_import, source_import
 
@@ -24,12 +47,17 @@ def bound_import(session, view):
         source.parser_version != document["parser"]
         or str(source.covered_from) != view["covered_from"]
         or str(source.covered_to) != view["covered_to"]
-        # S1 enriches parsed facts with account/cash linkage. Compare the frozen
-        # parser facts, as other exact-original readers do, rather than that enrichment.
-        or not _original_equal(document, normalized_import(session, source))
     ):
         return None
-    return source
+    # S1 enriches parsed facts with account/cash linkage. Compare the frozen
+    # parser facts, as other exact-original readers do, rather than that enrichment.
+    cache = _private_document_cache(session, view)
+    if cache is None:
+        return source if _original_equal(document, normalized_import(session, source)) else None
+    key = ("returns_original_equal", view["id"], source.id, source.normalized_json)
+    if key not in cache:
+        cache[key] = _original_equal(document, normalized_import(session, source))
+    return source if cache[key] else None
 
 
 def effective_bonus(session, source, row):
@@ -510,6 +538,7 @@ class PayoutReadInputs:
         self.resolver = MoneyInstrumentResolver(session)
         self.groups = canonical_payout_groups(session, views, self.resolver)
         self.overlap = overlapping_payout_index(views)
+        self.historical_matches = {}
         self.raw = {
             id(view): {
                 source_reference(view["id"], row): row for row in view["document"].get("money", [])

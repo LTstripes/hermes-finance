@@ -26,6 +26,7 @@ from hermes_finance.domain.instrument_return import (
 from hermes_finance.persistence import Instrument
 from hermes_finance.services import broker_trade_money
 from hermes_finance.services.broker_statement_provisional import _minor
+from hermes_finance.services.mybroker_import import import_scope_key
 from hermes_finance.services.source_money_classifications import source_reference
 from hermes_finance.services.source_monthly_returns import (
     _SOURCE_SCOPE_READS,
@@ -292,6 +293,31 @@ def _identities(views):
     return result
 
 
+def _instrument_money(session, view, gaps, *, payout_groups=None):
+    """Borrow frozen flows and gaps for one private document and exact Money scope."""
+    from hermes_finance.services.source_return_evidence import _private_document_cache
+
+    cache = _private_document_cache(session, view)
+    if cache is None:
+        return _money(session, view, None, gaps, payout_groups=payout_groups)
+    # Reconciliation requests ungrouped flows for each period. _read_money
+    # only consults (payout_groups or {}).get(reference), so an empty group
+    # map is exactly the ungrouped case. Never share nonempty groups with it.
+    key = (
+        "instrument_money",
+        view["id"],
+        digest(payout_groups) if payout_groups else None,
+        import_scope_key(session),
+    )
+    if key not in cache:
+        local = []
+        rows = _money(session, view, None, local, payout_groups=payout_groups)
+        cache[key] = tuple(rows), tuple(local)
+    rows, local = cache[key]
+    gaps.extend(local)
+    return rows
+
+
 def _income(
     session,
     views,
@@ -344,7 +370,9 @@ def _income(
         raw = payout_inputs.raw[id(view)]
         local_gaps = []
         try:
-            for key, flow in _money(session, view, None, local_gaps, payout_groups=payout_groups):
+            for key, flow in _instrument_money(
+                session, view, local_gaps, payout_groups=payout_groups
+            ):
                 narrative = saved[flow.source_references[0]]
                 isin, basis, reasons = payout_attribution(
                     narrative,
@@ -355,6 +383,7 @@ def _income(
                     raw=raw[flow.source_references[0]],
                     views=views,
                     historical_evidence=historical_evidence,
+                    historical_matches=payout_inputs.historical_matches,
                     canonical_matches=payout_groups,
                     overlap_index=overlap_index,
                     attribute_reader=attribute_reader,
