@@ -869,32 +869,59 @@ def read_home_securities(session):
 
 def read_investment_holdings(session):
     """Observed values and native account XIRRs, independent of the result window."""
-    view = _clean_overview_projection(session, False, False, securities_only=True)
-    fields = ("scope", "canonical_account_id", "valuation_date", "current_value", "xirr")
+    from hermes_finance.services.clean_instrument_return import _read_holding_accounts
+    from hermes_finance.services.position_results import aggregate_current_value
+
+    with source_read_snapshot(session):
+        clean = _read_holding_accounts(session)
+        indexed, conflicts, inventory_gaps = _overview_inventory(
+            session, clean, _home_source_components(session)
+        )
+        grouped = defaultdict(list)
+        for account in clean["accounts"]:
+            scope = account["scope"]
+            if scope in indexed:
+                for item in account["result"]["instruments"]:
+                    grouped[item["isin"]].append((scope, item))
+        instruments = []
+        for isin, rows in sorted(grouped.items()):
+            accounts = [
+                {
+                    "scope": scope,
+                    "canonical_account_id": indexed[scope]["account_link"]["financial_account_id"],
+                    "valuation_date": item["valuation_date"],
+                    "current_value": returns_view._clean_metric(item["current_value"]),
+                    "xirr": item["xirr"],
+                }
+                for scope, item in rows
+            ]
+            value = aggregate_current_value(
+                [item for _, item in rows],
+                identity_conflict=_position_identity_conflict(accounts, conflicts),
+            )
+            if reason := inventory_gaps.get(isin):
+                value = _withheld_value(value, reason)
+            instruments.append(
+                {"isin": isin, "accounts": accounts, "aggregate": {"current_value": value}}
+            )
+        return {"contract_version": "investment_holdings_v1", "instruments": instruments}
+
+
+def _withheld_value(metric, reason):
     return {
-        "contract_version": "investment_holdings_v1",
-        "instruments": [
-            {
-                "isin": row["isin"],
-                "accounts": [{k: account[k] for k in fields} for account in row["accounts"]],
-                "aggregate": {"current_value": row["aggregate"]["current_value"]},
-            }
-            for row in view["instruments"]
-        ],
+        **metric,
+        "value": None,
+        "status": "unavailable",
+        "reason_codes": sorted({*metric["reason_codes"], reason}),
     }
 
 
 def _withhold_inventory(position, reason):
     """Neither valuation nor the unrealized part has a proved closing inventory."""
     position.update(is_open=None, position_reason_codes=[reason])
-    for field in ("current_value", "unrealized_result"):
-        metric = position[field]
-        position[field] = {
-            **metric,
-            "value": None,
-            "status": "unavailable",
-            "reason_codes": sorted({*metric["reason_codes"], reason}),
-        }
+    position["current_value"] = _withheld_value(position["current_value"], reason)
+    if "unrealized_result" in position:
+        position["unrealized_result"] = _withheld_value(position["unrealized_result"], reason)
 
 
 def _guard_closures(review):
@@ -917,11 +944,36 @@ def _guard_closures(review):
     return gaps
 
 
+def _overview_inventory(session, clean, legacy, *, home_summary=False):
+    from hermes_finance.services.investment_reconciliation import reconcile
+
+    indexed = {row["scope"]: row for row in legacy["source_accounts"]}
+    conflicts = {
+        row["id"]: (row["coverage"], row["exclusion_reason"])
+        for row in legacy["mixed_result"]["components"]
+        if row["coverage"]["status"] == "conflict"
+    }
+    inventory_gaps = {}
+    if not home_summary and clean["accounts"]:
+        inventory_gaps = _guard_closures(
+            reconcile(
+                session, clean, legacy["source_accounts"], conflicts=conflicts, inventory_only=True
+            )
+        )
+    return indexed, conflicts, inventory_gaps
+
+
+def _position_identity_conflict(accounts, conflicts):
+    identities = [
+        a["canonical_account_id"] for a in accounts if a["canonical_account_id"] is not None
+    ]
+    return any(a["scope"] in conflicts for a in accounts) or len(identities) != len(set(identities))
+
+
 def _clean_overview_projection(
     session, include_instrument_details, home_summary, *, securities_only=False
 ):
     from hermes_finance.services.clean_instrument_return import read_clean_overview
-    from hermes_finance.services.investment_reconciliation import reconcile
     from hermes_finance.services.position_results import aggregate_positions
 
     with source_read_snapshot(session):
@@ -947,24 +999,10 @@ def _clean_overview_projection(
                 _clean_replacements=clean_scopes,
                 _gold_histories=gold_histories,
             )
-        indexed = {row["scope"]: row for row in legacy["source_accounts"]}
+        indexed, conflicts, inventory_gaps = _overview_inventory(
+            session, clean, legacy, home_summary=home_summary
+        )
         instruments = {}
-        conflicts = {
-            row["id"]: (row["coverage"], row["exclusion_reason"])
-            for row in legacy["mixed_result"]["components"]
-            if row["coverage"]["status"] == "conflict"
-        }
-        inventory_gaps = {}
-        if not home_summary and clean["accounts"]:
-            inventory_gaps = _guard_closures(
-                reconcile(
-                    session,
-                    clean,
-                    legacy["source_accounts"],
-                    conflicts=conflicts,
-                    inventory_only=True,
-                )
-            )
         for component in legacy["mixed_result"]["components"]:
             if component["id"].startswith("source:") or component["category"] == "gold":
                 component.update(
@@ -1103,16 +1141,9 @@ def _clean_overview_projection(
             positions = row.pop("_positions")
             if home_summary:
                 continue
-            identities = [
-                a["canonical_account_id"]
-                for a in row["accounts"]
-                if a["canonical_account_id"] is not None
-            ]
             row["aggregate"] = aggregate_positions(
                 positions,
-                identity_conflict=any(a["scope"] in conflicts for a in row["accounts"])
-                or len(identities) != len(set(identities)),
-                # The holdings table displays rates strictly per account.
+                identity_conflict=_position_identity_conflict(row["accounts"], conflicts),
                 include_rates=not securities_only,
             )
             if reason := inventory_gaps.get(row["isin"]):

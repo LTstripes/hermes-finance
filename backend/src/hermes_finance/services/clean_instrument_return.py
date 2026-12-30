@@ -630,6 +630,7 @@ def _read_clean_account(
     include_position_rates=False,
     include_position_results=False,
     disposals_only=False,
+    holdings_only=False,
     card_rights=None,
     analyses=None,
     card_sources=None,
@@ -682,7 +683,7 @@ def _read_clean_account(
         from hermes_finance.services.payout_reconciliation import purchase_cash_by_isin
 
         cash_by_isin = purchase_cash_by_isin(session, source.account_link)
-    names = {} if disposals_only else _catalogue_names(session, source.instruments)
+    names = {} if disposals_only or holdings_only else _catalogue_names(session, source.instruments)
     accepted = accepted_executions(session, source.native_source_account or source_account)
     chain = None
     checked_chain = False
@@ -773,6 +774,27 @@ def _read_clean_account(
                 ):
                     disposals[row.isin] = max(e.depository_settlement_date for e in movements)
             continue
+        if holdings_only:
+            from hermes_finance.services.position_results import metric_dto, position_inventory
+
+            # Retain the observed date even if a later inventory check withholds
+            # the value. The rate already used its independent FIFO holding proof.
+            inventory = position_inventory(purchase_analysis, clean)
+            if recovered is not None:
+                inventory.update(is_open=False, position_reason_codes=[])
+            instruments.append(
+                {
+                    "isin": row.isin,
+                    "instrument_type": row.instrument_type,
+                    "closing_date": row.analysis.closing_date,
+                    "valuation_date": row.analysis.closing_date
+                    if clean.closing_value.value is not None
+                    else None,
+                    "xirr": metric_dto(clean.xirr),
+                    **inventory,
+                }
+            )
+            continue
         metrics = asdict(clean)
         if not include_position_rates:
             metrics.pop("simple_return")
@@ -850,6 +872,8 @@ def _read_clean_account(
         instruments.append(item)
     if disposals_only:
         return disposals
+    if holdings_only:
+        return {"instruments": instruments}
     return {
         "contract_version": "clean_instrument_return_v1",
         "authority": "provisional",
@@ -859,6 +883,37 @@ def _read_clean_account(
         "currency": "RUB",
         "instruments": instruments,
         "gaps": [{"code": gap.code, "month": gap.month, "isin": gap.isin} for gap in source.gaps],
+    }
+
+
+def _source_periods(session, canonical):
+    from hermes_finance.services.source_monthly_returns import _source_read_inputs
+
+    for account in sorted(set(canonical.values())):
+        selected, _ = _source_read_inputs(session, account)
+        originals = [original for original, _, _ in selected if original is not None]
+        if not originals:
+            continue
+        start = min(original.covered_from for original in originals) - timedelta(days=1)
+        end = max(original.covered_to for original in originals)
+        yield account, start, end
+
+
+def _read_holding_accounts(session):
+    """One use within the caller's source snapshot, without copying full account DTOs."""
+    from hermes_finance.services.returns_view import _source_scopes
+
+    return {
+        "accounts": [
+            {
+                "scope": f"source:{account}",
+                "period": {"start": start, "end": end},
+                "result": _read_clean_account(
+                    session, account, start, end, include_position_rates=True, holdings_only=True
+                ),
+            }
+            for account, start, end in _source_periods(session, _source_scopes(session))
+        ]
     }
 
 
@@ -875,10 +930,7 @@ def read_clean_overview(
 ):
     """Read each source account's outer saved period in one source snapshot."""
     from hermes_finance.services.returns_view import _accounts, _source_scopes
-    from hermes_finance.services.source_monthly_returns import (
-        _source_read_inputs,
-        source_read_snapshot,
-    )
+    from hermes_finance.services.source_monthly_returns import source_read_snapshot
 
     with source_read_snapshot(session):
         canonical = _source_scopes(session)
@@ -889,13 +941,7 @@ def read_clean_overview(
 
             read = partial(_read_clean_account, card_sources=_card_sources)
         accounts = []
-        for account in sorted(set(canonical.values())):
-            selected, _ = _source_read_inputs(session, account)
-            originals = [original for original, _, _ in selected if original is not None]
-            if not originals:
-                continue
-            start = min(original.covered_from for original in originals) - timedelta(days=1)
-            end = max(original.covered_to for original in originals)
+        for account, start, end in _source_periods(session, canonical):
             accounts.append(
                 {
                     "scope": f"source:{account}",
