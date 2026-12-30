@@ -5,6 +5,12 @@ export function sortReportingMonths(months: ReportingMonth[]): ReportingMonth[] 
   return [...months].sort((a, b) => b.year - a.year || b.month - a.month || b.id - a.id);
 }
 
+/** Only a fresh calendar whose newest month is CLOSED can replace the sidebar step check. */
+export function closedMonthStatus(newest: ReportingMonth | undefined, fresh: boolean) {
+  if (fresh && newest?.status === "closed")
+    return { month: { ...newest, status: "closed" as const } };
+}
+
 /** Calendar position of a reporting month; used only for ordering, never for money. */
 export function reportIndex(month: Pick<ReportingMonth, "year" | "month">): number {
   return month.year * 12 + month.month;

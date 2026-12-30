@@ -24,6 +24,7 @@ import { HomeMonth } from "./HomeMonth";
 import { incomeTotal } from "./incomeQueries";
 import { MetricStrip } from "./MetricStrip";
 import {
+  closedMonthStatus,
   reportIndex,
   selectNewestDraftAfterLatestClosed,
   sortReportingMonths,
@@ -549,6 +550,8 @@ export default function UiV2Page() {
     <UiV2Shell
       active="home"
       busy={loading}
+      loadMonthStatus={!monthsQuery.isPending}
+      workingStatus={closedMonthStatus(months[0], monthsReady && !monthsQuery.isStale)}
       monthPlate={monthsReady && newerDraft ? <DraftPlate draft={newerDraft} /> : undefined}
       header={<ClosedReportTitle title="Обзор" month={monthsReady ? latestClosed : null} />}
     >

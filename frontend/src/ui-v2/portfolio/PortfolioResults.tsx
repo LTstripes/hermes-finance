@@ -4,6 +4,7 @@ import { useRef } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
 import { investmentResultsQuery, type InvestmentSelection } from "../../api/investmentResults";
 import type { ReportingMonth } from "../../api/types";
+import { closedMonthStatus } from "../monthSelection";
 import sheet from "../ReportSheet.module.css";
 import { Benchmark } from "../returns/Benchmark";
 import { InstrumentReferenceBatchAction } from "../returns/InstrumentReferenceBatchAction";
@@ -26,11 +27,7 @@ import { ResultInstruments } from "./ResultInstruments";
 type Read = ReturnType<typeof usePortfolioRead>;
 
 function workingMonth({ query, reports }: Read) {
-  // The calendar is newest first, independently of the selected period.
-  // A newer draft always needs the server's readiness checklist.
-  const newest = reports[0];
-  if (isQueryReady(query) && !query.isStale && newest?.status === "closed")
-    return { month: { ...newest, status: "closed" as const } };
+  return closedMonthStatus(reports[0], isQueryReady(query) && !query.isStale);
 }
 
 function SelectedResults({ month, read }: { month: ReportingMonth; read: Read }) {
