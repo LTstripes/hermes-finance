@@ -49,6 +49,28 @@ it("keeps Home's return position through another instrument trip inside the port
   expect(restoreInstrumentScroll(home, main)).toBeUndefined();
 });
 
+it("allows focus to reveal a row that moved below the viewport on the same page", () => {
+  const { main } = scrollFixture();
+  const path = "/v2/returns?view=results&order=rate";
+  history.replaceState(null, "", path + "&instrument=isin%3ARU000SYN0001");
+  const row = document.createElement("button");
+  row.id = "result-row-isin:RU000SYN0001";
+  vi.spyOn(row, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, innerHeight + 100, 100, 32),
+  );
+  const focus = vi.spyOn(row, "focus");
+  main.append(row);
+  document.body.append(main);
+  try {
+    rememberInstrumentScroll(undefined, { path, focusId: row.id });
+    const cleanup = restoreInstrumentScroll(path, main);
+    expect(focus).toHaveBeenCalledExactlyOnceWith({ preventScroll: false });
+    cleanup?.();
+  } finally {
+    main.remove();
+  }
+});
+
 it("waits for the filtered list, then focuses the row once without scrolling it again", async () => {
   const { main, scrollTo } = scrollFixture();
   const path = "/v2/returns?view=results&q=syn&page=2";

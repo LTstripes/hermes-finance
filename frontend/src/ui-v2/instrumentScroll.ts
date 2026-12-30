@@ -1,6 +1,6 @@
 // Retain Home while the portfolio makes its own round trip to a security.
 // Only two in-session positions, no persistent browser storage.
-type ListTarget = { path: string; focusId: string; moved?: boolean };
+type ListTarget = { path: string; focusId: string };
 const pending = new Map<
   "home" | "portfolio",
   { path: string; y: number; focusId?: string; list?: ListTarget }
@@ -26,7 +26,6 @@ export function followInstrumentRow(path: string, pageFor: (id: string) => numbe
   if (Number(next.searchParams.get("page") ?? "1") === page) return;
   next.searchParams.set("page", String(page));
   list.path = next.pathname + next.search + next.hash;
-  list.moved = true;
   return list.path;
 }
 
@@ -42,7 +41,12 @@ export function restoreInstrumentScroll(path: string, main: HTMLElement) {
     const target = focusId ? document.getElementById(focusId) : null;
     if (!target && document.documentElement.scrollHeight - window.innerHeight < saved.y) return;
     window.scrollTo({ top: saved.y, behavior: "instant" });
-    target?.focus({ preventScroll: !!saved.list && !saved.list.moved });
+    if (target) {
+      // Preserve the exact offset unless a late sort moved the row out of view.
+      const rect = target.getBoundingClientRect();
+      const outside = rect.height > 0 && (rect.bottom <= 0 || rect.top >= window.innerHeight);
+      target.focus({ preventScroll: !!saved.list && !outside });
+    }
     pending.delete(key);
   };
   const observer = new ResizeObserver(restore);

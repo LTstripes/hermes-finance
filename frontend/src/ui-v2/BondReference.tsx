@@ -78,14 +78,17 @@ export function BondReference({
   const busy = editing || proofPending;
   const [message, setMessage] = useState("");
   const [selected, setSelected] = useState("");
-  const data = isin && invalidated ? undefined : query.data;
+  // Retire the old issue immediately, but keep any open editor mounted
+  // while a successful write invalidates and refreshes its reference.
+  const refreshing = Boolean(isin && invalidated);
+  const data = query.data;
   const rows = useMemo(() => data?.records?.map(bondRow) ?? [], [data]);
   const issues = rows.filter((row) => row.card.isin).length;
-  const ready = !query.isPlaceholderData && !query.isError;
+  const ready = !refreshing && !query.isPlaceholderData && !query.isError;
   const reminders = ready ? rows.filter((row) => row.early).length : 0;
   const chosen = selected || isin;
   const snapshot = months.find((m) => m.id === monthId);
-  const single = chosen ? rows.find((row) => row.card.isin === chosen) : null;
+  const single = chosen && !refreshing ? rows.find((row) => row.card.isin === chosen) : null;
   function edit(v: string) {
     setText(v);
     setPreview(null);
@@ -161,7 +164,7 @@ export function BondReference({
           data &&
           ` · ${issues} ${pluralRu(issues, ["выпуск", "выпуска", "выпусков"])}`}
         {!isin && !query.isError && rows.length > issues && ` · ${rows.length - issues} без ISIN`}
-        {!query.isError && data?.as_of && ` · ${formatDate(data.as_of)}`}
+        {!refreshing && !query.isError && data?.as_of && ` · ${formatDate(data.as_of)}`}
         {reminders > 0 && ` · досрочная проверка рейтинга ${reminders}`}
       </summary>
       <div className={styles.content}>
@@ -235,7 +238,7 @@ export function BondReference({
         )}
         {query.isError ? (
           retry
-        ) : !data ? (
+        ) : !data || (refreshing && !rows.length) ? (
           <span aria-live="polite">Загружаю облигации…</span>
         ) : !rows.length ? (
           <span className={layout.meta}>
@@ -245,7 +248,9 @@ export function BondReference({
           <>
             {query.isPlaceholderData && <span role="status">Обновляю напоминания…</span>}
             {open &&
-              (chosen && !single ? (
+              (refreshing ? (
+                <span aria-live="polite">Загружаю облигации…</span>
+              ) : chosen && !single ? (
                 <span>Этого выпуска нет в снимке.</span>
               ) : (
                 <BondOverview rows={rows} selected={single} asOf={data.as_of} ready={ready} />
@@ -313,7 +318,7 @@ export function BondReference({
                   <div className={styles.actions}>
                     <button
                       type="button"
-                      disabled={busy}
+                      disabled={busy || refreshing}
                       onClick={() =>
                         edit(
                           JSON.stringify(
