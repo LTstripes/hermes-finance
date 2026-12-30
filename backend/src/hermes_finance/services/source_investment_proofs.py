@@ -1633,7 +1633,14 @@ def save_month_report_display_name(session, *, month_id, pdf_sha256, display_fil
 
 
 def instrument_result(
-    session, source_account, selected, requested_isin, opening_date, closing_date
+    session,
+    source_account,
+    selected,
+    requested_isin,
+    opening_date,
+    closing_date,
+    *,
+    clean_projection=False,
 ):
     """Ordinary instrument/Returns readers consume the same current proof.
 
@@ -1661,6 +1668,16 @@ def instrument_result(
         _with_return_breakdown,
     )
 
+    # Historical payouts may have already validated all instruments and periods
+    # for this account. Clean projections only consume their analyses. On a miss
+    # keep the full read so a following ordinary or REPO read can reuse it.
+    reuse_summary = (
+        clean_projection
+        and opening_date is not None
+        and requested_isin is None
+        and (source_account, None, None, None, False, True, None)
+        in session.info.get(_SOURCE_INVESTMENT_READS, {})
+    )
     analyses = {}
     reports = read_reports(
         session,
@@ -1669,6 +1686,7 @@ def instrument_result(
         opening_date=opening_date,
         closing_date=closing_date,
         requested_isin=requested_isin,
+        include_xirr=not reuse_summary,
     )
     if opening_date is not None:
         matches = [

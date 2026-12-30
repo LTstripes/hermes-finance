@@ -1771,7 +1771,13 @@ def read_instrument_returns(
 
     investment = (
         instrument_result(
-            session, source_account, selected, requested_isin, opening_date, closing_date
+            session,
+            source_account,
+            selected,
+            requested_isin,
+            opening_date,
+            closing_date,
+            clean_projection=clean_projection,
         )
         if clean_projection
         or not available_period
