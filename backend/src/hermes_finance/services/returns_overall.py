@@ -1386,6 +1386,7 @@ def read_clean_instrument_card(session, isin, *, card_rights=()):
             session,
             isin=isin,
             include_purchases=True,
+            include_holding_days=True,
             include_position_rates=True,
             include_position_results=True,
             card_rights=card_rights,

@@ -1550,7 +1550,7 @@ def test_fifo_reader_open_repo_after_closed_purchase_preserves_closed_result(
         {k: v for k, v in row.items() if k not in {"id", "return_context"}}
         for row in exported["instruments"][0]["purchases"]
     ] == [
-        {k: v for k, v in row.items() if k not in {"id", "return_context"}}
+        {k: v for k, v in row.items() if k not in {"id", "holding_days"}}
         for row in account["purchases"]
     ]
     assert account["purchases"][0]["price_result_kopecks"] == (
@@ -2117,7 +2117,7 @@ def test_late_repo_conflict_preserves_only_proven_closed_prefix(db, conflict):
         assert exported_rows is None
     else:
         assert [
-            {k: v for k, v in row.items() if k not in {"id", "return_context"}} for row in card_rows
+            {k: v for k, v in row.items() if k not in {"id", "holding_days"}} for row in card_rows
         ] == [
             {k: v for k, v in row.items() if k not in {"id", "return_context"}}
             for row in exported_rows

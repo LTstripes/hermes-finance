@@ -224,6 +224,7 @@ export type InstrumentCard = {
           id: string;
           date: string;
           settlement_date: string;
+          holding_days?: { start_date: string; minimum: number; maximum: number } | null;
           quantity: string;
           remaining_quantity: string | null;
           cost_kopecks: string | null;

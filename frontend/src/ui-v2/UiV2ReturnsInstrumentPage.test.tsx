@@ -644,6 +644,7 @@ const purchaseFixture = {
   id: "settled-buy",
   date: "2030-05-01",
   settlement_date: "2030-05-02",
+  holding_days: { start_date: "2030-05-03", minimum: 7, maximum: 28 },
   quantity: "2",
   remaining_quantity: "1",
   cost_kopecks: "10000",
@@ -672,6 +673,7 @@ test("purchase results compare price with total and open only the chosen account
       ...purchaseFixture,
       date: "2030-04-12",
       settlement_date: "2030-04-14",
+      holding_days: { start_date: "2030-04-15", minimum: 21, maximum: 21 },
       total: {
         ...purchaseFixture.total,
         payout_kopecks: "123",
@@ -695,10 +697,16 @@ test("purchase results compare price with total and open only the chosen account
   const expand = first.getByRole("button", { name: /Расчёт.*Учебный счёт А/ });
   expect(first.getByText("−1,0%")).toBeVisible();
   expect(expand).toHaveTextContent("+4 ₽");
-  expect(expand).toHaveTextContent("+4,0%");
+  expect(expand).toHaveTextContent("+4,0% за 7–28 дней");
+  expect(expand).toHaveAccessibleName(/за 7–28 дней/);
+  expect(first.getByText("за 7–28 дней")).toHaveAttribute(
+    "title",
+    "С поставки 03.05.2030 до выбытия каждой части или оценки остатка",
+  );
   expect(expand.closest("td")).toHaveAttribute("data-tone", "positive");
   expect(second.getByRole("button")).toHaveTextContent("0 ₽");
-  expect(second.getByRole("button")).toHaveTextContent("0,0%");
+  expect(second.getByRole("button")).toHaveTextContent("0,0% за 21 день");
+  expect(region.queryByText(/дневные комиссии счёта/)).toBeNull();
   expect(region.queryByText("Дивиденды")).toBeNull();
   const count = fetchCard.mock.calls.length;
   fireEvent.click(expand);
@@ -706,6 +714,9 @@ test("purchase results compare price with total and open only the chosen account
   expect(first.getByText("Дивиденды").parentElement).toHaveTextContent("5,25 ₽");
   expect(first.getByText("Комиссия покупки").parentElement).toHaveTextContent("0,11 ₽");
   expect(first.getByText("Комиссия продажи").parentElement).toHaveTextContent("0,12 ₽");
+  expect(first.getByText(/подтверждённые комиссии сделок/)).toHaveTextContent(
+    /Общие и дневные комиссии счёта не делим между покупками.*тариф с дневной комиссией может казаться выгоднее/,
+  );
   expect(first.getByText(/4,02 ₽/)).toHaveTextContent("+4,02 ₽ · 4,02%");
   expect(second.queryByText("Дивиденды")).toBeNull();
   fireEvent.click(expand);
@@ -721,6 +732,8 @@ test("bond purchases keep coupons and unavailable totals distinct from price mov
     ...(["rights", "commission", "history", "valuation"] as const).map((reason) => ({
       ...purchaseFixture,
       id: reason,
+      holding_days:
+        reason === "history" || reason === "valuation" ? null : purchaseFixture.holding_days,
       total: {
         status: "unavailable" as const,
         reason,
@@ -741,6 +754,8 @@ test("bond purchases keep coupons and unavailable totals distinct from price mov
     await screen.findByRole("region", { name: "Результат сохранённых покупок" }),
   );
   expect(region.getAllByText("−1,0%")).toHaveLength(5);
+  expect(region.getAllByText("Срок неизвестен")).toHaveLength(2);
+  expect(region.getAllByText("за 7–28 дней")).toHaveLength(3);
   fireEvent.click(region.getByRole("button", { name: /Расчёт/ }));
   expect(region.getByText("Купоны").parentElement).toHaveTextContent("5,25 ₽");
   const buttons = region.getAllByRole("button", { name: /Почему нет итога/ });
@@ -771,6 +786,7 @@ test("an amount without a rate retains its own meaning for a fund", async () => 
     {
       ...purchaseFixture,
       remaining_quantity: "2",
+      holding_days: { start_date: "2030-05-31", minimum: 0, maximum: 0 },
       cost_kopecks: "0",
       sale_proceeds_kopecks: "0",
       value_kopecks: "10000",
@@ -797,9 +813,13 @@ test("an amount without a rate retains its own meaning for a fund", async () => 
   );
   const toggle = region.getByRole("button", { name: /Расчёт/ });
   expect(toggle).toHaveTextContent("+100 ₽");
+  expect(toggle).toHaveTextContent("за 0 дней");
   expect(toggle).not.toHaveTextContent("%");
   fireEvent.click(toggle);
   expect(region.getByText("Выплаты").parentElement).toHaveTextContent("0 ₽");
+  expect(region.getByText("Комиссия покупки").parentElement).toHaveTextContent("0 ₽");
+  expect(region.getByText("Комиссия продажи").parentElement).toHaveTextContent("0 ₽");
+  expect(region.getByText(/дневные комиссии счёта/)).toBeVisible();
   expect(region.getByText(/без процента/)).toBeVisible();
 });
 
@@ -831,6 +851,7 @@ test("a shared gap explains the entire account once without repeating unavailabl
   expect(screen.getByRole("button", { name: "К покупкам" })).toBeVisible();
   expect(region.getByText(/право на выплату/)).toBeVisible();
   expect(region.getAllByText("−1,0%")).toHaveLength(8);
+  expect(region.getAllByText("за 7–28 дней")).toHaveLength(8);
   expect(region.queryByRole("button", { name: /Почему нет итога/ })).toBeNull();
   expect(region.queryByText(/Нажми на итог/)).toBeNull();
 });
@@ -867,6 +888,7 @@ test("a shared gap keeps the known amounts accessible for each purchase", async 
   expect(region.getAllByText("Дивиденды")[1].parentElement).toHaveTextContent("0 ₽");
   for (const fee of region.getAllByText(/Комиссия покупки|Комиссия продажи/))
     expect(fee.parentElement).toHaveTextContent("—");
+  expect(region.getAllByText(/дневные комиссии счёта/)).toHaveLength(2);
   expect(region.getAllByText("−1,0%")).toHaveLength(3);
 });
 

@@ -380,6 +380,22 @@
   font-weight: var(--w-regular);
 }
 
+.lotDays,
+.lotFees {
+  color: var(--muted);
+  font-family: var(--f-ui);
+  font-size: var(--t-xs);
+  font-weight: var(--w-regular);
+}
+
+.lotDays {
+  display: inline-block;
+}
+
+.lotFees {
+  margin: 10px 0 0;
+}
+
 .lotToggle {
   display: inline-grid;
   max-width: 100%;

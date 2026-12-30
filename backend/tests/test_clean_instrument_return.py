@@ -1137,7 +1137,9 @@ def _purchase_card(
     monkeypatch.setattr(purchase_rights, "_cash_rows", lambda *a, **kw: income)
     clean = project_clean_analysis(analysis, ISIN, instrument_type=kind)
     link = {"status": "linked", "source_account_id": account, "financial_account_id": 7}
-    return card_purchases(None, analysis, clean, ISIN, kind, link, views, terms)
+    return card_purchases(
+        None, analysis, clean, ISIN, kind, link, views, terms, include_holding_days=True
+    )
 
 
 def _reviewed_dividend(tmp_path, *, unit=1000, dates=("2028-02-01",)):
@@ -1199,7 +1201,16 @@ def test_card_one_fully_matched_exit_conserves_all_fills_and_fees(monkeypatch):
     link = {"status": "linked", "source_account_id": "synthetic", "financial_account_id": 7}
     assert (
         purchase_totals.card_purchases(
-            None, analysis, clean, ISIN, "stock", link, (), (), cash_rows=[]
+            None,
+            analysis,
+            clean,
+            ISIN,
+            "stock",
+            link,
+            (),
+            (),
+            cash_rows=[],
+            include_holding_days=True,
         )
         == rows
     )
@@ -1280,6 +1291,48 @@ def test_card_simultaneous_fills_cannot_be_pooled_for_partial_exit(monkeypatch):
     )
     rows = _purchase_card(monkeypatch, holding_analysis(events))
     assert rows and all(row["total"]["result_kopecks"] is None for row in rows)
+    assert all(row["holding_days"] is None for row in rows)
+
+
+@pytest.mark.parametrize("exit_day, days", [(4, None), (5, 0), (8, 3)])
+def test_card_holding_days_follow_delivery_not_execution_or_posting(monkeypatch, exit_day, days):
+    start = date(2028, 1, 5)
+    events = [
+        replace(
+            buy("buy", 10000, "1", date(2028, 1, 2)),
+            cash_settlement_date=date(2028, 1, 3),
+            depository_settlement_date=start,
+            commission_kopecks=0,
+        ),
+        replace(
+            buy("sell", 11000, "-1", date(2028, 1, 4)),
+            kind="SELL",
+            cash_settlement_date=date(2028, 1, 6),
+            depository_settlement_date=date(2028, 1, exit_day),
+            commission_kopecks=0,
+        ),
+    ]
+    (row,) = _purchase_card(monkeypatch, holding_analysis(events, quantity="0", closing=0))
+    assert row["date"] == date(2028, 1, 2)
+    assert row["settlement_date"] == date(2028, 1, 3)
+    assert row["holding_days"] == (
+        None if days is None else {"start_date": start, "minimum": days, "maximum": days}
+    )
+    assert row["price_result_kopecks"] == "1000"
+
+
+@pytest.mark.parametrize("valuation", [None, 0])
+def test_card_part_sale_needs_confirmed_valuation_of_remaining_units(monkeypatch, valuation):
+    first = date(2028, 1, 2)
+    events = [
+        buy("entry", 20000, "2", first),
+        replace(buy("sale", 11000, "-1", date(2028, 1, 8)), kind="SELL"),
+    ]
+    (row,) = _purchase_card(monkeypatch, holding_analysis(events, days=20, closing=valuation))
+    assert row["sale_proceeds_kopecks"] == "11000" and row["remaining_quantity"] == "1"
+    assert row["holding_days"] == (
+        None if valuation is None else {"start_date": first, "minimum": 6, "maximum": 20}
+    )
 
 
 def test_card_totals_fifo_net_cash_fees_and_rights_use_actual_delivery(monkeypatch, tmp_path):
@@ -1306,6 +1359,11 @@ def test_card_totals_fifo_net_cash_fees_and_rights_use_actual_delivery(monkeypat
     analysis = holding_analysis(events, quantity="2", closing=26000)
     rows = _purchase_card(monkeypatch, analysis, terms=_reviewed_dividend(tmp_path))
     assert [r["remaining_quantity"] for r in rows] == ["0", "1", "1"]
+    assert [r["holding_days"] for r in rows] == [
+        {"start_date": first, "minimum": 12, "maximum": 14},
+        {"start_date": date(2028, 1, 4), "minimum": 13, "maximum": 598},
+        {"start_date": date(2028, 1, 16), "minimum": 586, "maximum": 586},
+    ]
     totals = [r["total"] for r in rows]
     assert [r["payout_kopecks"] for r in totals] == ["867", "1733", "0"]
     assert [r["buy_fee_kopecks"] for r in totals] == ["30", "20", "0"]
@@ -1474,6 +1532,7 @@ def test_card_coupon_payment_after_full_redemption_includes_nkd_once(monkeypatch
     assert lot["price_result_kopecks"] == "-2000"
     assert lot["total"]["payout_kopecks"] == "15000"
     assert lot["total"]["result_kopecks"] == "12925"
+    assert lot["holding_days"] == {"start_date": date(2028, 1, 2), "minimum": 400, "maximum": 400}
 
 
 @pytest.mark.parametrize("fee", [None, 0, 37])
@@ -1486,6 +1545,7 @@ def test_card_observed_buy_preserves_its_fee_without_inferring_fifo(monkeypatch,
     analysis.opening = replace(analysis.opening, quantity=None)
     (row,) = _purchase_card(monkeypatch, analysis)
     assert row["reason_codes"] == ["purchase_allocation_unproven"]
+    assert row["holding_days"] is None
     assert row["total"] == {
         "status": "unavailable",
         "reason": "history",
@@ -1511,6 +1571,7 @@ def test_card_missing_trade_fee_preserves_price_only(monkeypatch, side):
     ]
     (row,) = _purchase_card(monkeypatch, holding_analysis(events, quantity="0", closing=0))
     assert row["price_result_kopecks"] == "100" and row["total"]["payout_kopecks"] == "0"
+    assert row["holding_days"] == {"start_date": date(2028, 1, 2), "minimum": 1, "maximum": 1}
     assert row["total"][side + "_fee_kopecks"] is None
     assert row["total"]["reason"] == "commission"
     assert row["total"]["result_kopecks"] is None

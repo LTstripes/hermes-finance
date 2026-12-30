@@ -3389,6 +3389,7 @@ def test_saved_proof_repo_custody_readback(database, monkeypatch, safe, card_fir
                 date(2030, 1, 31),
                 isin="RU000A000000",
                 include_purchases=True,
+                include_holding_days=True,
                 card_rights=(),
             )
     validate_ai_financial_review(ai)
@@ -3410,7 +3411,7 @@ def test_saved_proof_repo_custody_readback(database, monkeypatch, safe, card_fir
         {k: v for k, v in row.items() if k not in {"id", "return_context"}}
         for row in exported["instruments"][0]["purchases"]
     ] == [
-        {k: v for k, v in row.items() if k not in {"id", "return_context"}}
+        {k: v for k, v in row.items() if k not in {"id", "holding_days"}}
         for row in jsonable_encoder(rows)
     ]
     assert snapshot(database) == before

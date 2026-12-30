@@ -39,6 +39,16 @@ const hasParts = ({ total }: Purchase) =>
   total?.buy_fee_kopecks != null ||
   total?.sell_fee_kopecks != null;
 
+const dayForms = new Intl.PluralRules("ru");
+
+function holdingPeriod(days: Purchase["holding_days"]) {
+  if (!days) return "Срок неизвестен";
+  const { minimum, maximum } = days;
+  const count = minimum === maximum ? minimum : `${minimum}–${maximum}`;
+  const form = dayForms.select(maximum);
+  return `за ${count} ${form === "one" ? "день" : form === "few" ? "дня" : "дней"}`;
+}
+
 function PurchaseRow({
   purchase,
   showTotal,
@@ -76,6 +86,27 @@ function PurchaseRow({
   const totalRate = result
     ? displayCompactRate({ ...unavailable, value: result.return_fraction, unit: "fraction" })
     : "—";
+  const days = purchase.holding_days;
+  const period = holdingPeriod(days);
+  const duration = (
+    <span
+      className={styles.lotDays}
+      title={
+        days
+          ? `С поставки ${dateLabel(days.start_date)} до выбытия каждой части или оценки остатка`
+          : "Не хватает подтверждённых дат или истории покупки"
+      }
+    >
+      {period}
+    </span>
+  );
+  const priceComparison = result ? (
+    priceRate
+  ) : (
+    <>
+      <span>{priceRate}</span> {duration}
+    </>
+  );
   return (
     <>
       <tr>
@@ -107,7 +138,7 @@ function PurchaseRow({
           title={money(purchase.price_result_kopecks)}
         >
           {purchaseMoney(purchase.price_result_kopecks, true)}
-          {showTotal && <span className={styles.lotRate}>{priceRate}</span>}
+          {showTotal && <span className={styles.lotRate}>{priceComparison}</span>}
           {purchase.status === "partial" &&
             purchase.reason_codes.join() !== "account_money_unattributed" && (
               <small>Данные неполные</small>
@@ -118,7 +149,7 @@ function PurchaseRow({
         </td>
 
         {!showTotal ? (
-          <td data-tone={amountTone(purchase.price_result_kopecks)}>{priceRate}</td>
+          <td data-tone={amountTone(purchase.price_result_kopecks)}>{priceComparison}</td>
         ) : (
           <td data-tone={result ? amountTone(result.result_kopecks) : undefined}>
             {total && (showBreakdown || reason) ? (
@@ -129,7 +160,7 @@ function PurchaseRow({
                 aria-controls={open ? detailsId : undefined}
                 aria-label={
                   result
-                    ? `Расчёт · ${name} · ${money(result.result_kopecks)} · ${totalRate}`
+                    ? `Расчёт · ${name} · ${money(result.result_kopecks)} · ${totalRate} · ${period}`
                     : `${sharedGap ? "Детали покупки" : "Почему нет итога"} · ${name}`
                 }
                 title={result ? money(result.result_kopecks) : undefined}
@@ -138,7 +169,7 @@ function PurchaseRow({
                 <span>
                   {result ? purchaseMoney(result.result_kopecks, true) : "—"}
                   <span className={styles.lotRate}>
-                    {result ? totalRate : sharedGap ? "Детали" : "Почему"}
+                    {result ? totalRate : sharedGap ? "Детали" : "Почему"} {result && duration}
                   </span>
                 </span>
               </button>
@@ -184,6 +215,13 @@ function PurchaseRow({
                   </div>
                 )}
               </dl>
+            )}
+            {showBreakdown && (
+              <p className={styles.lotFees}>
+                Из итога за срок вычитаем только подтверждённые комиссии сделок. Общие и дневные
+                комиссии счёта не делим между покупками, поэтому тариф с дневной комиссией может
+                казаться выгоднее.
+              </p>
             )}
           </td>
         </tr>

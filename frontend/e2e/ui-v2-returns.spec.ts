@@ -1086,6 +1086,7 @@ test("ui-v2 instrument tables fit 720px and keep long purchase histories collaps
       id: `synthetic-${account.scope}-${index}`,
       date: "2030-05-01",
       settlement_date: "2030-05-02",
+      holding_days: { start_date: "2030-05-02", minimum: 12, maximum: 29 },
       quantity: "10",
       remaining_quantity: "0",
       cost_kopecks: "12345678901",
@@ -1180,6 +1181,7 @@ test("instrument lot returns expand on demand and stay scoped after retry and re
     id: `purchase-${i}`,
     date: `2030-05-0${i + 1}`,
     settlement_date: `2030-05-0${i + 2}`,
+    holding_days: { start_date: `2030-05-0${i + 2}`, minimum: 29 - i, maximum: 29 - i },
     quantity: "10",
     remaining_quantity: "10",
     cost_kopecks: "250000",
@@ -1251,6 +1253,8 @@ test("instrument lot returns expand on demand and stay scoped after retry and re
     await expect(region.getByRole("table")).toHaveCount(1);
     await expect(region).toContainText("30.04.2030 – 31.05.2030");
     await expect(region.getByRole("row")).toHaveCount(6);
+    await expect(toggle).toContainText("за 29 дней");
+    await expect(region.getByText(/дневные комиссии счёта/)).toHaveCount(0);
     const reads = requests;
     await jump.focus();
     await jump.press("Enter");
@@ -1264,6 +1268,7 @@ test("instrument lot returns expand on demand and stay scoped after retry and re
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
     await expect(region).toContainText("222,22");
     await expect(region).toContainText("6,84%");
+    await expect(region.getByText(/дневные комиссии счёта/)).toBeVisible();
     await region.getByRole("button", { name: /Почему нет итога/ }).click();
     const incomplete = region.getByRole("row").filter({ hasText: "право на выплату" });
     await expect(incomplete).toContainText("1,19");
