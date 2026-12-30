@@ -1,6 +1,6 @@
 """Evidence for the period view. Keep clean and booked payment coverage independent."""
 
-from collections import Counter, defaultdict
+from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -18,11 +18,15 @@ from hermes_finance.services.clean_instrument_return import (
 )
 from hermes_finance.services.instruments import list_instruments
 from hermes_finance.services.investment_capital import statement_marks
-from hermes_finance.services.investment_projections import PROJECTIONS, account_key, projected
+from hermes_finance.services.investment_projections import (
+    PROJECTIONS,
+    account_key,
+    projected,
+    series_accounts,
+)
 from hermes_finance.services.investment_reconciliation import reconcile, summarize
 from hermes_finance.services.owner_manual_gold_history import read_gold_histories
 from hermes_finance.services.positions import list_position_snapshots
-from hermes_finance.services.returns_overall import _account_mappings, _identity_conflict
 from hermes_finance.services.source_instrument_returns import _identities, _minor, _quantity
 from hermes_finance.services.source_monthly_internal_evidence import verified_account_compensation
 from hermes_finance.services.source_monthly_returns import _SOURCE_SCOPE_READS, _source_read_inputs
@@ -71,9 +75,10 @@ class _Series:
 
     def __init__(self, session):
         self.months = [m for m in returns_view._months(session) if m.status == "closed"]
-        self.labels, self.sources, self.conflicts = projected(
-            session, ("series_accounts",), lambda: self._accounts(session)
-        )
+        catalog, scopes = series_accounts(session)
+        self.labels = {a["id"]: a["label"] for a in catalog if a["id"] != "portfolio"}
+        self.sources = [(a["id"], a["account_link"]) for a in catalog if "account_link" in a]
+        self.conflicts = {key for key, source in scopes.items() if source.position_conflict}
         self.indexed = set()
         self.executed_on = defaultdict(set)
         self.statement_gaps = defaultdict(set)
@@ -83,33 +88,6 @@ class _Series:
         self.histories = read_gold_histories(session)
         self.deposits = _deposit_items(session, set(self.labels), self.labels, None, None)
         self.movements = list(session.scalars(select(InKindMovement)))
-
-    @staticmethod
-    def _accounts(session):
-        canonical = returns_view._source_scopes(session)
-        catalog = returns_view._accounts(session, canonical)
-        labels = {a["id"]: a["label"] for a in catalog if a["id"] != "portfolio"}
-        selected = {key: _source_read_inputs(session, key) for key in set(canonical.values())}
-        sources = [(a["id"], a["account_link"]) for a in catalog if "account_link" in a]
-        conflicts = set()
-        mappings, reverse = _account_mappings(session, canonical)
-        # A filename may be shared by multiple independently proved row
-        # accounts. The ambiguous alias is not another owner of either file.
-        counts = Counter(
-            doc.id
-            for key, (docs, identities) in selected.items()
-            if identities == {key}
-            for doc, _, _ in docs
-            if doc is not None
-        )
-        for key, (docs, identities) in selected.items():
-            if (
-                _identity_conflict(key, mappings, reverse)
-                or identities != {key}
-                or any(doc is None or counts[doc.id] != 1 for doc, _, _ in docs)
-            ):
-                conflicts.add(f"source:{key}")
-        return labels, sources, conflicts
 
     def account_selection(self, session, end):
         selected = []

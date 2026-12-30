@@ -15,10 +15,9 @@ from hermes_finance.persistence import (
 )
 from hermes_finance.services import returns_view
 from hermes_finance.services.clean_instrument_return import read_clean_account
-from hermes_finance.services.investment_projections import account_key, projected
-from hermes_finance.services.returns_overall import _account_mappings, _identity_conflict
+from hermes_finance.services.investment_projections import account_key, projected, series_accounts
 from hermes_finance.services.selected_rates import selected_rates
-from hermes_finance.services.source_monthly_returns import _source_read_inputs, source_read_snapshot
+from hermes_finance.services.source_monthly_returns import source_read_snapshot
 from hermes_finance.services.statement_closes import ClosePrices
 from hermes_finance.services.statement_daily_twrr import statement_daily_twrr
 
@@ -49,34 +48,22 @@ def _item(key, label, scope, account_label, amount, period, partial, components,
     )
 
 
-def _securities(session, scopes, selected, classes, start, end, mappings, reverse):
+def _securities(session, scopes, selected, classes, start, end, sources):
     items = defaultdict(list)
     incomplete = set()
     rates = {}
-    sources = {
-        scope: _source_read_inputs(session, scope.removeprefix("source:"))
-        for scope in scopes
-        if scope.startswith("source:")
-    }
-    counts = Counter(
-        original.id
-        for selections, _ in sources.values()
-        for original, _, _ in selections
-        if original is not None
-    )
     for scope, label in scopes.items():
         if not scope.startswith("source:") or scope not in selected:
             continue
         native = scope.removeprefix("source:")
         # Retain any proved subperiod inside the requested interval, without
         # moving its endpoints to the current date or assuming complete coverage.
-        originals, identities = sources[scope]
-        docs = [original for original, _, _ in originals if original is not None]
-        if not docs:
+        source = sources[scope]
+        if source.coverage is None:
             incomplete.update(classes & SECURITIES)
             continue
-        left = min(d.covered_from for d in docs) - timedelta(days=1)
-        right = max(d.covered_to for d in docs)
+        first, right = source.coverage
+        left = first - timedelta(days=1)
         if start is not None:
             left, right = max(left, start), min(right, end)
         if left >= right:
@@ -89,11 +76,7 @@ def _securities(session, scopes, selected, classes, start, end, mappings, revers
                 session, native, left, right
             ),
         )
-        conflict = (
-            _identity_conflict(native, mappings, reverse)
-            or identities != {native}
-            or any(counts[d.id] != 1 for d in docs)
-        )
+        conflict = source.rate_conflict
         if analysis["gaps"] or not analysis["instruments"] or conflict:
             incomplete.update(classes & SECURITIES)
         for security in analysis["instruments"]:
@@ -180,7 +163,7 @@ def _deposit_items(session, selected, accounts, start, end):
     return items
 
 
-def _gold_items(session, selected, accounts, start, end, securities, mappings):
+def _gold_items(session, selected, accounts, start, end, securities, sources):
     from hermes_finance.services.asset_result_gold import gold_item
     from hermes_finance.services.owner_manual_gold_history import read_gold_histories
 
@@ -210,10 +193,7 @@ def _gold_items(session, selected, accounts, start, end, securities, mappings):
         if any(
             item["isin"] == instrument.isin
             and item["amount_kopecks"] is not None
-            and (
-                not mappings[item["scope"].removeprefix("source:")]
-                or a in mappings[item["scope"].removeprefix("source:")]
-            )
+            and (not sources[item["scope"]].mapped_ids or a in sources[item["scope"]].mapped_ids)
             for item in securities
         ):
             amount, partial, parts = None, True, {}
@@ -261,9 +241,7 @@ def read_asset_result(
     prices=ClosePrices(),
 ):
     with source_read_snapshot(session):
-        canonical = returns_view._source_scopes(session)
-        mappings, reverse = _account_mappings(session, canonical)
-        catalog = returns_view._accounts(session, canonical)
+        catalog, sources = series_accounts(session)
         accounts = {a["id"]: a["label"] for a in catalog}
         deposit_accounts = set(session.scalars(select(DepositSnapshot.account_id).distinct()))
 
@@ -303,7 +281,7 @@ def read_asset_result(
         classes = SECURITIES if broker else set(asset_classes or CLASSES)
         requested = returns_view.bounds(start, end) if start is not None else None
         rows, incomplete, rates = (
-            _securities(session, applicable, selected, classes, start, end, mappings, reverse)
+            _securities(session, applicable, selected, classes, start, end, sources)
             if classes & SECURITIES
             else (defaultdict(list), set(), {})
         )
@@ -312,7 +290,7 @@ def read_asset_result(
         if "gold" in classes:
             securities = [item for cls in SECURITIES for item in rows[cls]]
             rows["gold"] = _gold_items(
-                session, selected, applicable, start, end, securities, mappings
+                session, selected, applicable, start, end, securities, sources
             )
         result = []
         all_items = []
@@ -378,7 +356,7 @@ def read_asset_result(
                 linked
                 and len(linked) == len(selected)
                 and (not broker or set(linked.values()) == brokers)
-                and not any(_identity_conflict(native, mappings, reverse) for native in linked)
+                and not any(sources[f"source:{native}"].mapping_conflict for native in linked)
             ):
                 performance["daily_twrr"] = statement_daily_twrr(
                     session, linked, start, end, prices
