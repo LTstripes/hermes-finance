@@ -1156,7 +1156,7 @@ def _breakdown_analysis(analysis, money_roles):
     return replace(analysis, components=components)
 
 
-def _with_return_breakdown(result, views, *, account_rows=()):
+def _money_roles(views):
     from hermes_finance.services.source_money_classifications import _is_nkd
 
     money_roles = {}
@@ -1167,6 +1167,12 @@ def _with_return_breakdown(result, views, *, account_rows=()):
             if row is not None:
                 ref = f"{view['document']['document_sha256']}:money:{raw['ordinal']}"
                 money_roles[ref] = _is_nkd(row["operation"] + " " + row["narrative"])
+    return money_roles
+
+
+def _with_return_breakdown(result, views, *, account_rows=(), money_roles=None):
+    if money_roles is None:
+        money_roles = _money_roles(views)
     instruments = tuple(
         replace(
             row,
@@ -1698,6 +1704,7 @@ def _prepare_instrument_inputs(
         native_account,
         retained_proofs,
         identities,
+        _money_roles(views),
     )
 
 
@@ -1869,6 +1876,7 @@ def read_instrument_returns(
         native_account,
         retained_proofs,
         identities,
+        money_roles,
     ) = prepared
     analysis_gaps = _clean_analysis_gaps(gaps, events) if clean_projection else gaps
     instruments = []
@@ -2112,4 +2120,4 @@ def read_instrument_returns(
             e for e in events if e.attribution_basis == "account_only"
         ),
     )
-    return _with_return_breakdown(result, views)
+    return _with_return_breakdown(result, views, money_roles=money_roles)

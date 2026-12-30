@@ -167,7 +167,11 @@ def _holdings(
         link = links.get(scope, {})
         ref = f"source-account-{index}"
         account_id = link.get("financial_account_id") if link.get("status") == "linked" else None
-        details = {} if inventory_only else _account_details(session, raw)
+        # Only the period view has just read these exact native operands.
+        # A different month below deliberately uses a fresh selection.
+        details = {} if inventory_only else raw.get("native_details")
+        if details is None:
+            details = _account_details(session, raw)
         begin = raw["period"]["start"] + timedelta(days=1)
         end = raw["period"]["end"]
         months_needed = (end.year - begin.year) * 12 + end.month - begin.month + 1

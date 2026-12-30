@@ -4376,7 +4376,13 @@ def test_clean_current_pdf_identical_coupon_occurrences_are_preserved(current_bo
     (exported_purchase,) = row["purchases"]
     assert card_purchase["return_fraction"].startswith("0.009803921568")
     assert exported_purchase["return_fraction"] == "0.009804"
-    presentation_keys = {"id", "return_context", "return_fraction"}
+    assert card_purchase["holding_days"] == {
+        "start_date": "2030-01-17",
+        "minimum": 1,
+        "maximum": 1,
+    }
+    assert "holding_days" not in exported_purchase
+    presentation_keys = {"id", "return_context", "return_fraction", "holding_days"}
     assert [
         {key: value for key, value in purchase.items() if key not in presentation_keys}
         for purchase in account["purchases"]

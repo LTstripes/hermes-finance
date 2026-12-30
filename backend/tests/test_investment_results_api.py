@@ -1513,6 +1513,35 @@ def test_statement_dates_are_independent_of_later_income_history_and_deposits(da
         assert _known(year, "payouts") == "984"
 
 
+def test_window_reuses_native_evidence_only_for_the_identical_period(db, monkeypatch):
+    from hermes_finance.services import investment_reconciliation as checks
+    from hermes_finance.services.investment_results import read_investment_results
+
+    _booked_payout_fixture(db)
+    original = checks._account_details
+    reads = []
+
+    def counted(*args, **kwargs):
+        reads.append(kwargs.get("native_period", True))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(checks, "_account_details", counted)
+    with db.session_factory() as session:
+        result = read_investment_results(session, reporting_month_id=1)
+        assert reads and not any(reads)  # Only a distinct month for the longer window.
+        assert all("native_details" not in window for window in result["windows"])
+        holdings = checks._holdings
+
+        def standalone(session, overview, *args, **kwargs):
+            for account in overview["accounts"]:
+                account.pop("native_details", None)
+            return holdings(session, overview, *args, **kwargs)
+
+        monkeypatch.setattr(checks, "_holdings", standalone)
+        assert read_investment_results(session, reporting_month_id=1) == result
+        assert any(reads)
+
+
 def test_missing_opening_keeps_actual_receipts_without_shortening_the_price_period(db):
     _booked_payout_fixture(db)
     with TestClient(create_app(db)) as client:

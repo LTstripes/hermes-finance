@@ -13,8 +13,8 @@ from hermes_finance.services.asset_result_gold import gold_boundary_result, gold
 from hermes_finance.services.clean_instrument_return import (
     clean_gold_metric,
     proved_empty,
-    read_clean_account,
     read_disposal_dates,
+    read_period_account,
 )
 from hermes_finance.services.instruments import list_instruments
 from hermes_finance.services.investment_reconciliation import reconcile, summarize
@@ -398,7 +398,7 @@ def _securities(session, inputs, start, end, gaps, scopes):
     for source in inputs.sources:
         scope = source["scope"]
         linked = source["account_link"]["financial_account_id"]
-        result = read_clean_account(session, scope.removeprefix("source:"), start, end)
+        result, details = read_period_account(session, scope.removeprefix("source:"), start, end)
         if source["future_isins"]:
             # The shared reader enumerates its whole catalogue. Retain an
             # independently observed period amount, including a zero payout.
@@ -418,6 +418,7 @@ def _securities(session, inputs, start, end, gaps, scopes):
                 "scope": scope,
                 "result": result,
                 "period": returns_view.bounds(start, end),
+                "native_details": details if result["instruments"] else {},
             }
         )
     # Check all accounts before applying a filter. Hiding a competing

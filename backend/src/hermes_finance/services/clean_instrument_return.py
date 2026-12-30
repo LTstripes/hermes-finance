@@ -607,6 +607,17 @@ def read_disposal_dates(session, source_account, start, end):
         )
 
 
+def read_period_account(session, source_account, start, end):
+    """Project a single window and hand its native evidence to the adjacent check.
+
+    Each call owns the evidence. It never enters the clean DTO or a later
+    window. A different monthly cutoff still requires a separate source read.
+    """
+    analyses = {}
+    result = _read_clean_account(session, source_account, start, end, analyses=analyses)
+    return result, analyses
+
+
 def _read_clean_account(
     session,
     source_account,
@@ -620,6 +631,7 @@ def _read_clean_account(
     include_position_results=False,
     disposals_only=False,
     card_rights=None,
+    analyses=None,
 ):
     """Return one exact source scope and period without saving an attestation."""
     from hermes_finance.services.investment_executions import (
@@ -639,6 +651,14 @@ def _read_clean_account(
         available_period=True,
         clean_projection=True,
     )
+    if analyses is not None:
+        # Reconciliation needs the original statement evidence, before any
+        # clean projection or FIFO filtering, including competing payments.
+        analyses.update(
+            (row.isin, {"analysis": row.analysis})
+            for row in source.instruments
+            if row.analysis is not None
+        )
     views = None
     if include_purchases or any(
         row.analysis is not None

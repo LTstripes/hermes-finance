@@ -203,7 +203,7 @@ SEMANTIC_MODULES = (
 # from existing settlement dates. Neither changes how V40 proofs are sealed.
 SEMANTICS_PIN = (
     "source_investment_semantics_v40",
-    "c4abf1a11cca093bdfec3e7da5318d4e433c398f641d68d9e1e78e8ddcafffd5",
+    "a6c8bc39ce1f1256d2df9f8913dbb8984c9ad11249226672c088c34316960a66",
 )
 
 
