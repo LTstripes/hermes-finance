@@ -1365,6 +1365,34 @@ def _clean_historical_position_conflicts(analysis, proof):
     )
 
 
+def _payout_conflicts(proofs):
+    """Only dated PDF payout conflicts can affect shared event preparation.
+
+    Valuations, trades and other proof constraints are still applied separately
+    to each requested period and ISIN after that preparation.
+    """
+    return frozenset(
+        (isin, proof.opening_date, proof.closing_date)
+        for isin, proof in proofs.items()
+        if _PDF_PAYOUT_CONFLICTS.intersection(proof.coverage["payouts"].reason_codes)
+    )
+
+
+def _historical_payouts(session, source_account, selected, native_scope):
+    """Borrow only the read-only proofs for this snapshot's original selection."""
+    from hermes_finance.services.source_return_evidence import historical_payout_evidence
+
+    cache = session.info.get(_SOURCE_SCOPE_READS)
+    key = ("instrument_payout_history", source_account)
+    if cache is not None and key in cache:
+        return cache[key]
+    retained = {}
+    evidence = historical_payout_evidence(session, source_account, selected, native_scope, retained)
+    if cache is not None:
+        cache[key] = (evidence, retained)
+    return evidence, retained
+
+
 def _prepare_instrument_inputs(
     session,
     source_account,
@@ -1372,7 +1400,7 @@ def _prepare_instrument_inputs(
     native_scope,
     *,
     clean_projection,
-    clean_proofs,
+    payout_conflicts,
     reviewed_basis,
     cancellation_dates,
     relevant_cancellation,
@@ -1537,13 +1565,12 @@ def _prepare_instrument_inputs(
     from hermes_finance.services.source_return_evidence import (
         PayoutReadInputs,
         analytical_coupon_links,
-        historical_payout_evidence,
     )
 
-    retained_proofs = {} if clean_projection else None
-    historical_evidence = historical_payout_evidence(
-        session, source_account, selected, native_scope, retained_proofs
+    historical_evidence, historical_proofs = _historical_payouts(
+        session, source_account, selected, native_scope
     )
+    retained_proofs = historical_proofs if clean_projection else None
     analytical_payouts = (
         analytical_coupon_links(
             session, selected, native_scope, historical_evidence=historical_evidence
@@ -1559,17 +1586,17 @@ def _prepare_instrument_inputs(
             for view in views
             for row in view["document"].get("money", [])
         }
+        conflicts = defaultdict(list)
+        for isin, opening, closing in payout_conflicts:
+            conflicts[isin].append((opening, closing))
+        for isin, retained in (retained_proofs or {}).items():
+            for proof in retained:
+                if _PDF_PAYOUT_CONFLICTS.intersection(proof.coverage["payouts"].reason_codes):
+                    conflicts[isin].append((proof.opening_date, proof.closing_date))
         analytical_payouts = {
             ref: isin
             for ref, isin in analytical_payouts.items()
-            if not any(
-                proof.opening_date < dates[ref] <= proof.closing_date
-                and set(proof.coverage["payouts"].reason_codes) & _PDF_PAYOUT_CONFLICTS
-                for proof in [
-                    *([clean_proofs[isin]] if isin in clean_proofs else []),
-                    *(retained_proofs or {}).get(isin, ()),
-                ]
-            )
+            if not any(start < dates[ref] <= end for start, end in conflicts.get(isin, ()))
         }
     payout_inputs = PayoutReadInputs(session, views)
     events, references = read_events(
@@ -1802,19 +1829,16 @@ def read_instrument_returns(
         and closing_date in (None, max(date.fromisoformat(v["covered_to"]) for v in valid_views))
     )
     cache = session.info.get(_SOURCE_SCOPE_READS)
+    payout_conflicts = _payout_conflicts(clean_proofs)
     input_key = (
         "instrument_inputs",
         source_account,
         clean_projection,
         relevant_cancellation,
         tuple(sorted(cancellation_dates.items())),
-        catalogue_outer,
+        clean_projection and catalogue_outer,
         reviewed_basis,
-        json.dumps(
-            {isin: asdict(analysis) for isin, analysis in clean_proofs.items()},
-            sort_keys=True,
-            default=str,
-        ),
+        payout_conflicts,
     )
     if cache is None or input_key not in cache:
         prepared = _prepare_instrument_inputs(
@@ -1823,7 +1847,7 @@ def read_instrument_returns(
             selected,
             native_scope,
             clean_projection=clean_projection,
-            clean_proofs=clean_proofs,
+            payout_conflicts=payout_conflicts,
             reviewed_basis=reviewed_basis,
             cancellation_dates=cancellation_dates,
             relevant_cancellation=relevant_cancellation,

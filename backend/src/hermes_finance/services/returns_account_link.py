@@ -4,16 +4,32 @@ from collections import defaultdict
 
 from sqlalchemy import select
 
+from hermes_finance.database import snapshot_read_result
 from hermes_finance.persistence import Account, BrokerIdentityMapping
 from hermes_finance.statement_import.mybroker import PROVIDER
 
 
 def account_link(session, source_account, canonical=None):
     from hermes_finance.services.returns_view import _source_scopes
-    from hermes_finance.services.source_monthly_returns import _selected_sources
+    from hermes_finance.services.source_monthly_returns import _SOURCE_SCOPE_READS
 
     canonical = _source_scopes(session) if canonical is None else canonical
     native = canonical.get(source_account, source_account)
+    if _SOURCE_SCOPE_READS not in session.info:
+        return _account_link(session, native, canonical)
+    # The same native account can be requested with a narrower alias map.
+    # Keep those scopes separate, including the reverse ambiguity check.
+    return snapshot_read_result(
+        session,
+        "returns_account_link",
+        (native, frozenset(canonical.items())),
+        lambda: _account_link(session, native, canonical),
+    )
+
+
+def _account_link(session, native, canonical):
+    from hermes_finance.services.source_monthly_returns import _selected_sources
+
     selected, scope = _selected_sources(session, native, identity_only=True)
     mappings, reverse = defaultdict(set), defaultdict(set)
     for identity, account_id in session.execute(

@@ -2226,6 +2226,99 @@ def test_instrument_preparation_reused_across_periods_without_exposing_mutable_s
         assert len(calls) == 3
 
 
+def test_instrument_preparation_keys_only_on_dated_payout_conflicts():
+    from types import SimpleNamespace
+
+    from hermes_finance.services.source_instrument_returns import _payout_conflicts
+
+    def proof(end, *reasons):
+        return SimpleNamespace(
+            opening_date=START,
+            closing_date=end,
+            coverage={"payouts": SimpleNamespace(reason_codes=reasons)},
+        )
+
+    assert _payout_conflicts({ISIN: proof(END, "other")}) == _payout_conflicts({})
+    first = _payout_conflicts({ISIN: proof(END, "pdf_xml_payout_mismatch")})
+    assert first == {(ISIN, START, END)}
+    assert first != _payout_conflicts({ISIN: proof(date(2030, 5, 31), "pdf_xml_payout_mismatch")})
+    assert first != _payout_conflicts({"other": proof(END, "pdf_xml_payout_mismatch")})
+
+
+def test_history_index_keeps_occurrences_and_rejects_ambiguous_choices(db):
+    from hermes_finance.services.source_money_classifications import source_reference
+    from hermes_finance.services.source_return_evidence import (
+        effective_historical_payout,
+        overlapping_payout_index,
+    )
+
+    raw = {"ordinal": 1, "date": "2030-04-15"}
+    second = {**raw, "ordinal": 2}
+    ref = source_reference(1, raw)
+    saved = {"classification": "coupon", "source_reference": ref}
+    view = {
+        "id": 1,
+        "covered_from": "2030-04-01",
+        "covered_to": "2030-04-30",
+        "document": {"money": [raw]},
+        "money_classifications": [saved],
+    }
+    # An explicit conflict must not disappear from a unique group. Ambiguous
+    # groups are not eligible to project a conflict or a confirmed payment.
+    evidence = {ref: None}
+    with db.session_factory() as session:
+
+        def check(want):
+            for index in (None, overlapping_payout_index([view])):
+                assert effective_historical_payout(
+                    session,
+                    [view],
+                    view,
+                    raw,
+                    saved,
+                    None,
+                    evidence,
+                    overlap_index=index,
+                    allow_multiple=True,
+                ) == (None, want)
+
+        check(True)
+        view["money_classifications"].append(dict(saved))
+        check(False)
+        ref2 = source_reference(1, second)
+        view["money_classifications"][1]["source_reference"] = ref2
+        view["document"]["money"].append(second)
+        check(False)
+        evidence[ref2] = None
+        check(True)
+
+
+def test_account_identity_read_is_scoped_owned_and_rechecked(db, monkeypatch):
+    from hermes_finance.services import returns_account_link as links
+
+    basket_source(db)
+    read = links._account_link
+    calls = []
+
+    def counted(session, native, canonical):
+        calls.append(dict(canonical))
+        return read(session, native, canonical)
+
+    monkeypatch.setattr(links, "_account_link", counted)
+    aliases = {"synthetic": ACCOUNT}
+    with db.session_factory() as session:
+        with source_read_snapshot(session):
+            first = links.account_link(session, ACCOUNT, aliases)
+            expected = deepcopy(first)
+            first["reason_codes"].append("caller_mutation")
+            assert links.account_link(session, "synthetic", aliases) == expected
+            links.account_link(session, ACCOUNT, {})
+            assert calls == [aliases, {}]
+        with source_read_snapshot(session):
+            assert links.account_link(session, ACCOUNT, aliases) == expected
+            assert len(calls) == 3
+
+
 def test_source_money_memo_preserves_gaps_and_rejects_changed_view(db, monkeypatch):
     from hermes_finance.services import source_monthly_returns as monthly
     from hermes_finance.services.source_monthly_returns import _money

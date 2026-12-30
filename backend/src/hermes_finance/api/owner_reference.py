@@ -11,6 +11,7 @@ from hermes_finance.persistence import ReportingMonth
 from hermes_finance.services.bond_facts import BondBatch, Record, bond_report, review_batch
 from hermes_finance.services.bond_ratings import DropThreshold
 from hermes_finance.services.saving_contracts import SavingChange, save_contract, savings_report
+from hermes_finance.services.source_monthly_returns import source_read_snapshot
 
 router = APIRouter(prefix="/api/owner-reference", tags=["owner-reference"])
 
@@ -53,13 +54,16 @@ def read_bonds(
     drop_threshold_percent: DropThreshold = None,
     session: Session = Depends(session_for_request),
 ):
-    return bond_report(
-        session,
-        _month(session, month_id),
-        today=moscow_today(request),
-        only_isin=isin,
-        drop_threshold_percent=drop_threshold_percent,
-    )
+    # Current and preceding prices check the same source statements. Share the
+    # verified views only for this GET, including selection of the closed month.
+    with source_read_snapshot(session):
+        return bond_report(
+            session,
+            _month(session, month_id),
+            today=moscow_today(request),
+            only_isin=isin,
+            drop_threshold_percent=drop_threshold_percent,
+        )
 
 
 class Reviewed(Record):

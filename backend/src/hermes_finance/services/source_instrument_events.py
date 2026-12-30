@@ -195,6 +195,28 @@ def _native_trade_issue_scopes(view):
         return {}
 
 
+def _trade_scopes(session, view):
+    """Reuse the issue-name inventory across period projections of the same source."""
+    from hermes_finance.services.source_monthly_returns import (
+        _SOURCE_READ_VIEWS,
+        _SOURCE_SCOPE_READS,
+    )
+
+    cache = session.info.get(_SOURCE_SCOPE_READS)
+    original = session.info.get(_SOURCE_READ_VIEWS, {}).get(view.get("id"))
+    if (
+        cache is None
+        or original is None
+        or original["document"] is not view["document"]
+        or original["observations"] is not view.get("observations")
+    ):
+        return _native_trade_issue_scopes(view)
+    key = ("native_trade_issues", view["id"])
+    if key not in cache:
+        cache[key] = _native_trade_issue_scopes(view)
+    return cache[key]
+
+
 def _source_money_attribution(
     view, saved, raw, identities, native_issues, *, attribute_reader=None
 ):
@@ -259,7 +281,15 @@ def payout_attribution(
     """Preserve the saved decision while projecting independently proved links."""
     from hermes_finance.services.source_instrument_returns import _attribute
 
-    if historical_evidence and session is not None and view is not None and raw is not None:
+    # The legacy income projection also sends trade settlements and other
+    # cash through this reader. Only coupons/dividends can have receipt proof.
+    check_receipt = (
+        saved.get("classification") in {"coupon", "dividend"}
+        and session is not None
+        and view is not None
+        and raw is not None
+    )
+    if historical_evidence and check_receipt:
         from hermes_finance.services.source_return_evidence import effective_historical_payout
 
         proven, conflict = effective_historical_payout(
@@ -271,6 +301,7 @@ def payout_attribution(
             resolver,
             historical_evidence,
             allow_multiple=analytical_payouts is not None,
+            overlap_index=overlap_index,
         )
         if conflict:
             return None, "current_source_proof", ("source_payout_evidence_conflict",)
@@ -278,7 +309,7 @@ def payout_attribution(
             return proven, "current_source_proof", ()
     attribute = attribute_reader or (lambda text: _attribute(text, identities))
     status = saved.get("instrument_link_status")
-    if status != "linked" and session is not None and view is not None and raw is not None:
+    if status != "linked" and check_receipt:
         from hermes_finance.services.source_return_evidence import (
             effective_overlapping_payout,
             effective_payout_instrument,
@@ -663,7 +694,7 @@ def read_events(
         saved = {r["source_reference"]: r for r in view["money_classifications"]}
         raw = payout_inputs.raw[id(view)]
         native_issues = (
-            _native_trade_issue_scopes(view)
+            _trade_scopes(session, view)
             if any(r["operation"].casefold().strip() == "нкд по сделке" for r in saved.values())
             else {}
         )

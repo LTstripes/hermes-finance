@@ -84,6 +84,27 @@ def signals(client):
     return [row["price_signal"] for row in _record(client, drop_threshold_percent=15)["positions"]]
 
 
+def test_bond_card_verifies_each_source_once_and_rechecks_next_request(statement_pair, monkeypatch):
+    from collections import Counter
+
+    client = statement_pair
+    confirm(client, preview(client, PREVIOUS), "previous")
+    confirm(client, preview(client, DAY), "current")
+    read = source_intake.read_intake
+    seen = Counter()
+
+    def counted(session, original_id):
+        seen[original_id] += 1
+        return read(session, original_id)
+
+    monkeypatch.setattr(source_intake, "read_intake", counted)
+    original = _record(client, isin=ISIN)
+    assert len(seen) == 4
+    assert set(seen.values()) == {1}
+    assert _record(client, isin=ISIN) == original
+    assert set(seen.values()) == {2}
+
+
 def test_pdf_pair_binds_two_accounts_and_preserves_financial_values(statement_pair):
     from test_ai_analysis_bundle_export import _forbid_sql_writes
     from test_ai_spending_review_api import _read_zip
