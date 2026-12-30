@@ -2604,8 +2604,11 @@ test("hides an invalidated bond date while the replacement read is pending", asy
   fireEvent.click(await screen.findByText("Карточка облигации"));
   expect(screen.queryByText(/31.01.2028/)).toBeNull();
   expect(await screen.findByText("Загружаю облигации…")).toBeVisible();
+  const threshold = screen.getByLabelText(/Досрочно проверить рейтинг/);
+  expect(threshold).toBeDisabled();
   await act(async () => finish(response(bondCoverage("Обновлена"))));
   expect(await screen.findByText(/^Карточка облигации ·/)).toBeVisible();
+  expect(threshold).toBeEnabled();
 });
 
 test.each(["confirmed", "lost response", "server failure"])(

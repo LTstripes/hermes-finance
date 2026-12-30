@@ -59,7 +59,9 @@ export function BondReference({
     queryKey,
     enabled: !isin || near || open,
     placeholderData: (prior, old) =>
-      old?.queryKey[1] === monthId && old?.queryKey[2] === isin ? prior : undefined,
+      old && !old.state.isInvalidated && old.queryKey[1] === monthId && old.queryKey[2] === isin
+        ? prior
+        : undefined,
     queryFn: ({ signal }) =>
       apiRequest<Coverage>(url + (params.size ? `?${params.toString()}` : ""), { signal }),
     retry: false,
@@ -260,7 +262,7 @@ export function BondReference({
                 Досрочно проверить рейтинг при снижении цены без НКД{" "}
                 <select
                   value={threshold}
-                  disabled={busy}
+                  disabled={busy || refreshing}
                   onChange={(event) => saveThreshold(event.target.value)}
                 >
                   <option value="" disabled>
