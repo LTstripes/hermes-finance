@@ -7,7 +7,7 @@ afterEach(() => {
   history.replaceState(null, "", "/");
 });
 
-it("keeps Home's return position through another instrument trip inside the portfolio", async () => {
+function scrollFixture() {
   const main = document.createElement("main");
   vi.stubGlobal(
     "ResizeObserver",
@@ -19,6 +19,11 @@ it("keeps Home's return position through another instrument trip inside the port
   const scrollTo = vi.fn();
   vi.stubGlobal("scrollTo", scrollTo);
   vi.spyOn(document.documentElement, "scrollHeight", "get").mockReturnValue(4000);
+  return { main, scrollTo };
+}
+
+it("keeps Home's return position through another instrument trip inside the portfolio", async () => {
+  const { main, scrollTo } = scrollFixture();
   const home = "/v2?homeResult=12&homeDetail=instrument&homeInstrument=isin%3ARU000SYN0001";
   const portfolio = "/v2/returns?view=results&months=12&month=91";
   for (const [path, y] of [
@@ -42,4 +47,34 @@ it("keeps Home's return position through another instrument trip inside the port
   expect(scrollTo).toHaveBeenLastCalledWith({ top: 240, behavior: "instant" });
   cleanup?.();
   expect(restoreInstrumentScroll(home, main)).toBeUndefined();
+});
+
+it("waits for the filtered list, then focuses the row once without scrolling it again", async () => {
+  const { main, scrollTo } = scrollFixture();
+  const path = "/v2/returns?view=results&q=syn&page=2";
+  const panel = `${path}&instrument=isin%3ARU000SYN0001`;
+  history.replaceState(null, "", panel);
+  vi.stubGlobal("scrollY", 484);
+  const focusId = "result-row-isin:RU000SYN0001";
+  rememberInstrumentScroll(undefined, { path, focusId });
+  const table = document.createElement("section");
+  table.setAttribute("aria-busy", "true");
+  main.append(table);
+  document.body.append(main);
+  const cleanup = restoreInstrumentScroll(path, main);
+  try {
+    expect(scrollTo).not.toHaveBeenCalled();
+    const row = document.createElement("button");
+    row.id = focusId;
+    const focus = vi.spyOn(row, "focus");
+    table.append(row);
+    table.setAttribute("aria-busy", "false");
+    await Promise.resolve();
+    expect(scrollTo).toHaveBeenCalledExactlyOnceWith({ top: 484, behavior: "instant" });
+    expect(focus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
+    expect(restoreInstrumentScroll(panel, main)).toBeUndefined();
+  } finally {
+    cleanup?.();
+    main.remove();
+  }
 });

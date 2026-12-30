@@ -368,12 +368,18 @@ it("keeps both accounts under one ISIN without aggregating their rates", async (
   expect(panel).toHaveTextContent("6 000");
   expect(panel).toHaveTextContent("Изменение цены");
   expect(panel).not.toHaveTextContent("%");
-  const href = within(panel)
-    .getByRole("link", { name: /Карточка бумаги/ })
-    .getAttribute("href");
-  expect(new URL(href ?? "", "http://localhost").searchParams.get("back")).toContain(
-    "instrument=isin%3ARU000SYN0001",
-  );
+  const links = within(panel).getAllByRole<HTMLAnchorElement>("link");
+  const cards = links.map((link) => new URL(link.href).searchParams);
+  expect(cards.map((card) => card.get("detail_scope"))).toEqual(["account:1", "account:2", null]);
+  for (const card of cards)
+    expect(card.get("back")).toBe("/v2/returns?view=results&month=11&months=1");
+});
+it("returns from a deep-linked result to its actual page without reopening the panel", async () => {
+  const list = "/v2/returns?view=results&month=11&months=12&filter=positive&order=impact&asc=1";
+  setup(`${list}&instrument=isin%3ARU000SYN0001#result-table`, pagedResults);
+  const panel = await screen.findByRole("dialog", { name: "Север" });
+  const card = within(panel).getByRole<HTMLAnchorElement>("link", { name: /Карточка бумаги/ });
+  expect(new URL(card.href).searchParams.get("back")).toBe(`${list}&page=2#result-table`);
 });
 it("preserves the newly selected period while filters and sorting change in the same render", async () => {
   setup("/v2/returns?view=results&month=11&months=12");

@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
-import { Link, useLocation, useSearchParams } from "react-router";
+import { Link, type LinkProps, useLocation, useSearchParams } from "react-router";
 import { listDeposits } from "../../api/deposits";
 import { listInstruments } from "../../api/instruments";
 import type { InvestmentPosition, InvestmentWindow } from "../../api/investmentResults";
@@ -10,6 +10,7 @@ import { SidePanel } from "../../components/ui/SidePanel";
 import { formatDate, formatPercent, pluralRu } from "../../lib/format";
 import { toKopecks } from "../../lib/money";
 import { queryKeys } from "../../queryClient";
+import { rememberInstrumentScroll } from "../instrumentScroll";
 import sheet from "../ReportSheet.module.css";
 import { executionCheckNote, positionRateMetric, positionRatePeriod } from "../returns/cards";
 import { type HoldingInstrument, holdingsQuery } from "../returns/holdings";
@@ -35,11 +36,6 @@ type Snapshot = {
   instruments: Map<string, HoldingInstrument>;
 };
 type Holding = ReturnType<typeof observedHolding>;
-
-function cardLink(isin: string, params: URLSearchParams) {
-  const to = `/v2/returns/instrument/${isin}?${params}`;
-  return { to, ...sectionEntry(to) };
-}
 
 function matchesAccount(account: HoldingInstrument["accounts"][number], item: InvestmentPosition) {
   return account.scope === item.scope && account.canonical_account_id === item.account_id;
@@ -123,18 +119,16 @@ function exclusionReason(codes: string[]) {
 function HoldingDetail({
   holding,
   account,
-  cardParams,
+  cardLink,
 }: {
   holding: Holding;
   account: string;
-  cardParams: URLSearchParams;
+  cardLink: (isin: string, scope?: string) => LinkProps;
 }) {
   const { item: p } = holding;
   const components = p.components;
   const check = executionCheckNote(p.totals.result.reason_codes);
   const partial = p.isin && p.totals.result.coverage === "partial";
-  const params = new URLSearchParams(cardParams);
-  params.set("detail_scope", p.scope);
   const booked = [
     ["Купоны", components.booked_coupons, components.observed_coupons],
     ["Дивиденды", components.booked_dividends, components.observed_dividends],
@@ -217,7 +211,7 @@ function HoldingDetail({
         </>
       )}
       {validIsin(p.isin) && (
-        <Link {...cardLink(p.isin, params)}>История владения и сделки на счёте →</Link>
+        <Link {...cardLink(p.isin, p.scope)}>История владения и сделки на счёте →</Link>
       )}
     </div>
   );
@@ -234,12 +228,6 @@ export function ResultInstruments({
 }) {
   const [params] = useSearchParams();
   const location = useLocation();
-  const back = location.pathname + location.search + location.hash;
-  const cardParams = new URLSearchParams({
-    back,
-    result_start: window.period.start,
-    result_end: window.period.end,
-  });
   const section = useRef<HTMLElement>(null);
   useEffect(() => {
     if (location.hash === "#result-table" && !params.has("instrument")) {
@@ -319,6 +307,26 @@ export function ResultInstruments({
     catalogue.isEnabled && catalogue.isSuccess ? catalogue.data : [],
   );
   const { current, selected, order, ascending } = table;
+  const focusId = current && `result-row-${current.group.id}`;
+  function cardLink(isin: string, scope?: string): LinkProps {
+    const list = new URLSearchParams(params);
+    list.delete("instrument");
+    // A deep link can open an instrument on a later page without specifying page.
+    if (table.page > 1 || list.has("page")) list.set("page", String(table.page));
+    const back = location.pathname + (list.size ? `?${list}` : "") + location.hash;
+    const card = new URLSearchParams({
+      back,
+      result_start: window.period.start,
+      result_end: window.period.end,
+    });
+    if (scope) card.set("detail_scope", scope);
+    const to = `/v2/returns/instrument/${isin}?${card}`;
+    return {
+      to,
+      ...sectionEntry(to),
+      onClick: (event) => rememberInstrumentScroll(event, { path: back, focusId }),
+    };
+  }
   function heading(field: ResultOrder, title: string) {
     const active = field === order;
     const impact = field === "result" && order === "impact";
@@ -459,6 +467,7 @@ export function ResultInstruments({
         id="result-table"
         ref={section}
         tabIndex={-1}
+        aria-busy={searching}
         aria-label="Активы и выплаты"
       >
         <ResultControls table={table} change={change} searching={searching} />
@@ -575,7 +584,7 @@ export function ResultInstruments({
       <SidePanel
         title={current?.group.label ?? "Позиция недоступна"}
         open={params.has("instrument") && !searching}
-        fallbackFocusId={current && `result-row-${current.group.id}`}
+        fallbackFocusId={focusId}
         onClose={() =>
           change({ instrument: null, page: table.page > 1 ? String(table.page) : null })
         }
@@ -622,12 +631,12 @@ export function ResultInstruments({
                   window.accounts?.find((a) => a.id === h.item.account)?.label ??
                   "Счёт не определён"
                 }
-                cardParams={cardParams}
+                cardLink={cardLink}
               />
             ))}
             {current.first.item.asset_class !== "deposit" && <p>{priceExplanation()}</p>}
             {validIsin(current.first.item.isin) && (
-              <Link {...cardLink(current.first.item.isin, cardParams)}>
+              <Link {...cardLink(current.first.item.isin)}>
                 Карточка бумаги · результат покупок и сделки за всю историю →
               </Link>
             )}
