@@ -26,6 +26,7 @@ from hermes_finance.domain.instrument_return import (
 from hermes_finance.persistence import Instrument
 from hermes_finance.services import broker_trade_money
 from hermes_finance.services.broker_statement_provisional import _minor
+from hermes_finance.services.mybroker_import import import_scope_key
 from hermes_finance.services.source_money_classifications import source_reference
 from hermes_finance.services.source_monthly_returns import (
     _SOURCE_SCOPE_READS,
@@ -292,6 +293,31 @@ def _identities(views):
     return result
 
 
+def _instrument_money(session, view, gaps, *, payout_groups=None):
+    """Borrow frozen flows and gaps for one private document and exact Money scope."""
+    from hermes_finance.services.source_return_evidence import _private_document_cache
+
+    cache = _private_document_cache(session, view)
+    if cache is None:
+        return _money(session, view, None, gaps, payout_groups=payout_groups)
+    # Reconciliation requests ungrouped flows for each period. _read_money
+    # only consults (payout_groups or {}).get(reference), so an empty group
+    # map is exactly the ungrouped case. Never share nonempty groups with it.
+    key = (
+        "instrument_money",
+        view["id"],
+        digest(payout_groups) if payout_groups else None,
+        import_scope_key(session),
+    )
+    if key not in cache:
+        local = []
+        rows = _money(session, view, None, local, payout_groups=payout_groups)
+        cache[key] = tuple(rows), tuple(local)
+    rows, local = cache[key]
+    gaps.extend(local)
+    return rows
+
+
 def _income(
     session,
     views,
@@ -344,7 +370,9 @@ def _income(
         raw = payout_inputs.raw[id(view)]
         local_gaps = []
         try:
-            for key, flow in _money(session, view, None, local_gaps, payout_groups=payout_groups):
+            for key, flow in _instrument_money(
+                session, view, local_gaps, payout_groups=payout_groups
+            ):
                 narrative = saved[flow.source_references[0]]
                 isin, basis, reasons = payout_attribution(
                     narrative,
@@ -355,6 +383,7 @@ def _income(
                     raw=raw[flow.source_references[0]],
                     views=views,
                     historical_evidence=historical_evidence,
+                    historical_matches=payout_inputs.historical_matches,
                     canonical_matches=payout_groups,
                     overlap_index=overlap_index,
                     attribute_reader=attribute_reader,
@@ -1156,7 +1185,7 @@ def _breakdown_analysis(analysis, money_roles):
     return replace(analysis, components=components)
 
 
-def _with_return_breakdown(result, views, *, account_rows=()):
+def _money_roles(views):
     from hermes_finance.services.source_money_classifications import _is_nkd
 
     money_roles = {}
@@ -1167,6 +1196,12 @@ def _with_return_breakdown(result, views, *, account_rows=()):
             if row is not None:
                 ref = f"{view['document']['document_sha256']}:money:{raw['ordinal']}"
                 money_roles[ref] = _is_nkd(row["operation"] + " " + row["narrative"])
+    return money_roles
+
+
+def _with_return_breakdown(result, views, *, account_rows=(), money_roles=None):
+    if money_roles is None:
+        money_roles = _money_roles(views)
     instruments = tuple(
         replace(
             row,
@@ -1365,6 +1400,49 @@ def _clean_historical_position_conflicts(analysis, proof):
     )
 
 
+def _payout_conflicts(proofs):
+    """Only dated PDF payout conflicts can affect shared event preparation.
+
+    Valuations, trades and other proof constraints are still applied separately
+    to each requested period and ISIN after that preparation.
+    """
+    return frozenset(
+        (isin, proof.opening_date, proof.closing_date)
+        for isin, proof in proofs.items()
+        if _PDF_PAYOUT_CONFLICTS.intersection(proof.coverage["payouts"].reason_codes)
+    )
+
+
+def _historical_payouts(session, source_account, selected, native_scope):
+    """Borrow only the read-only proofs for this snapshot's original selection."""
+    from hermes_finance.services.source_return_evidence import historical_payout_evidence
+
+    cache = session.info.get(_SOURCE_SCOPE_READS)
+    key = ("instrument_payout_history", source_account)
+    if cache is not None and key in cache:
+        return cache[key]
+    retained = {}
+    evidence = historical_payout_evidence(session, source_account, selected, native_scope, retained)
+    if cache is not None:
+        cache[key] = (evidence, retained)
+    return evidence, retained
+
+
+def _analysis_event_reader(events):
+    """Index final events once per prepared source, retaining their exact order."""
+    positions = defaultdict(list)
+    for index, event in enumerate(events):
+        if event.attribution_basis != "account_only":
+            positions[event.isin].append(index)
+    shared = positions.pop(None, [])
+
+    def read(isin):
+        # Merge by source position, even for duplicate dates and event keys.
+        return tuple(events[i] for i in sorted(positions.get(isin, []) + shared))
+
+    return read
+
+
 def _prepare_instrument_inputs(
     session,
     source_account,
@@ -1372,7 +1450,7 @@ def _prepare_instrument_inputs(
     native_scope,
     *,
     clean_projection,
-    clean_proofs,
+    payout_conflicts,
     reviewed_basis,
     cancellation_dates,
     relevant_cancellation,
@@ -1537,13 +1615,12 @@ def _prepare_instrument_inputs(
     from hermes_finance.services.source_return_evidence import (
         PayoutReadInputs,
         analytical_coupon_links,
-        historical_payout_evidence,
     )
 
-    retained_proofs = {} if clean_projection else None
-    historical_evidence = historical_payout_evidence(
-        session, source_account, selected, native_scope, retained_proofs
+    historical_evidence, historical_proofs = _historical_payouts(
+        session, source_account, selected, native_scope
     )
+    retained_proofs = historical_proofs if clean_projection else None
     analytical_payouts = (
         analytical_coupon_links(
             session, selected, native_scope, historical_evidence=historical_evidence
@@ -1559,17 +1636,17 @@ def _prepare_instrument_inputs(
             for view in views
             for row in view["document"].get("money", [])
         }
+        conflicts = defaultdict(list)
+        for isin, opening, closing in payout_conflicts:
+            conflicts[isin].append((opening, closing))
+        for isin, retained in (retained_proofs or {}).items():
+            for proof in retained:
+                if _PDF_PAYOUT_CONFLICTS.intersection(proof.coverage["payouts"].reason_codes):
+                    conflicts[isin].append((proof.opening_date, proof.closing_date))
         analytical_payouts = {
             ref: isin
             for ref, isin in analytical_payouts.items()
-            if not any(
-                proof.opening_date < dates[ref] <= proof.closing_date
-                and set(proof.coverage["payouts"].reason_codes) & _PDF_PAYOUT_CONFLICTS
-                for proof in [
-                    *([clean_proofs[isin]] if isin in clean_proofs else []),
-                    *(retained_proofs or {}).get(isin, ()),
-                ]
-            )
+            if not any(start < dates[ref] <= end for start, end in conflicts.get(isin, ()))
         }
     payout_inputs = PayoutReadInputs(session, views)
     events, references = read_events(
@@ -1671,6 +1748,8 @@ def _prepare_instrument_inputs(
         native_account,
         retained_proofs,
         identities,
+        _money_roles(views),
+        _analysis_event_reader(events),
     )
 
 
@@ -1705,6 +1784,7 @@ def read_instrument_returns(
     available_period: bool = False,
     excluded_periods=(),
     clean_projection: bool = False,
+    _disposals_only: bool = False,
 ) -> SourceInstrumentReturns:
     """Isolate unreadable sources and individual operand gaps; perform no writes.
 
@@ -1722,6 +1802,10 @@ def read_instrument_returns(
         reconcile_account,
     )
 
+    if _disposals_only and (
+        not clean_projection or include_monthly_history or opening_date is None
+    ):
+        raise ValueError("Disposal candidates require a dated clean projection")
     if (opening_date is None) != (closing_date is None) or (
         opening_date is not None and opening_date >= closing_date
     ):
@@ -1737,7 +1821,13 @@ def read_instrument_returns(
 
     investment = (
         instrument_result(
-            session, source_account, selected, requested_isin, opening_date, closing_date
+            session,
+            source_account,
+            selected,
+            requested_isin,
+            opening_date,
+            closing_date,
+            clean_projection=clean_projection,
         )
         if clean_projection
         or not available_period
@@ -1802,19 +1892,16 @@ def read_instrument_returns(
         and closing_date in (None, max(date.fromisoformat(v["covered_to"]) for v in valid_views))
     )
     cache = session.info.get(_SOURCE_SCOPE_READS)
+    payout_conflicts = _payout_conflicts(clean_proofs)
     input_key = (
         "instrument_inputs",
         source_account,
         clean_projection,
         relevant_cancellation,
         tuple(sorted(cancellation_dates.items())),
-        catalogue_outer,
+        clean_projection and catalogue_outer,
         reviewed_basis,
-        json.dumps(
-            {isin: asdict(analysis) for isin, analysis in clean_proofs.items()},
-            sort_keys=True,
-            default=str,
-        ),
+        payout_conflicts,
     )
     if cache is None or input_key not in cache:
         prepared = _prepare_instrument_inputs(
@@ -1823,7 +1910,7 @@ def read_instrument_returns(
             selected,
             native_scope,
             clean_projection=clean_projection,
-            clean_proofs=clean_proofs,
+            payout_conflicts=payout_conflicts,
             reviewed_basis=reviewed_basis,
             cancellation_dates=cancellation_dates,
             relevant_cancellation=relevant_cancellation,
@@ -1845,20 +1932,41 @@ def read_instrument_returns(
         native_account,
         retained_proofs,
         identities,
+        money_roles,
+        analysis_events,
     ) = prepared
     analysis_gaps = _clean_analysis_gaps(gaps, events) if clean_projection else gaps
     instruments = []
     historical_results = {}
     account_analyses = []
     reconciliation = None
+    if _disposals_only:
+        # A disposal requires a delivered sale or redemption. A missing mark,
+        # empty boundary or purchase alone can never establish one. Preserve
+        # REPO witnesses as well, including their account-wide guard.
+        candidates = {
+            e.isin
+            for e in events
+            if e.kind in {"SELL", "REDEMPTION"} or "repo_trade_unsupported" in e.reason_codes
+        }
+        candidates.update(
+            t["core"]["isin"]
+            for v in views
+            for t in v["document"].get("trades", ())
+            if t.get("repo_observed")
+        )
     if sources:
         start = min(s.covered_from for s in sources).replace(day=1)
         end = max(s.covered_to for s in sources)
         first = opening_date or min(s.covered_from for s in sources) - timedelta(days=1)
         last = closing_date or max(s.covered_to for s in sources)
         for isin, metadata in sorted(identities.items()):
+            if _disposals_only and isin not in candidates:
+                continue
             if requested_isin is not None and isin != requested_isin:
                 continue
+            # _month also inspects other ISINs for trade identity collisions.
+            local_events = analysis_events(isin)
             kind = next(iter(metadata["types"])) if len(metadata["types"]) == 1 else None
             name = next(iter(metadata["names"])) if len(metadata["names"]) == 1 else None
             rows = []
@@ -1887,7 +1995,7 @@ def read_instrument_returns(
                         kind,
                         row.month - timedelta(days=1),
                         _month_end(row.month),
-                        events,
+                        local_events,
                         references,
                         analysis_gaps,
                         reviewed_basis=reviewed_basis,
@@ -1901,7 +2009,7 @@ def read_instrument_returns(
                 kind,
                 first,
                 last,
-                events,
+                local_events,
                 references,
                 analysis_gaps,
                 reviewed_basis=reviewed_basis,
@@ -1955,7 +2063,7 @@ def read_instrument_returns(
                         kind,
                         candidate_start,
                         candidate_end,
-                        events,
+                        local_events,
                         references,
                         analysis_gaps,
                         reviewed_basis=reviewed_basis,
@@ -2002,7 +2110,7 @@ def read_instrument_returns(
                     analysis = _clean_historical_payout_conflicts(analysis, proof)
             # Instrument R2 does not grant account reconciliation/EOD authority.
             account_analyses.append(
-                analyse(views, isin, kind, first, last, events, references, analysis_gaps)
+                analyse(views, isin, kind, first, last, local_events, references, analysis_gaps)
                 if kind == "bond" and reviewed_basis is not None
                 else outer_analysis
             )
@@ -2039,16 +2147,19 @@ def read_instrument_returns(
             instruments.append(
                 SourceInstrumentReturn(isin, name, kind, tuple(rows), _all_time(rows), analysis)
             )
-        reconciliation = reconcile_account(
-            session,
-            views,
-            first,
-            last,
-            account_analyses,
-            events,
-            filtered=requested_isin is not None,
-        )
-    if instruments:
+        # A candidate subset must never claim account coverage or be exposed
+        # as an account result. Only the private disposal reader consumes it.
+        if not _disposals_only:
+            reconciliation = reconcile_account(
+                session,
+                views,
+                first,
+                last,
+                account_analyses,
+                events,
+                filtered=requested_isin is not None,
+            )
+    if instruments and not _disposals_only:
         from hermes_finance.services.source_investment_proofs import (
             read_latest_display_candidates,
             resolve_display_name,
@@ -2088,4 +2199,4 @@ def read_instrument_returns(
             e for e in events if e.attribution_basis == "account_only"
         ),
     )
-    return _with_return_breakdown(result, views)
+    return _with_return_breakdown(result, views, money_roles=money_roles)

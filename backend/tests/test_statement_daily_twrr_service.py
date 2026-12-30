@@ -1,6 +1,7 @@
 """End-of-day estimates are distinct from the evidence for exact TWRR."""
 
 import json
+from collections import Counter
 from datetime import date
 from decimal import Decimal
 from types import SimpleNamespace
@@ -47,7 +48,9 @@ def test_calendar_preserves_independent_rate_reasons(monkeypatch, closing, flow,
     monkeypatch.setattr(
         periods, "_series", lambda *_: ({"a": [part]}, legs, 0, {first} if flow else set())
     )
-    result = service.statement_daily_twrr(None, {"a": 1}, START, END, ClosePrices(), calendar=True)
+    result = service.statement_daily_twrr(
+        SimpleNamespace(info={}), {"a": 1}, START, END, ClosePrices(), calendar=True
+    )
     assert result["status"] == "estimated" and result["value"] is not None
     assert result[key] is None and reason in result["warnings"]
 
@@ -169,7 +172,7 @@ def test_daily_scope_uses_whole_membership_history(monkeypatch, start_second, in
             account_id=1, effective_from=start_second, effective_to=END, include_in_returns=included
         ),
     ]
-    session = SimpleNamespace(scalars=lambda q: rows)
+    session = SimpleNamespace(info={}, scalars=lambda q: rows)
     monkeypatch.setattr(service, "_performance_currency", lambda s: ("RUB", set()))
     monkeypatch.setattr(service.proofs, "read_reports", lambda *a, **kw: [])
     result = service.statement_daily_twrr(session, {"a": 1}, START, END, ClosePrices())
@@ -187,6 +190,101 @@ def test_real_saved_report_has_no_authority_to_create_exact_points(database, mon
         assert result["reason"] in {"twrr_base", "missing_price", "incomplete_holdings"}
         assert result["value"] is None
     assert snapshot(database) == before
+
+
+def test_calendar_reuses_inputs_but_rechecks_each_window_and_next_read(database, monkeypatch):
+    import test_portfolio_dietz_service as joint
+    from test_investment_review_service import _second_account
+
+    from hermes_finance.services import statement_calendar as calendar
+    from hermes_finance.services import statement_period as periods
+
+    end = date(2030, 11, 30)
+    boundary = date(2030, 10, 31)
+    with database.session_factory() as session:
+        _second_account(session)
+    # Extend the synthetic joint report so every monthly window clips the
+    # same two statements. Both still contain their original January trades.
+    monkeypatch.setattr(joint, "END", end)
+    monkeypatch.setattr(joint, "FILENAME", joint.FILENAME.replace("31.01.30", "30.11.30"))
+    save_joint_month(database, monkeypatch)
+    reads = Counter()
+
+    def trace(module, name):
+        original = getattr(module, name)
+
+        def counted(*args, **kwargs):
+            reads[name] += 1
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(module, name, counted)
+
+    trace(service, "_scope_history")
+    trace(periods, "_proof_index")
+    trace(periods, "_check_transfers")
+    trace(ClosePrices, "index")
+    prices = _book(
+        day=str(boundary), isin=joint.ISIN, kind="stock", clean_rub="100", accrued_rub=None
+    )
+
+    def read(session, book):
+        groups = calendar.read_calendar(session, end, book)["groups"]
+        return {tuple(g["account_ids"]): [r["estimate"] for r in g["rows"]] for g in groups}
+
+    with database.session_factory() as session:
+        with source_read_snapshot(session):
+            missing = read(session, ClosePrices())
+            assert sum(map(len, missing.values())) == 48
+            assert missing[1, 2][-1]["reason"] == "missing_price"
+            assert reads == {
+                "_scope_history": 3,
+                "_proof_index": 1,
+                "_check_transfers": 1,
+                "index": 1,
+            }
+            # A distinct price book in the very same read has its own index.
+            priced = read(session, prices)
+            assert reads["index"] == 2 and reads["_proof_index"] == 1
+            assert priced[1, 2][-1]["pnl_kopecks"] == "20000"
+            assert priced[1, 2][-1]["status"] == "estimated"
+            assert priced[1, 2][-1]["flow_dates"] == []
+            assert priced[1, 2][0]["flow_dates"] == ["2030-01-17"]
+        session.add(
+            service.Membership(account_id=1, effective_from=boundary, include_in_returns=True)
+        )
+        session.commit()
+        changed = read(session, prices)
+        assert reads["_scope_history"] == 6 and reads["_proof_index"] == 2
+        for scope in ((1,), (1, 2)):
+            assert changed[scope][0]["reason"] == "statement_scope_ambiguous"
+            assert changed[scope][-1] == priced[scope][-1]
+        assert changed[(2,)] == priced[(2,)]
+
+
+def test_redemptions_are_scoped_to_native_link_and_snapshot(database, monkeypatch):
+    from hermes_finance.services import source_instrument_returns, statement_period
+
+    reads = []
+
+    def read(session, *, source_account, **kwargs):
+        reads.append(source_account)
+        link = {"status": "linked", "financial_account_id": 1}
+        return SimpleNamespace(account_link=link, instruments=[])
+
+    monkeypatch.setattr(source_instrument_returns, "read_instrument_returns", read)
+    with database.session_factory() as session:
+        with source_read_snapshot(session):
+            events = statement_period._redemptions(session, "a", 1)
+            events.append((MID, ISIN, -1, 100))
+            assert not statement_period._redemptions(session, "a", 1)
+            assert reads == ["a"]
+            with pytest.raises(_Incomplete, match="statement_scope_ambiguous"):
+                statement_period._redemptions(session, "a", 2)
+            assert not statement_period._redemptions(session, "b", 1)
+            assert reads == ["a", "a", "b"]
+        with source_read_snapshot(session):
+            assert not statement_period._redemptions(session, "a", 1)
+            assert reads == ["a", "a", "b", "a"]
 
 
 def test_daily_account_and_portfolio_need_same_members_and_closes(database, monkeypatch):

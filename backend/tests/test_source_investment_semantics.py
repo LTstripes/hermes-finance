@@ -28,6 +28,7 @@ SEMANTIC_MODULES = (
     "services/ai_statement_cash.py",
     "services/ai_review_overview.py",
     "services/investment_reconciliation.py",
+    "services/investment_projections.py",
     "services/investment_result_positions.py",
     "services/investment_results.py",
     "services/investment_executions.py",
@@ -199,9 +200,16 @@ SEMANTIC_MODULES = (
 # #1432 verifies existing account endpoints, payouts and source cash before
 # exact TWRR reads. #1595 projects proofs into per-lot income and costs in
 # the card and exports. Neither changes how V40 source reports are sealed.
+# #1598 shares evidence inside one read and reuses finished position results
+# only under an identical GET snapshot. #1600 projects holding durations
+# from existing settlement dates. Neither changes how V40 proofs are sealed.
+# #1598 reuses finished read projections and indexes evidence in memory.
+# V40 still seals the same native inputs, proofs and financial decisions.
+# #1130 adds a cash-only inventory for annual tax comparisons. The ordinary
+# return reader still requires every section and preserves its V40 blockers.
 SEMANTICS_PIN = (
     "source_investment_semantics_v40",
-    "5c8d970787a7638b1b1248581ea863293d9be3f5431350431c93e7234dc35158",
+    "8388815fd3d26d4462f6cfec851e799ada8450c8e7dd131c2a52308377527e0b",
 )
 
 
@@ -277,9 +285,11 @@ CUSTODY_MODULES = (
 )
 # Coupon record dates are optional money metadata. They do not alter
 # the custody grammar, quantities or settlement evidence.
+# #1130 never opts custody into the separate tax money inventory. Unknown
+# transfers still block the full report, including after a successful tax read.
 CUSTODY_PIN = (
     "source_custody_structure_v4",
-    "4d344b6fa61fecb764c565726ac396303775d85162ab30479bccb634b397c0ec",
+    "23eb75c4c0557c14df8c9c6e0b297b2dcf52f10152f457c91600a64da172160a",
 )
 
 

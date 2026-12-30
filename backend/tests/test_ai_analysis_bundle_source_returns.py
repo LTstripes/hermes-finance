@@ -138,7 +138,7 @@ def test_current_clean_returns_match_ordinary_overview_and_card(database, monkey
         overview["annual_return"] = read_annual_return(session, overview["source_accounts"])
         isin = clean["accounts"][0]["instruments"][0]["isin"]
         card = returns_overall.read_clean_instrument_card(session, isin)
-    assert report["schema_version"] == "3.26.0"
+    assert report["schema_version"] == "3.28.0"
     assert report["sections"]["capital_flow_twrr"] == {
         "status": "unavailable",
         "reason_codes": ["performance_window_reporting_month_not_closed"],
@@ -499,6 +499,14 @@ def test_v32_partial_summaries_reuse_one_index_and_keep_stale_history_excluded(
         ]
 
 
+def _assert_export_matches_card(exported, purchases):
+    # Card holding periods are deliberately absent from the existing AI schema.
+    assert all("holding_days" in row for row in purchases)
+    assert [
+        {k: v for k, v in row.items() if k not in {"id", "return_context"}} for row in exported
+    ] == [{k: v for k, v in row.items() if k not in {"id", "holding_days"}} for row in purchases]
+
+
 def test_current_fifo_export_matches_card(database):
     from test_source_instrument_returns_service import save
 
@@ -532,7 +540,7 @@ def test_current_fifo_export_matches_card(database):
         assert compact.status_code == 200, compact.text
     assert response.status_code == 200, response.text
     report = response.json()
-    assert report["schema_version"] == "3.26.0"
+    assert report["schema_version"] == "3.28.0"
     data = report["sections"]["clean_returns"]["data"]
     assert data["purchase_method"] == "fifo_clean_price_and_sales_without_payouts_v1"
     account = data["accounts"][0]
@@ -544,9 +552,11 @@ def test_current_fifo_export_matches_card(database):
     assert [row["total"]["sell_fee_kopecks"] for row in actual] == ["900", "0"]
     assert [row["total"]["result_kopecks"] for row in actual] == ["6800", "-5700"]
     assert [row["id"] for row in actual] == ["purchase-1", "purchase-2"]
-    assert [
-        {k: v for k, v in row.items() if k not in {"id", "return_context"}} for row in actual
-    ] == [{k: v for k, v in row.items() if k not in {"id", "return_context"}} for row in expected]
+    _assert_export_matches_card(actual, expected)
+    assert [row["holding_days"] for row in expected] == [
+        {"start_date": "2030-04-17", "minimum": 0, "maximum": 0},
+        {"start_date": "2030-04-17", "minimum": 13, "maximum": 13},
+    ]
     assert [row["price_result_kopecks"] for row in actual] == ["8000", "-5000"]
     assert [row["return_fraction"] for row in actual] == ["0.8", "-0.25"]
     assert ACCOUNT not in canonical_json(report)
@@ -565,7 +575,8 @@ def test_current_fifo_export_matches_card(database):
     validate_ai_financial_review(report)
     # The previous schema rejects totals, but still validates the saved price-only format.
     saved = response.json()
-    saved["$schema"] = saved["$schema"].replace("3.26.0", "3.24.0")
+    del saved["tax_year_review"]
+    saved["$schema"] = saved["$schema"].replace("3.28.0", "3.24.0")
     saved["schema_version"] = "3.24.0"
     with pytest.raises(AiFinancialReviewValidationError):
         validate_ai_financial_review(saved)
@@ -668,6 +679,8 @@ def test_pair_purchase_results_follow_current_rights_and_batch_two_issues(databa
             source = card["accounts"][0]
             assert account["account_ref"] == source["ai_account_ref"]
             assert item["purchases"][0]["total"] == source["purchases"][0]["total"]
+            assert "holding_days" not in item["purchases"][0]
+            assert source["purchases"][0]["holding_days"]["maximum"] == 13
             assert item["actual_payments"][0]["cash_status"] == "observed_only"
         clean = full["sections"]["clean_returns"]["data"]
         assert all(s["payouts"]["value"] is None for s in clean["isin_summary"])
@@ -748,12 +761,9 @@ def test_v31_keeps_closed_purchase_when_open_valuation_is_unknown(database):
     assert ai_account["account_ref"] == card_account["ai_account_ref"]
     assert ai_account["period"] == card_account["period"]
     rows = ai_account["instruments"][0]["purchases"]
-    assert [
-        {k: v for k, v in row.items() if k not in {"id", "return_context"}} for row in rows
-    ] == [
-        {k: v for k, v in row.items() if k not in {"id", "return_context"}}
-        for row in card_account["purchases"]
-    ]
+    _assert_export_matches_card(rows, card_account["purchases"])
+    assert card_account["purchases"][0]["holding_days"]["maximum"] == 0
+    assert card_account["purchases"][1]["holding_days"] is None
     assert rows[0]["price_result_kopecks"] == "8000" and rows[0]["return_fraction"] == "0.8"
     assert rows[1]["value_kopecks"] is None and rows[1]["price_result_kopecks"] is None
     assert rows[1]["status"] == "partial" and "closing_value_unknown" in rows[1]["reason_codes"]
@@ -801,12 +811,7 @@ def test_v31_blank_nkd_keeps_the_statement_total_of_a_later_bond_purchase(databa
         and exported["period"] == account["period"]
     )
     rows = exported["instruments"][0]["purchases"]
-    assert [
-        {k: v for k, v in row.items() if k not in {"id", "return_context"}} for row in rows
-    ] == [
-        {k: v for k, v in row.items() if k not in {"id", "return_context"}}
-        for row in account["purchases"]
-    ]
+    _assert_export_matches_card(rows, account["purchases"])
     assert rows[0]["price_result_kopecks"] == "8000" and rows[0]["return_fraction"] == "0.8"
     assert rows[1]["cost_kopecks"] == "20000" and rows[1]["price_result_kopecks"] == "-5000"
     assert "purchase_nkd_basis_unknown" in rows[1]["reason_codes"]
@@ -850,12 +855,7 @@ def test_v31_fifo_same_day_buys_sold_together_match_card(database):
         and exported["period"] == account["period"]
     )
     rows = exported["instruments"][0]["purchases"]
-    assert [
-        {k: v for k, v in row.items() if k not in {"id", "return_context"}} for row in rows
-    ] == [
-        {k: v for k, v in row.items() if k not in {"id", "return_context"}}
-        for row in account["purchases"]
-    ]
+    _assert_export_matches_card(rows, account["purchases"])
     assert [row["price_result_kopecks"] for row in rows] == ["5000", "-5000"]
     assert [row["return_fraction"] for row in rows] == ["0.5", "-0.25"]
     assert snapshot(database) == before
@@ -2003,6 +2003,7 @@ def test_v32_preserves_saved_v3_validation(database, monkeypatch, version):
         legacy.pop("annual_return", None)
         legacy["reading_guide"].pop("annual_return", None)
     # Recreate the historic payload shape without any later sections.
+    del report["tax_year_review"]
     for point in report["sections"]["historical_dynamics"]["data"]["history"]:
         for key in (
             "expense_basis",

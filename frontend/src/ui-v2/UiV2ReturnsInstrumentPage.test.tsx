@@ -275,7 +275,157 @@ function addIsinSummary(card: ReturnType<typeof instrumentCardFixture>) {
       exclusions: [{ account_ref: "source-account-2", reason_codes: ["clean_trades_incomplete"] }],
     },
   };
+  return card.isin_summary;
 }
+
+function payoutCardFixture() {
+  const card = instrumentCardFixture();
+  const summary = addIsinSummary(card);
+  for (const [i, account] of card.accounts.entries()) {
+    const clean = account.clean;
+    if (!clean) throw new Error("Missing synthetic account");
+    account.period = card.accounts[0].period;
+    account.detail = null;
+    clean.opening_date = "2030-04-30";
+    clean.closing_date = "2030-05-31";
+    clean.coupons.value = "0";
+    clean.dividends.value = clean.payouts.value = i ? "479" : "725";
+    clean.payouts.status = "supported";
+  }
+  card.summary.coupons.value = "0";
+  card.summary.dividends.value = card.summary.payouts.value = "1204";
+  summary.dividends.value = summary.dividends.known_kopecks = "1204";
+  summary.payouts.value = summary.payouts.known_kopecks = "1204";
+  summary.total_result = { value: "800", known_kopecks: "800", exclusions: [] };
+  return { card, summary };
+}
+
+async function openIsinTotals(card: ReturnType<typeof instrumentCardFixture>) {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => response(card)),
+  );
+  setup("/v2/returns/instrument/RU000A000002?detail_scope=source%3ASYNTH-A");
+  const toggle = await screen.findByText("Итого по всем счетам");
+  fireEvent.click(toggle);
+  return within(toggle.closest("details") as HTMLElement);
+}
+
+test("all-account result includes statement payouts once even when the journal starts later", async () => {
+  const { card, summary } = payoutCardFixture();
+  for (const part of [summary.dividends, summary.payouts]) {
+    part.value = null;
+    part.known_kopecks = "301";
+    part.exclusions = [
+      { account_ref: "source-account-2", reason_codes: ["booked_income_incomplete"] },
+    ];
+  }
+  const totals = await openIsinTotals(card);
+  expect(totals.getByText("Результат с выплатами").parentElement).toHaveTextContent("8 ₽");
+  const statements = totals.getByText("Выплаты по выпискам").parentElement;
+  expect(statements).toHaveTextContent("Дивиденды 12,04");
+  expect(statements).not.toHaveTextContent("3,01");
+  const journal = totals.getByText("Подтверждено в журнале").parentElement;
+  expect(journal).toHaveTextContent("Дивиденды 3,01 ₽ · известная часть");
+  expect(journal).toHaveTextContent("Купоны 0 ₽");
+  expect(totals.getAllByText(/12,04/)).toHaveLength(1);
+  expect(totals.getAllByText(/3,01/)).toHaveLength(1);
+  expect(totals.getByText(/Учебный счёт Б — выплаты сверены не полностью/)).toBeVisible();
+  expect(totals.getByText(/Выплаты по выпискам уже входят в результат/)).toBeVisible();
+});
+
+test("equal complete statement and journal coverage needs only one breakdown", async () => {
+  const { card, summary } = payoutCardFixture();
+  summary.account_refs.reverse();
+  const clean = card.accounts[1].clean;
+  if (!clean) throw new Error("Missing synthetic account");
+  clean.pnl.status = "provisional";
+  const totals = await openIsinTotals(card);
+  expect(totals.getByText("Результат с выплатами").parentElement).toHaveTextContent("8 ₽ · оценка");
+  expect(totals.getByText("Выплаты по выпискам").parentElement).toHaveTextContent(
+    "Дивиденды 12,04",
+  );
+  expect(totals.queryByText("Подтверждено в журнале")).toBeNull();
+  expect(totals.getByText(/Суммы в журнале совпадают/)).toBeVisible();
+});
+
+test("a missing valuation does not turn confirmed statement payouts into partial amounts", async () => {
+  const { card, summary } = payoutCardFixture();
+  const clean = card.accounts[1].clean;
+  if (!clean) throw new Error("Missing synthetic account");
+  clean.pnl.value = null;
+  clean.pnl.status = "unavailable";
+  summary.total_result.value = null;
+  for (const key of ["pnl", "payouts", "dividends", "coupons"] as const)
+    card.summary[key].reason_codes = ["clean_partial_result"];
+  const totals = await openIsinTotals(card);
+  const statements = totals.getByText("Выплаты по выпискам").parentElement;
+  expect(statements).toHaveTextContent("Дивиденды 12,04 ₽");
+  expect(statements).not.toHaveTextContent("известная часть");
+  expect(totals.queryByText("Подтверждено в журнале")).toBeNull();
+  expect(totals.queryByText(/уже входят в результат/)).toBeNull();
+  expect(totals.getByText(/Суммы в журнале совпадают/)).toBeVisible();
+});
+
+test("an equal journal subtotal is still partial when a booking is missing", async () => {
+  const { card, summary } = payoutCardFixture();
+  const clean = card.accounts[0].clean;
+  if (!clean) throw new Error("Missing synthetic account");
+  clean.coupons.value = "300";
+  clean.dividends.value = "425";
+  clean.dividends.status = clean.payouts.status = "provisional";
+  card.summary.coupons.value = summary.coupons.value = summary.coupons.known_kopecks = "300";
+  card.summary.dividends.value = summary.dividends.known_kopecks = "904";
+  summary.dividends.value = summary.payouts.value = null;
+  summary.total_result.value = null;
+  const totals = await openIsinTotals(card);
+  const statements = totals.getByText("Выплаты по выпискам").parentElement;
+  expect(statements).toHaveTextContent("12,04 ₽ · оценка");
+  expect(statements).toHaveTextContent("Купоны 3 ₽");
+  expect(statements).toHaveTextContent("Дивиденды 9,04 ₽ · оценка");
+  const journal = totals.getByText("Подтверждено в журнале").parentElement;
+  expect(journal).toHaveTextContent("12,04 ₽ · известная часть");
+  expect(totals.queryByText(/уже входят в результат|Суммы в журнале совпадают/)).toBeNull();
+});
+
+test("known zero, incomplete zero and unknown remain distinct even with equal subtotals", async () => {
+  const { card, summary } = payoutCardFixture();
+  for (const account of card.accounts) {
+    const clean = account.clean;
+    if (!clean) throw new Error("Missing synthetic account");
+    clean.coupons.value = null;
+    clean.coupons.status = "unavailable";
+    clean.dividends.value = clean.payouts.value = "0";
+    clean.dividends.status = clean.payouts.status = "partial";
+  }
+  card.summary.coupons.value = null;
+  card.summary.dividends.value = card.summary.payouts.value = "0";
+  summary.dividends.value = summary.payouts.value = null;
+  summary.dividends.known_kopecks = summary.payouts.known_kopecks = "0";
+  summary.total_result.value = null;
+  const totals = await openIsinTotals(card);
+  const statements = totals.getByText("Выплаты по выпискам").parentElement;
+  expect(statements).toHaveTextContent("Дивиденды 0 ₽ · известная часть");
+  expect(statements).toHaveTextContent("Купоны Неизвестно");
+  const journal = totals.getByText("Подтверждено в журнале").parentElement;
+  expect(journal).toHaveTextContent("Купоны 0 ₽");
+  expect(journal).toHaveTextContent("Дивиденды 0 ₽ · известная часть");
+  expect(totals.queryByText(/уже входят в результат/)).toBeNull();
+});
+
+test.each(["period", "account", "duplicate"])(
+  "the statement aggregate is not attributed to a different ISIN %s scope",
+  async (mismatch) => {
+    const { card, summary } = payoutCardFixture();
+    if (mismatch === "period") summary.period_start = "2030-03-31";
+    if (mismatch === "account") summary.account_refs[1] = "snapshot-account-3";
+    if (mismatch === "duplicate") card.accounts[1].ai_account_ref = "source-account-1";
+    const totals = await openIsinTotals(card);
+    expect(totals.queryByText("Выплаты по выпискам")).toBeNull();
+    expect(totals.getByText("Подтверждено в журнале").parentElement).toHaveTextContent("12,04");
+    expect(totals.queryByText(/уже входят в результат|Суммы в журнале совпадают/)).toBeNull();
+  },
+);
 
 test("ISIN totals preserve selected scope and show a monthly execution gap", async () => {
   const card = instrumentCardFixture();
@@ -516,6 +666,7 @@ const purchaseFixture = {
   id: "settled-buy",
   date: "2030-05-01",
   settlement_date: "2030-05-02",
+  holding_days: { start_date: "2030-05-03", minimum: 7, maximum: 28 },
   quantity: "2",
   remaining_quantity: "1",
   cost_kopecks: "10000",
@@ -544,6 +695,7 @@ test("purchase results compare price with total and open only the chosen account
       ...purchaseFixture,
       date: "2030-04-12",
       settlement_date: "2030-04-14",
+      holding_days: { start_date: "2030-04-15", minimum: 21, maximum: 21 },
       total: {
         ...purchaseFixture.total,
         payout_kopecks: "123",
@@ -567,10 +719,16 @@ test("purchase results compare price with total and open only the chosen account
   const expand = first.getByRole("button", { name: /Расчёт.*Учебный счёт А/ });
   expect(first.getByText("−1,0%")).toBeVisible();
   expect(expand).toHaveTextContent("+4 ₽");
-  expect(expand).toHaveTextContent("+4,0%");
+  expect(expand).toHaveTextContent("+4,0% за 7–28 дней");
+  expect(expand).toHaveAccessibleName(/за 7–28 дней/);
+  expect(first.getByText("за 7–28 дней")).toHaveAttribute(
+    "title",
+    "С поставки 03.05.2030 до выбытия каждой части или оценки остатка",
+  );
   expect(expand.closest("td")).toHaveAttribute("data-tone", "positive");
   expect(second.getByRole("button")).toHaveTextContent("0 ₽");
-  expect(second.getByRole("button")).toHaveTextContent("0,0%");
+  expect(second.getByRole("button")).toHaveTextContent("0,0% за 21 день");
+  expect(region.queryByText(/дневные комиссии счёта/)).toBeNull();
   expect(region.queryByText("Дивиденды")).toBeNull();
   const count = fetchCard.mock.calls.length;
   fireEvent.click(expand);
@@ -578,6 +736,9 @@ test("purchase results compare price with total and open only the chosen account
   expect(first.getByText("Дивиденды").parentElement).toHaveTextContent("5,25 ₽");
   expect(first.getByText("Комиссия покупки").parentElement).toHaveTextContent("0,11 ₽");
   expect(first.getByText("Комиссия продажи").parentElement).toHaveTextContent("0,12 ₽");
+  expect(first.getByText(/подтверждённые комиссии сделок/)).toHaveTextContent(
+    /Общие и дневные комиссии счёта не делим между покупками.*тариф с дневной комиссией может казаться выгоднее/,
+  );
   expect(first.getByText(/4,02 ₽/)).toHaveTextContent("+4,02 ₽ · 4,02%");
   expect(second.queryByText("Дивиденды")).toBeNull();
   fireEvent.click(expand);
@@ -593,6 +754,8 @@ test("bond purchases keep coupons and unavailable totals distinct from price mov
     ...(["rights", "commission", "history", "valuation"] as const).map((reason) => ({
       ...purchaseFixture,
       id: reason,
+      holding_days:
+        reason === "history" || reason === "valuation" ? null : purchaseFixture.holding_days,
       total: {
         status: "unavailable" as const,
         reason,
@@ -613,6 +776,8 @@ test("bond purchases keep coupons and unavailable totals distinct from price mov
     await screen.findByRole("region", { name: "Результат сохранённых покупок" }),
   );
   expect(region.getAllByText("−1,0%")).toHaveLength(5);
+  expect(region.getAllByText("Срок неизвестен")).toHaveLength(2);
+  expect(region.getAllByText("за 7–28 дней")).toHaveLength(3);
   fireEvent.click(region.getByRole("button", { name: /Расчёт/ }));
   expect(region.getByText("Купоны").parentElement).toHaveTextContent("5,25 ₽");
   const buttons = region.getAllByRole("button", { name: /Почему нет итога/ });
@@ -643,6 +808,7 @@ test("an amount without a rate retains its own meaning for a fund", async () => 
     {
       ...purchaseFixture,
       remaining_quantity: "2",
+      holding_days: { start_date: "2030-05-31", minimum: 0, maximum: 0 },
       cost_kopecks: "0",
       sale_proceeds_kopecks: "0",
       value_kopecks: "10000",
@@ -669,9 +835,13 @@ test("an amount without a rate retains its own meaning for a fund", async () => 
   );
   const toggle = region.getByRole("button", { name: /Расчёт/ });
   expect(toggle).toHaveTextContent("+100 ₽");
+  expect(toggle).toHaveTextContent("за 0 дней");
   expect(toggle).not.toHaveTextContent("%");
   fireEvent.click(toggle);
   expect(region.getByText("Выплаты").parentElement).toHaveTextContent("0 ₽");
+  expect(region.getByText("Комиссия покупки").parentElement).toHaveTextContent("0 ₽");
+  expect(region.getByText("Комиссия продажи").parentElement).toHaveTextContent("0 ₽");
+  expect(region.getByText(/дневные комиссии счёта/)).toBeVisible();
   expect(region.getByText(/без процента/)).toBeVisible();
 });
 
@@ -703,6 +873,7 @@ test("a shared gap explains the entire account once without repeating unavailabl
   expect(screen.getByRole("button", { name: "К покупкам" })).toBeVisible();
   expect(region.getByText(/право на выплату/)).toBeVisible();
   expect(region.getAllByText("−1,0%")).toHaveLength(8);
+  expect(region.getAllByText("за 7–28 дней")).toHaveLength(8);
   expect(region.queryByRole("button", { name: /Почему нет итога/ })).toBeNull();
   expect(region.queryByText(/Нажми на итог/)).toBeNull();
 });
@@ -739,6 +910,7 @@ test("a shared gap keeps the known amounts accessible for each purchase", async 
   expect(region.getAllByText("Дивиденды")[1].parentElement).toHaveTextContent("0 ₽");
   for (const fee of region.getAllByText(/Комиссия покупки|Комиссия продажи/))
     expect(fee.parentElement).toHaveTextContent("—");
+  expect(region.getAllByText(/дневные комиссии счёта/)).toHaveLength(2);
   expect(region.getAllByText("−1,0%")).toHaveLength(3);
 });
 
@@ -2370,6 +2542,74 @@ function bondCoverage(name: string) {
     ],
   };
 }
+
+test.each(["scroll", "open"])(
+  "loads the bond reference on %s without blocking the card",
+  async (action) => {
+    let notify = () => {};
+    const observe = vi.fn();
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
+          notify = () => callback([{ isIntersecting: true }]);
+        }
+        observe = observe;
+        disconnect = vi.fn();
+      },
+    );
+    let reads = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (path: string) => {
+        if (path === instrumentEndpoint)
+          return response({ ...instrumentCardFixture(), kind: "bond" });
+        if (path === `${bondEndpoint}?isin=${referenceIsin}`) {
+          reads++;
+          return response(bondCoverage("Облигация"));
+        }
+        throw new Error(path);
+      }),
+    );
+    setup(referenceRoute);
+    const summary = await screen.findByText("Карточка облигации");
+    await waitFor(() => expect(observe).toHaveBeenCalled());
+    expect(reads).toBe(0);
+    if (action === "open") fireEvent.click(summary);
+    else await act(async () => notify());
+    expect(await screen.findByText(/^Карточка облигации ·/)).toBeVisible();
+    expect(reads).toBe(1);
+  },
+);
+
+test("hides an invalidated bond date while the replacement read is pending", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryKey = ["bond-reference", undefined, referenceIsin, ""];
+  client.setQueryData(queryKey, { ...bondCoverage("Архив"), as_of: "2028-01-31" });
+  await client.invalidateQueries({ queryKey, refetchType: "none" });
+  let finish!: (value: Response) => void;
+  const pending = new Promise<Response>((resolve) => {
+    finish = resolve;
+  });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => {
+      if (path === instrumentEndpoint)
+        return response({ ...instrumentCardFixture(), kind: "bond" });
+      if (path === `${bondEndpoint}?isin=${referenceIsin}`) return pending;
+      throw new Error(path);
+    }),
+  );
+  setup(referenceRoute, client);
+  fireEvent.click(await screen.findByText("Карточка облигации"));
+  expect(screen.queryByText(/31.01.2028/)).toBeNull();
+  expect(await screen.findByText("Загружаю облигации…")).toBeVisible();
+  const threshold = screen.getByLabelText(/Досрочно проверить рейтинг/);
+  expect(threshold).toBeDisabled();
+  await act(async () => finish(response(bondCoverage("Обновлена"))));
+  expect(await screen.findByText(/^Карточка облигации ·/)).toBeVisible();
+  expect(threshold).toBeEnabled();
+});
 
 test.each(["confirmed", "lost response", "server failure"])(
   "keeps the instrument and bond form on apply with %s",

@@ -1381,8 +1381,32 @@ it("ignores a late old comparison after a corrected readback has settled", async
   expect(client.getQueryData(queryKeys.closedReportComparisonBasic)).toEqual(state.comparison);
 });
 
+it("links the newest closed snapshot without starting a sidebar step check", async () => {
+  const { mount, state, reads } = setup();
+  state.months = [
+    uiV2Months[2],
+    uiV2Months[0],
+    { ...uiV2Months[1], month: 6, snapshot_date: "2031-06-30" },
+  ];
+  mount();
+  expect(
+    await screen.findByRole("link", { name: /Рабочий месяц: .*31\.07\.2031/ }),
+  ).toHaveAttribute("href", "/v2/close?month=91");
+  expect(reads).not.toContain("GET /api/months/working-status");
+});
+
+it("checks working status when a stale calendar only knows about closed reports", async () => {
+  const { mount, client, reads } = setup();
+  client.setQueryData(queryKeys.months, [uiV2Months[0]], { updatedAt: 1 });
+  mount();
+  expect(
+    await screen.findByRole("link", { name: /Рабочий месяц: .*4 из 9 шагов/ }),
+  ).toHaveAttribute("href", "/v2/close?month=12");
+  expect(reads).toContain("GET /api/months/working-status");
+});
+
 it("keeps a newer draft separate and routes its single CTA to the server recommendation", async () => {
-  const { mount } = setup();
+  const { mount, reads } = setup();
   mount();
   expect(await screen.findByTestId("v2-draft-action")).toHaveAttribute(
     "href",
@@ -1391,6 +1415,7 @@ it("keeps a newer draft separate and routes its single CTA to the server recomme
   expect(screen.getByTestId("v2-draft-action")).toHaveAccessibleName(
     /Рабочий месяц: Август.2031, 4 из 9 шагов. Продолжить/,
   );
+  expect(reads).toContain("GET /api/months/working-status");
   expect(screen.getByTestId("v2-capital")).toHaveTextContent("2 803 900 ₽");
   // The Month checklist is a Month page read; Home keeps the lighter workflow read.
   const workflowUrls = vi
@@ -1746,6 +1771,7 @@ it("recovers the root report list without querying a guessed report", async () =
   state.monthsError = true;
   mount();
   expect(await screen.findByRole("alert")).toHaveTextContent("Не удалось загрузить");
+  expect(reads).toContain("GET /api/months/working-status");
   expect(reads.some((read) => read.includes("/api/analytics/"))).toBe(false);
   state.monthsError = false;
   fireEvent.click(screen.getByRole("button", { name: "Повторить" }));

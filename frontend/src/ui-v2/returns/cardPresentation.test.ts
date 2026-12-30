@@ -84,6 +84,10 @@ test("exact breakdown requires the same fully known account set for P&L and ever
 });
 
 test("Back retains local filters and rejects external, escaped and nested-card targets", () => {
+  const list = "/v2/returns?view=results&month=11&months=3&account=account%3A2&q=syn&page=2";
+  expect(instrumentBackTarget(`${list}&instrument=isin%3ARU000SYN0001#result-table`)).toBe(
+    `${list}#result-table`,
+  );
   expect(instrumentBackTarget("/v2/returns?account=source%3ASYNTH-A&q=paper#instruments")).toBe(
     "/v2/returns?account=source%3ASYNTH-A&q=paper#instruments",
   );

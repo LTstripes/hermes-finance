@@ -4,6 +4,7 @@ import { useRef } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
 import { investmentResultsQuery, type InvestmentSelection } from "../../api/investmentResults";
 import type { ReportingMonth } from "../../api/types";
+import { closedMonthStatus } from "../monthSelection";
 import sheet from "../ReportSheet.module.css";
 import { Benchmark } from "../returns/Benchmark";
 import { InstrumentReferenceBatchAction } from "../returns/InstrumentReferenceBatchAction";
@@ -18,12 +19,16 @@ import { classNames, periodName } from "./investmentPresentation";
 import styles from "./Portfolio.module.css";
 import { PortfolioTitle } from "./PortfolioTitle";
 import { periods, type usePortfolioRead } from "./usePortfolioRead";
-import { ResultChart } from "./ResultChart";
+import { ResultChart, useResultSeries } from "./ResultChart";
 import { StatementCalendar } from "./StatementCalendar";
 import { ResultFigures } from "./ResultFigures";
 import { ResultInstruments } from "./ResultInstruments";
 
 type Read = ReturnType<typeof usePortfolioRead>;
+
+function workingMonth({ query, reports }: Read) {
+  return closedMonthStatus(reports[0], isQueryReady(query) && !query.isStale);
+}
 
 function SelectedResults({ month, read }: { month: ReportingMonth; read: Read }) {
   const [params, setParams] = useSearchParams();
@@ -41,9 +46,20 @@ function SelectedResults({ month, read }: { month: ReportingMonth; read: Read })
     assetClasses: asset ? [asset] : undefined,
   };
   const filtered = Boolean(asset || account);
-  const validAccount = !account || available?.accounts?.some((a) => a.id === account);
+  const validAccount = !account || !!available?.accounts?.some((a) => a.id === account);
   const detail = investmentResultsQuery(selection);
-  const query = useQuery({ ...detail, enabled: filtered && !!available && validAccount });
+  const query = useQuery({
+    ...detail,
+    enabled: filtered && !!available && validAccount,
+  });
+  // Bars need the closed reports and validated selection. Rates still need
+  // the actual position scopes and valuation dates returned by the server.
+  const series = useResultSeries(
+    selection,
+    month,
+    reports,
+    !invalid && validAccount && !unfiltered.isError,
+  );
   const filteredStale = useReturnsInvalidated(detail.queryKey);
   const window = filtered
     ? validAccount &&
@@ -81,24 +97,14 @@ function SelectedResults({ month, read }: { month: ReportingMonth; read: Read })
   };
   const update = (name: string, value: string) =>
     change({ [name]: value, instrument: null, page: null }, false);
-  const regular = new URLSearchParams(params);
-  regular.delete("statement_year");
-  const calendar = new URLSearchParams(regular);
+  const calendar = new URLSearchParams(params);
+  calendar.set("view", "results");
   calendar.set("statement_year", "1");
-  if (params.get("statement_year") === "1")
-    return (
-      <UiV2Shell active="returns" header={<PortfolioTitle month={month} months={reports} />}>
-        <StatementCalendar
-          key={month.id}
-          end={lastDayOfMonth(month.year, month.month)}
-          back={`${pathname}?${regular}`}
-        />
-      </UiV2Shell>
-    );
   return (
     <UiV2Shell
       active="returns"
       busy={busy}
+      workingStatus={workingMonth(read)}
       header={<PortfolioTitle month={month} months={reports} />}
     >
       <div className={sheet.sheet}>
@@ -164,9 +170,7 @@ function SelectedResults({ month, read }: { month: ReportingMonth; read: Read })
                   current={
                     filtered ? undefined : unfiltered.data?.windows.find((w) => w.months === 1)
                   }
-                  selection={selection}
-                  month={month}
-                  reports={reports}
+                  series={series}
                 />
               )}
             </ResultFigures>
@@ -214,10 +218,34 @@ function SelectedResults({ month, read }: { month: ReportingMonth; read: Read })
 
 export default function PortfolioResults({ read }: { read: Read }) {
   const [params] = useSearchParams();
-  const { query, month } = read;
+  const { pathname } = useLocation();
+  const { query, month, reports } = read;
+  if (month && !query.isError && params.get("statement_year") === "1") {
+    const regular = new URLSearchParams(params);
+    regular.delete("statement_year");
+    return (
+      <UiV2Shell
+        active="returns"
+        workingStatus={workingMonth(read)}
+        header={<PortfolioTitle month={month} months={reports} />}
+      >
+        <StatementCalendar
+          key={month.id}
+          end={lastDayOfMonth(month.year, month.month)}
+          back={`${pathname}?${regular}`}
+        />
+      </UiV2Shell>
+    );
+  }
   if (month && !query.isError) return <SelectedResults key={month.id} month={month} read={read} />;
   return (
-    <UiV2Shell active="returns" busy={query.isFetching} header={<h1>Портфель</h1>}>
+    <UiV2Shell
+      active="returns"
+      busy={query.isFetching}
+      loadMonthStatus={!query.isPending}
+      workingStatus={workingMonth(read)}
+      header={<h1>Портфель</h1>}
+    >
       {query.isError ? (
         <UiV2WidgetState title="Не удалось загрузить месяцы" retry={() => void query.refetch()} />
       ) : !isQueryReady(query) ? (

@@ -115,6 +115,7 @@ _SAFE_GENERIC_MESSAGES = frozenset(
         "account cannot be deleted while it is linked to a debt",
         "account name must not be empty",
         "account type cannot change while the account is linked to a debt",
+        "withdraw annual tax uploads before changing account type",
         "amount must not be negative",
         "annual_rate must not be negative",
         "balance must not be negative",

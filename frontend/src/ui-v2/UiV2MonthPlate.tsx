@@ -11,6 +11,9 @@ import { monthWorkspacePath } from "./monthSelection";
 import styles from "./UiV2Page.module.css";
 import { isQueryReady } from "./UiV2StateBlocks";
 
+// Closed months display their snapshot date. Only a draft needs step counts.
+export type PlateStatus = MonthWorkingStatus | { month: ReportingMonth & { status: "closed" } };
+
 /** Sidebar link to the current working month and its completed section count. */
 export function UiV2MonthPlate({
   loadStatus = true,
@@ -19,7 +22,7 @@ export function UiV2MonthPlate({
   onNavigate,
 }: {
   loadStatus?: boolean;
-  workingStatus?: MonthWorkingStatus;
+  workingStatus?: PlateStatus;
   recommendation?: { draft: ReportingMonth; step: GuidedCloseStepId };
   onNavigate?: (event: MouseEvent<HTMLAnchorElement>, to: string) => void;
 }) {
@@ -75,7 +78,8 @@ export function UiV2MonthPlate({
       ? recommendation.step
       : undefined;
   const to = monthWorkspacePath(month.id, step);
-  const progress = `${status.completed_steps} из ${status.total_steps} шагов`;
+  const steps = "total_steps" in status ? status : null;
+  const progress = steps ? `${steps.completed_steps} из ${steps.total_steps} шагов` : "";
   const state = closed ? `Закрыт · снимок ${formatDate(month.snapshot_date)}` : progress;
   return (
     <Link
@@ -88,8 +92,8 @@ export function UiV2MonthPlate({
     >
       <span className={styles.monthPlateLabel}>Рабочий месяц</span>
       <strong>{title}</strong>
-      {!closed && status.total_steps > 0 && (
-        <progress aria-hidden="true" max={status.total_steps} value={status.completed_steps} />
+      {!closed && steps && steps.total_steps > 0 && (
+        <progress aria-hidden="true" max={steps.total_steps} value={steps.completed_steps} />
       )}
       <span className={styles.monthPlateStatus} data-state={closed ? "closed" : "progress"}>
         {state}

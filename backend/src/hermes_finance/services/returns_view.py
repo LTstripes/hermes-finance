@@ -941,21 +941,36 @@ def read_clean_source_detail(session, *, scope, start, end, isin):
         return apply_clean_detail(detail, data["instruments"][0])
 
 
-def read_detail(session, *, scope, start, end, isin, native_period=False, clean_projection=False):
+def read_detail(
+    session,
+    *,
+    scope,
+    start,
+    end,
+    isin,
+    native_period=False,
+    clean_projection=False,
+    _card_sources=None,
+):
     with source_read_snapshot(session):
         resolved = _validate_scope(session, scope)
         if not scope.startswith("source:"):
             raise ValueError("returns_instrument_scope_unsupported")
-        result = read_instrument_returns(
-            session,
-            source_account=resolved.removeprefix("source:"),
-            opening_date=start,
-            closing_date=end,
-            isin=isin,
-            include_monthly_history=False,
-            available_period=native_period,
-            clean_projection=clean_projection,
-        )
+        source_account = resolved.removeprefix("source:")
+        result = None
+        if native_period and clean_projection and _card_sources is not None:
+            result = _card_sources.get((source_account, start, end, isin))
+        if result is None:
+            result = read_instrument_returns(
+                session,
+                source_account=source_account,
+                opening_date=start,
+                closing_date=end,
+                isin=isin,
+                include_monthly_history=False,
+                available_period=native_period,
+                clean_projection=clean_projection,
+            )
         if len(result.instruments) != 1:
             raise LookupError("returns_instrument_missing")
         row = result.instruments[0]

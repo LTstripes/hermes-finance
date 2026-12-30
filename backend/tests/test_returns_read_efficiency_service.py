@@ -2185,6 +2185,77 @@ def test_clean_card_matches_full_legacy_index(db, monkeypatch):
     assert candidate == baseline
 
 
+@pytest.mark.parametrize("case", ["absent", "current", "extended", "stale", "missing_clean"])
+def test_clean_card_matches_full_details_without_discarded_reads(db, monkeypatch, case):
+    from hermes_finance.api.returns_overall import InstrumentCard
+    from hermes_finance.services import (
+        clean_instrument_return,
+        returns_overall,
+        source_monthly_returns,
+    )
+
+    if case == "absent":
+        save(db, stock=("0", "1", "0", "120"), trades=((ISIN, "1", "100", "0", "3"),))
+    else:
+        _saved_investment(db, monkeypatch)
+        if case != "current":
+            save(db, 2)
+        if case == "stale":
+            with db.session_factory() as session:
+                entry = session.scalar(
+                    select(SourceMoneyClassification).order_by(SourceMoneyClassification.id)
+                )
+                entry.classification = "unknown" if entry.classification != "unknown" else "fee"
+                session.commit()
+
+    def card():
+        with db.session_factory() as session:
+            result = returns_overall.read_clean_instrument_card(session, ISIN)
+            return InstrumentCard.model_validate(result).model_dump_json(exclude_unset=True)
+
+    legacy = returns_overall._instrument_card
+    clean = clean_instrument_return.read_clean_overview
+
+    def overview(session, *, _card_sources=None, **kwargs):
+        data = clean(session, _card_sources=_card_sources, **kwargs)
+        if case == "missing_clean":
+            data["accounts"][0]["result"]["instruments"].clear()
+        return data
+
+    before = snapshot(db)
+    with monkeypatch.context() as patch:
+        patch.setattr(returns_overall, "_instrument_card", lambda s, isin, **kw: legacy(s, isin))
+        patch.setattr(
+            clean_instrument_return,
+            "read_clean_overview",
+            lambda s, *, _card_sources, **kw: overview(s, **kw),
+        )
+        expected = card()
+    monkeypatch.setattr(clean_instrument_return, "read_clean_overview", overview)
+    reader = returns_view.read_instrument_returns
+
+    def checked(*args, **kwargs):
+        assert not kwargs["clean_projection"], "card already read this exact source and ISIN"
+        assert case != "absent", "the native endpoint is already in the index"
+        return reader(*args, **kwargs)
+
+    monkeypatch.setattr(returns_view, "read_instrument_returns", checked)
+    if case != "missing_clean":
+        monkeypatch.setattr(
+            source_monthly_returns,
+            "read_monthly_for_card_history",
+            lambda *a, **kw: pytest.fail("clean card should not extend the account history"),
+        )
+    assert card() == expected
+    account = json.loads(expected)["accounts"][0]
+    assert account["proof_status"] == (case if case in {"absent", "stale"} else "current")
+    if case == "missing_clean":
+        assert account["clean"] is None
+    else:
+        assert account["detail"] is not None
+    assert snapshot(db) == before
+
+
 def test_instrument_preparation_reused_across_periods_without_exposing_mutable_state(
     db, monkeypatch
 ):
@@ -2224,6 +2295,99 @@ def test_instrument_preparation_reused_across_periods_without_exposing_mutable_s
         assert read(session, START, END) == expected
         assert read(session, END, date(2030, 5, 31)) == later
         assert len(calls) == 3
+
+
+def test_instrument_preparation_keys_only_on_dated_payout_conflicts():
+    from types import SimpleNamespace
+
+    from hermes_finance.services.source_instrument_returns import _payout_conflicts
+
+    def proof(end, *reasons):
+        return SimpleNamespace(
+            opening_date=START,
+            closing_date=end,
+            coverage={"payouts": SimpleNamespace(reason_codes=reasons)},
+        )
+
+    assert _payout_conflicts({ISIN: proof(END, "other")}) == _payout_conflicts({})
+    first = _payout_conflicts({ISIN: proof(END, "pdf_xml_payout_mismatch")})
+    assert first == {(ISIN, START, END)}
+    assert first != _payout_conflicts({ISIN: proof(date(2030, 5, 31), "pdf_xml_payout_mismatch")})
+    assert first != _payout_conflicts({"other": proof(END, "pdf_xml_payout_mismatch")})
+
+
+def test_history_index_keeps_occurrences_and_rejects_ambiguous_choices(db):
+    from hermes_finance.services.source_money_classifications import source_reference
+    from hermes_finance.services.source_return_evidence import (
+        effective_historical_payout,
+        overlapping_payout_index,
+    )
+
+    raw = {"ordinal": 1, "date": "2030-04-15"}
+    second = {**raw, "ordinal": 2}
+    ref = source_reference(1, raw)
+    saved = {"classification": "coupon", "source_reference": ref}
+    view = {
+        "id": 1,
+        "covered_from": "2030-04-01",
+        "covered_to": "2030-04-30",
+        "document": {"money": [raw]},
+        "money_classifications": [saved],
+    }
+    # An explicit conflict must not disappear from a unique group. Ambiguous
+    # groups are not eligible to project a conflict or a confirmed payment.
+    evidence = {ref: None}
+    with db.session_factory() as session:
+
+        def check(want):
+            for index in (None, overlapping_payout_index([view])):
+                assert effective_historical_payout(
+                    session,
+                    [view],
+                    view,
+                    raw,
+                    saved,
+                    None,
+                    evidence,
+                    overlap_index=index,
+                    allow_multiple=True,
+                ) == (None, want)
+
+        check(True)
+        view["money_classifications"].append(dict(saved))
+        check(False)
+        ref2 = source_reference(1, second)
+        view["money_classifications"][1]["source_reference"] = ref2
+        view["document"]["money"].append(second)
+        check(False)
+        evidence[ref2] = None
+        check(True)
+
+
+def test_account_identity_read_is_scoped_owned_and_rechecked(db, monkeypatch):
+    from hermes_finance.services import returns_account_link as links
+
+    basket_source(db)
+    read = links._account_link
+    calls = []
+
+    def counted(session, native, canonical):
+        calls.append(dict(canonical))
+        return read(session, native, canonical)
+
+    monkeypatch.setattr(links, "_account_link", counted)
+    aliases = {"synthetic": ACCOUNT}
+    with db.session_factory() as session:
+        with source_read_snapshot(session):
+            first = links.account_link(session, ACCOUNT, aliases)
+            expected = deepcopy(first)
+            first["reason_codes"].append("caller_mutation")
+            assert links.account_link(session, "synthetic", aliases) == expected
+            links.account_link(session, ACCOUNT, {})
+            assert calls == [aliases, {}]
+        with source_read_snapshot(session):
+            assert links.account_link(session, ACCOUNT, aliases) == expected
+            assert len(calls) == 3
 
 
 def test_source_money_memo_preserves_gaps_and_rejects_changed_view(db, monkeypatch):
@@ -2743,6 +2907,41 @@ def test_content_cache_replaced_identical_database_cannot_reuse_old_entry(db, tm
     with db.session_factory() as session:
         assert read_value(session) == 0
         assert len(calls) == 2
+
+
+def test_staged_projections_are_isolated_and_discarded_on_failure(db):
+    from hermes_finance.api.read_cache import investment_read_endpoint
+    from hermes_finance.database import ReadSnapshotMutationError
+    from hermes_finance.persistence import Account
+    from hermes_finance.services.investment_projections import PROJECTIONS, projected
+
+    builds = []
+
+    @investment_read_endpoint
+    def read(session, mode):
+        def build():
+            builds.append(mode)
+            return {"rows": [mode]}
+
+        values = projected(session, "synthetic", build)
+        if mode == "error":
+            raise ValueError("bad selection")
+        if mode == "mutation":
+            session.add(Account(name="Rejected", account_type="other"))
+        values["rows"].append("caller")
+        return values
+
+    with db.session_factory() as session:
+        with pytest.raises(ValueError, match="bad selection"):
+            read(session, "error")
+        assert PROJECTIONS not in session.info
+        with pytest.raises(ReadSnapshotMutationError):
+            read(session, "mutation")
+        assert PROJECTIONS not in session.info
+        assert read(session, "summary") == {"rows": ["summary", "caller"]}
+        assert read(session, "detail") == {"rows": ["summary", "caller"]}
+        assert builds == ["error", "mutation", "summary"]
+        assert PROJECTIONS not in session.info
 
 
 def test_content_cache_never_publishes_a_read_rejected_by_snapshot_cleanup(db):

@@ -13,6 +13,29 @@ from hermes_finance.services.mybroker_money_candidates import _original_equal
 from hermes_finance.statement_import.mybroker import digest
 
 
+def _private_document_cache(session, view):
+    """Only the snapshot's private read-only document can skip another full scan.
+
+    Instrument builders add fields to a shallow view. Mutable selections and
+    consumer copies must still verify their own document even with the same SHA.
+    """
+    from hermes_finance.services.source_monthly_returns import (
+        _SOURCE_READ_VIEWS,
+        _SOURCE_SCOPE_READS,
+    )
+
+    original = session.info.get(_SOURCE_READ_VIEWS, {}).get(view.get("id"))
+    if (
+        original is not None
+        and original["document"] is view["document"]
+        and original["document_sha256"] == view["document_sha256"]
+        and original["covered_from"] == view["covered_from"]
+        and original["covered_to"] == view["covered_to"]
+    ):
+        return session.info.get(_SOURCE_SCOPE_READS)
+    return None
+
+
 def bound_import(session, view):
     from hermes_finance.services.returns_read_inputs import normalized_import, source_import
 
@@ -24,12 +47,17 @@ def bound_import(session, view):
         source.parser_version != document["parser"]
         or str(source.covered_from) != view["covered_from"]
         or str(source.covered_to) != view["covered_to"]
-        # S1 enriches parsed facts with account/cash linkage. Compare the frozen
-        # parser facts, as other exact-original readers do, rather than that enrichment.
-        or not _original_equal(document, normalized_import(session, source))
     ):
         return None
-    return source
+    # S1 enriches parsed facts with account/cash linkage. Compare the frozen
+    # parser facts, as other exact-original readers do, rather than that enrichment.
+    cache = _private_document_cache(session, view)
+    if cache is None:
+        return source if _original_equal(document, normalized_import(session, source)) else None
+    key = ("returns_original_equal", view["id"], source.id, source.normalized_json)
+    if key not in cache:
+        cache[key] = _original_equal(document, normalized_import(session, source))
+    return source if cache[key] else None
 
 
 def effective_bonus(session, source, row):
@@ -470,6 +498,10 @@ def canonical_payout_groups(session, views, resolver=None):
     return result
 
 
+def _signature(row):
+    return {k: v for k, v in row.items() if k not in {"ordinal", "last_update"}}
+
+
 def overlapping_payout_index(views):
     """Index exact operands for one synchronous attribution pass, including duplicates."""
     from collections import defaultdict
@@ -477,11 +509,23 @@ def overlapping_payout_index(views):
     raw, choices = defaultdict(list), defaultdict(list)
     for view in views:
         for row in view["document"].get("money", []):
-            signature = {k: v for k, v in row.items() if k not in {"ordinal", "last_update"}}
-            raw[id(view), digest(signature)].append(row)
+            raw[id(view), digest(_signature(row))].append(row)
         for row in view["money_classifications"]:
             choices[id(view), row.get("source_reference")].append(row)
     return raw, choices
+
+
+def _matching_rows(view, signature, key, index):
+    # The index only narrows the search. Require exact operands, preserving
+    # duplicate occurrences in the same order as the original statement.
+    rows = view["document"].get("money", []) if index is None else index[0].get((id(view), key), ())
+    return [raw for raw in rows if _signature(raw) == signature]
+
+
+def _matching_choices(view, ref, index):
+    if index is not None:
+        return index[1].get((id(view), ref), ())
+    return [c for c in view["money_classifications"] if c.get("source_reference") == ref]
 
 
 class PayoutReadInputs:
@@ -494,6 +538,7 @@ class PayoutReadInputs:
         self.resolver = MoneyInstrumentResolver(session)
         self.groups = canonical_payout_groups(session, views, self.resolver)
         self.overlap = overlapping_payout_index(views)
+        self.historical_matches = {}
         self.raw = {
             id(view): {
                 source_reference(view["id"], row): row for row in view["document"].get("money", [])
@@ -527,30 +572,15 @@ def effective_overlapping_payout(
     )
     if saved.get("origin") not in {"default_rule", "user_choice"}:
         return None
-    signature = {k: v for k, v in row.items() if k not in {"ordinal", "last_update"}}
+    signature = _signature(row)
+    key = digest(signature) if overlap_index is not None else None
     matches = []
     for candidate in covering:
-        raw = [
-            r
-            for r in (
-                candidate["document"].get("money", [])
-                if overlap_index is None
-                else overlap_index[0].get((id(candidate), digest(signature)), ())
-            )
-            if {k: v for k, v in r.items() if k not in {"ordinal", "last_update"}} == signature
-        ]
+        raw = _matching_rows(candidate, signature, key, overlap_index)
         if len(raw) != 1:
             return None
         ref = source_reference(candidate["id"], raw[0])
-        choices = [
-            r
-            for r in (
-                candidate["money_classifications"]
-                if overlap_index is None
-                else overlap_index[1].get((id(candidate), ref), ())
-            )
-            if r.get("source_reference") == ref
-        ]
+        choices = _matching_choices(candidate, ref, overlap_index)
         if (
             len(choices) != 1
             or choices[0].get("origin") not in {"default_rule", "user_choice"}
@@ -870,7 +900,16 @@ def historical_payout_evidence(
 
 
 def effective_historical_payout(
-    session, views, view, row, saved, resolver, evidence, *, allow_multiple=False
+    session,
+    views,
+    view,
+    row,
+    saved,
+    resolver,
+    evidence,
+    *,
+    allow_multiple=False,
+    overlap_index=None,
 ):
     """One exact source group may reuse an agreed current historical payout.
 
@@ -881,26 +920,21 @@ def effective_historical_payout(
     if not evidence or saved.get("classification") not in {"coupon", "dividend"}:
         return None, False
     covering = [v for v in (views or [view]) if v["covered_from"] <= row["date"] <= v["covered_to"]]
-    signature = {k: v for k, v in row.items() if k not in {"ordinal", "last_update"}}
+    signature = _signature(row)
+    key = digest(signature) if overlap_index is not None else None
     matches, group_refs = [], []
-    multiplicity = sum(
-        {k: v for k, v in raw.items() if k not in {"ordinal", "last_update"}} == signature
-        for raw in view["document"].get("money", [])
-    )
+    local = _matching_rows(view, signature, key, overlap_index)
+    multiplicity = len(local)
     for candidate in covering:
-        rows = [
-            r
-            for r in candidate["document"].get("money", [])
-            if {k: v for k, v in r.items() if k not in {"ordinal", "last_update"}} == signature
-        ]
+        rows = (
+            local if candidate is view else _matching_rows(candidate, signature, key, overlap_index)
+        )
         if not rows or len(rows) != (multiplicity if allow_multiple else 1):
             return None, False
         refs = []
         for raw in rows:
             ref = source_reference(candidate["id"], raw)
-            choices = [
-                c for c in candidate["money_classifications"] if c["source_reference"] == ref
-            ]
+            choices = _matching_choices(candidate, ref, overlap_index)
             if len(choices) != 1:
                 return None, False
             refs.append(ref)

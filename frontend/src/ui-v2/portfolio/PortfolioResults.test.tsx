@@ -8,10 +8,11 @@ import {
   useLocation,
 } from "react-router";
 import { it, afterEach, beforeEach, vi, expect } from "vitest";
-import type {
-  InvestmentMonths,
-  InvestmentAssetClass,
-  InvestmentWindow,
+import {
+  investmentResultsQuery,
+  type InvestmentMonths,
+  type InvestmentAssetClass,
+  type InvestmentWindow,
 } from "../../api/investmentResults";
 import {
   investmentResultsFixture,
@@ -20,11 +21,15 @@ import {
   pagedResults,
 } from "../../test/investmentResultsFixture";
 import { availableReserve } from "../availableReserve";
-import { overallFixture } from "../returns/overallFixtures";
+import { rememberInstrumentScroll } from "../instrumentScroll";
+import { m } from "../returns/fixtures";
+import { holdingsQuery, type InvestmentHoldings } from "../returns/holdings";
 import { UiV2ReturnsEntry } from "../UiV2Entry";
 import { StatementCalendar } from "./StatementCalendar";
 import { matchingRates } from "./ResultFigures";
 import { resultTableLink, selectResults } from "./resultTable";
+
+vi.unmock("../UiV2MonthPlate");
 
 const reserve = {
   purpose: "liquid_reserve",
@@ -144,8 +149,11 @@ function setupApi(
       reads.push(`${init?.method ?? "GET"} ${pathname}${search}`);
       let data: unknown;
       if (pathname === "/api/months") data = reports;
+      else if (pathname === "/api/months/working-status")
+        data = { month: reports[0], completed_steps: 4, total_steps: 9 };
       else if (pathname === "/api/instruments" && catalogue) return catalogue();
-      else if (pathname === "/api/returns/overall") data = overallFixture();
+      else if (pathname === "/api/returns/investment-results/holdings")
+        data = { contract_version: "investment_holdings_v1", instruments: [] };
       else if (pathname === "/api/returns/investment-results/monthly") {
         const values = p.getAll("reporting_month_id").map((id) => {
           const result = investmentResultsFixture({
@@ -158,8 +166,22 @@ function setupApi(
           modify?.(result.windows[0]);
           return result;
         });
+        if (p.has("detail_month_id")) {
+          // Exercise independent recovery when the combined request fails.
+          if (monthly) return new Response(null, { status: 503 });
+          const detail = investmentResultsFixture({
+            reportingMonthId: Number(p.get("detail_month_id")),
+          });
+          for (const w of detail.windows) modify?.(w);
+          return Response.json({ monthly: values, detail });
+        }
         if (monthly) return monthly(values);
-        data = values;
+        data = p.has("include_holdings")
+          ? {
+              monthly: values,
+              holdings: { contract_version: "investment_holdings_v1", instruments: [] },
+            }
+          : values;
       } else if (
         pathname === "/api/returns/investment-results" ||
         pathname === "/api/returns/asset-result"
@@ -182,7 +204,7 @@ function setupApi(
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 10000 } },
   });
-  return { client, reads };
+  return { client, reads, reports };
 }
 function setup(path = "/v2/returns", ...options: Parameters<typeof setupApi>) {
   const { client, reads } = setupApi(...options);
@@ -206,6 +228,81 @@ function deferred() {
   });
   return { promise, resolve };
 }
+
+it("uses the latest closed month for the sidebar even on a historical report", async () => {
+  const { client, reads, reports } = setupApi();
+  reports.shift();
+  mountResults("/v2/returns?view=results&month=10", client);
+  // This is the first mount of the lazy Returns bundle in this file.
+  await screen.findByRole("link", { name: /Рабочий месяц: .*28\.11\.2031/ }, { timeout: 4000 });
+  expect(reads).not.toContain("GET /api/months/working-status");
+});
+
+it("requests live step counts when there is a newer draft", async () => {
+  const reads = setup();
+  await screen.findByRole("link", { name: /Рабочий месяц: .*4 из 9 шагов/ });
+  expect(reads).toContain("GET /api/months/working-status");
+});
+
+it("loads chart and holding rates together after Composition, with no extra detail or overview", async () => {
+  const { client, reads } = setupApi();
+  client.setQueryData(
+    investmentResultsQuery({ reportingMonthId: 11 }).queryKey,
+    investmentResultsFixture(),
+  );
+  mountResults("/v2/returns?view=results", client);
+  await screen.findByRole("group", { name: "Результат по месяцам" });
+  expect(client.getQueryData(holdingsQuery.queryKey)).toEqual({
+    contract_version: "investment_holdings_v1",
+    instruments: [],
+  });
+  expect(reads.filter((url) => url.includes("investment-results"))).toEqual([
+    "GET /api/returns/investment-results/monthly?reporting_month_id=10&include_holdings=true",
+  ]);
+  expect(reads.some((url) => url.includes("/returns/overall"))).toBe(false);
+});
+
+it("starts the monthly chart without waiting for the period and defers unverified rates", async () => {
+  const { client, reads } = setupApi();
+  const fetchApi = globalThis.fetch;
+  const hold = deferred();
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).includes("investment-results?")) await hold.promise;
+    return fetchApi(input, init);
+  });
+  mountResults("/v2/returns?view=results&months=3", client);
+  await vi.waitFor(() => expect(reads.some((path) => path.includes("/monthly?"))).toBe(true));
+  expect(reads.some((path) => path.includes("asset-result?"))).toBe(false);
+  expect(screen.queryByRole("group", { name: "Результат по месяцам" })).toBeNull();
+  await act(async () => hold.resolve());
+  await screen.findByRole("group", { name: "Результат по месяцам" });
+  expect(reads.filter((path) => path.includes("/monthly?"))).toHaveLength(1);
+  expect(reads.some((path) => path.includes("/returns/overall"))).toBe(false);
+});
+
+it.each([
+  ["/v2/returns", 1],
+  ["/v2/returns?view=results&months=3", 2],
+] as const)("cancels pending result requests on the calendar from %s", async (path, count) => {
+  const { client, reads } = setupApi();
+  const fetchApi = globalThis.fetch;
+  const signals: AbortSignal[] = [];
+  const hold = deferred();
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).includes("investment-results") && init?.signal) {
+      signals.push(init.signal);
+      await hold.promise;
+    }
+    return fetchApi(input, init);
+  });
+  mountResults(path, client);
+  await vi.waitFor(() => expect(signals).toHaveLength(count));
+  await userEvent.click(await screen.findByRole("link", { name: /Год по выпискам/ }));
+  await vi.waitFor(() => expect(reads.some((r) => r.includes("statement-periods?"))).toBe(true));
+  expect(signals.every((s) => s.aborted)).toBe(true);
+  expect(reads.some((r) => r.includes("returns/overall"))).toBe(false);
+  await act(async () => hold.resolve());
+});
 
 it("keeps totals readable without drawing zeros or gaps until the chart succeeds", async () => {
   const hold = deferred();
@@ -236,9 +333,10 @@ it("keeps totals readable without drawing zeros or gaps until the chart succeeds
   const ready = await screen.findByRole("group", { name: "Результат по месяцам" });
   expect(within(ready).getByRole("button", { name: /Ноябрь.*0\s*₽/i })).toBeInTheDocument();
   expect(screen.getByText(/Прочерк/)).toBeVisible();
-  expect(reads.filter((r) => r.includes("/monthly?"))).toEqual(
-    Array(2).fill("GET /api/returns/investment-results/monthly?reporting_month_id=10"),
-  );
+  expect(reads.filter((r) => r.includes("/monthly?"))).toEqual([
+    "GET /api/returns/investment-results/monthly?reporting_month_id=10&detail_month_id=11",
+    ...Array(2).fill("GET /api/returns/investment-results/monthly?reporting_month_id=10"),
+  ]);
   expect(reads.filter((r) => r.includes("view=detail"))).toHaveLength(1);
 });
 
@@ -257,6 +355,26 @@ it("shows confirmed gaps without a zero axis when all selected monthly amounts a
   expect(chart).not.toHaveTextContent(/0\s*₽/);
 });
 
+it("keeps a new period when the original paired response arrives last", async () => {
+  const { client, reads } = setupApi();
+  const fetchApi = globalThis.fetch;
+  const hold = deferred();
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const result = await fetchApi(input, init);
+    if (String(input).includes("detail_month_id=")) await hold.promise;
+    return result;
+  });
+  mountResults("/v2/returns?view=results", client);
+  await vi.waitFor(() =>
+    expect(reads.some((url) => url.includes("detail_month_id=11"))).toBe(true),
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "3 мес." }));
+  const name = "Результат по месяцам";
+  await screen.findByRole("group", { name });
+  await act(async () => hold.resolve());
+  expect(within(screen.getByRole("group", { name })).getAllByRole("button")).toHaveLength(3);
+  expect(screen.getByRole("button", { name: "3 мес." })).toHaveAttribute("aria-pressed", "true");
+});
 it("never inserts a late chart into another period", async () => {
   const hold = deferred();
   const reads = setup(undefined, undefined, async (values) => {
@@ -307,6 +425,10 @@ it("keeps the new screen on a bare entry and uses server totals with opposite pe
   expect(screen.getByText(/0 ₽ означает/)).toBeVisible();
   expect(screen.queryByText("Результат по месяцам")).toBeNull();
   expect(reads.every((r) => r.startsWith("GET "))).toBe(true);
+  expect(reads.filter((r) => r.includes("/holdings"))).toEqual([
+    "GET /api/returns/investment-results/holdings",
+  ]);
+  expect(reads.some((r) => r.includes("/returns/overall"))).toBe(false);
 });
 it("separates observed, booked and deposit dates if only payouts survive", async () => {
   setup("/v2/returns?view=results&month=11&months=12", (w) => {
@@ -362,12 +484,18 @@ it("keeps both accounts under one ISIN without aggregating their rates", async (
   expect(panel).toHaveTextContent("6 000");
   expect(panel).toHaveTextContent("Изменение цены");
   expect(panel).not.toHaveTextContent("%");
-  const href = within(panel)
-    .getByRole("link", { name: /Карточка бумаги/ })
-    .getAttribute("href");
-  expect(new URL(href ?? "", "http://localhost").searchParams.get("back")).toContain(
-    "instrument=isin%3ARU000SYN0001",
-  );
+  const links = within(panel).getAllByRole<HTMLAnchorElement>("link");
+  const cards = links.map((link) => new URL(link.href).searchParams);
+  expect(cards.map((card) => card.get("detail_scope"))).toEqual(["account:1", "account:2", null]);
+  for (const card of cards)
+    expect(card.get("back")).toBe("/v2/returns?view=results&month=11&months=1");
+});
+it("returns from a deep-linked result to its actual page without reopening the panel", async () => {
+  const list = "/v2/returns?view=results&month=11&months=12&filter=positive&order=impact&asc=1";
+  setup(`${list}&instrument=isin%3ARU000SYN0001#result-table`, pagedResults);
+  const panel = await screen.findByRole("dialog", { name: "Север" });
+  const card = within(panel).getByRole<HTMLAnchorElement>("link", { name: /Карточка бумаги/ });
+  expect(new URL(card.href).searchParams.get("back")).toBe(`${list}&page=2#result-table`);
 });
 it("preserves the newly selected period while filters and sorting change in the same render", async () => {
   setup("/v2/returns?view=results&month=11&months=12");
@@ -562,7 +690,9 @@ it("opens Home sign links on the same rows, keeps zero distinct and counts close
   fireEvent.click(filter("Изменить направление сортировки"));
   expect(within(table).getAllByRole("row")[1]).toHaveTextContent("0 ₽");
   expect(within(table).getAllByRole("row")[6]).toHaveTextContent("Без оценки");
-  expect(reads.filter((read) => read.includes("view=detail"))).toHaveLength(1);
+  expect(
+    reads.filter((read) => read.includes("view=detail") || read.includes("detail_month_id=")),
+  ).toHaveLength(1);
   expect(reads).not.toContain("GET /api/instruments");
 });
 
@@ -646,37 +776,7 @@ it("keeps archive history separate from missing valuations and current-period sa
 
 it("sorts every visible column by its own exact value and keeps multi-account rates separate", async () => {
   const { client } = setupApi(mixedResults);
-  const overall = overallFixture();
-  const source = overall.instruments[0];
-  overall.instruments = ["1", "2", "3"].map((suffix, i) => ({
-    ...source,
-    isin: `RU000SYN000${suffix}`,
-    accounts: [
-      {
-        ...source.accounts[0],
-        scope: "account:1",
-        valuation_date: "2031-11-28",
-        current_value: {
-          ...source.accounts[0].pnl,
-          value: ["9007199254740994", "0", "9007199254740993"][i],
-        },
-        xirr: {
-          method: "xirr",
-          annualized: true,
-          status: "supported",
-          reason_codes: [],
-          assumptions: [],
-          value: ["0.9", "-1e-8", "0.100000000000000001"][i],
-          start_date: null,
-          end_date: "2031-11-28",
-          invested_kopecks: null,
-          holding_days: null,
-          weighted_holding_days: null,
-        },
-      },
-    ],
-  }));
-  client.setQueryData(["returns", "overall", "summaries"], overall);
+  client.setQueryData(holdingsQuery.queryKey, observedHoldings());
   client.setQueryData(
     ["deposits", 11],
     [
@@ -875,4 +975,112 @@ it("keeps the only linked account and other methods visible without a flow-day p
     within(grid.getByText("Ноябрь").closest("tr") as HTMLElement).getByText(/^0,00?%$/),
   ).toBeVisible();
   expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+function observedHoldings(): InvestmentHoldings {
+  return {
+    contract_version: "investment_holdings_v1",
+    instruments: ["1", "2", "3"].map((suffix, i) => ({
+      isin: `RU000SYN000${suffix}`,
+      aggregate: {
+        current_value: { value: "10000", status: "supported", reason_codes: [], assumptions: [] },
+      },
+      accounts: [
+        {
+          canonical_account_id: 1,
+          scope: "account:1",
+          valuation_date: "2031-11-28",
+          current_value: m(["9007199254740994", "0", "9007199254740993"][i]),
+          xirr: {
+            method: "xirr",
+            annualized: true,
+            status: "supported",
+            reason_codes: [],
+            assumptions: [],
+            value: ["0.9", "-1e-8", "0.100000000000000001"][i],
+            start_date: null,
+            end_date: "2031-11-28",
+            invested_kopecks: null,
+            holding_days: null,
+            weighted_holding_days: null,
+          },
+        },
+      ],
+    })),
+  };
+}
+
+it("matches observed dates and account identity independently and hides invalidated data", async () => {
+  const { client } = setupApi();
+  const data = observedHoldings();
+  const [north, east, west] = data.instruments;
+  north.accounts.push({ ...north.accounts[0], scope: "account:2", canonical_account_id: 9 });
+  east.accounts[0].xirr.end_date = "2031-11-29";
+  west.accounts[0].valuation_date = "2031-11-29";
+  client.setQueryData(holdingsQuery.queryKey, data);
+  mountResults("/v2/returns?view=results&month=11&months=12", client);
+  const table = await screen.findByRole(
+    "table",
+    { name: "Результат по инструментам" },
+    { timeout: 4000 },
+  );
+  const row = (name: RegExp) => within(table).getByRole("row", { name });
+  const cost = (name: RegExp) => within(row(name)).getAllByRole("cell")[1];
+  expect(cost(/Север/)).toHaveTextContent("По счетам");
+  expect(cost(/Восток/)).toHaveTextContent(/^0\s*₽$/);
+  expect(row(/Восток/)).not.toHaveTextContent("XIRR");
+  expect(row(/Запад/)).toHaveTextContent("XIRR");
+  expect(cost(/Запад/)).toHaveTextContent("—");
+  await act(async () =>
+    client.invalidateQueries({ queryKey: holdingsQuery.queryKey, refetchType: "none" }),
+  );
+  expect(table).not.toHaveTextContent(/Стоимость|Годовых|XIRR/);
+});
+
+it("follows the saved paper to its new page after delayed rate sorting", async () => {
+  const { client } = setupApi(pagedResults);
+  const fetchApi = globalThis.fetch;
+  const hold = deferred();
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).includes("/holdings")) {
+      await hold.promise;
+      return Response.json(observedHoldings());
+    }
+    return fetchApi(input, init);
+  });
+  const path = "/v2/returns?view=results&month=11&months=12&order=rate&page=2";
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+      unobserve() {}
+    },
+  );
+  const focusId = "result-row-isin:RU000SYN0003";
+  const here = location.href;
+  history.replaceState(null, "", `${path}&instrument=isin%3ARU000SYN0003`);
+  rememberInstrumentScroll(undefined, { path, focusId });
+  history.replaceState(null, "", here);
+  mountResults(path, client);
+  await screen.findByRole("table", { name: "Результат по инструментам" });
+  expect(screen.getByTestId("location")).toHaveTextContent("page=2");
+  await act(async () => hold.resolve());
+  await vi.waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("page=1"));
+  expect(document.getElementById(focusId)).toHaveFocus();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("includes hidden instruments when sorting the entire result by observed XIRR", async () => {
+  const { client } = setupApi(pagedResults);
+  client.setQueryData(holdingsQuery.queryKey, observedHoldings());
+  mountResults("/v2/returns?view=results&month=11&months=12&order=impact", client);
+  const table = await screen.findByRole(
+    "table",
+    { name: "Результат по инструментам" },
+    { timeout: 4000 },
+  );
+  expect(table).not.toHaveTextContent("Запад");
+  fireEvent.click(within(table).getByRole("button", { name: "Годовых" }));
+  expect(within(table).getAllByRole("row")[1]).toHaveTextContent(/Запад.*XIRR/);
 });

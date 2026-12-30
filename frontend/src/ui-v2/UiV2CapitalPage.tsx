@@ -60,7 +60,12 @@ import {
   isRiskAssetClass,
   UNASSIGNED_CASH_KEY,
 } from "./capitalHoldings";
-import { latestClosedMonth, reportIndex, sortReportingMonths } from "./monthSelection";
+import {
+  closedMonthStatus,
+  latestClosedMonth,
+  reportIndex,
+  sortReportingMonths,
+} from "./monthSelection";
 import { monthPath, validMonth } from "./spending/common";
 import sheet from "./ReportSheet.module.css";
 import capitalStyles from "./UiV2Capital.module.css";
@@ -926,6 +931,8 @@ export default function UiV2CapitalPage() {
     <UiV2Shell
       active="capital"
       busy={!monthsReady}
+      loadMonthStatus={!monthsQuery.isPending}
+      workingStatus={closedMonthStatus(months[0], monthsReady && !monthsQuery.isStale)}
       header={<PortfolioTitle month={monthsReady ? month : null} months={months} />}
     >
       {content}

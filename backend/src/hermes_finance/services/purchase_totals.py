@@ -120,7 +120,39 @@ def _total(row, entry, exits, payout):
     }
 
 
-def card_purchases(session, analysis, clean, isin, kind, link, views, terms, *, cash_rows=None):
+def _holding_days(row, entry, exits, closing_date):
+    """FIFO supplies each delivered part. Cash postings and executions can differ."""
+    start = entry.depository_settlement_date
+    remaining = row["remaining_quantity"]
+    if start is None or remaining is None:
+        return None
+    ends = [day for day, _, _ in exits]
+    if Decimal(remaining):
+        if row["value_kopecks"] is None:
+            return None
+        ends.append(closing_date)
+    if not ends or any(day is None or day < start for day in ends):
+        return None
+    return {
+        "start_date": start,
+        "minimum": (min(ends) - start).days,
+        "maximum": (max(ends) - start).days,
+    }
+
+
+def card_purchases(
+    session,
+    analysis,
+    clean,
+    isin,
+    kind,
+    link,
+    views,
+    terms,
+    *,
+    cash_rows=None,
+    include_holding_days=False,
+):
     disposals = []
     fifo = _fifo_purchase_price_contributions(
         analysis,
@@ -140,6 +172,8 @@ def card_purchases(session, analysis, clean, isin, kind, link, views, terms, *, 
         rows = _observed_purchase_facts(analysis, isin, instrument_type=kind)
         for row in rows or ():
             row["total"] = _total(row, orders[row["id"]], [], None)
+            if include_holding_days:
+                row["holding_days"] = None
         return rows
     rows = fifo[0]
     buys = {row["id"]: orders[row["id"]] for row in rows}
@@ -156,4 +190,8 @@ def card_purchases(session, analysis, clean, isin, kind, link, views, terms, *, 
         for row in rows:
             key = row["id"]
             row["total"] = _total(row, buys[key], sold[key], income[key] if income else None)
+            if include_holding_days:
+                row["holding_days"] = _holding_days(
+                    row, buys[key], sold[key], analysis.closing_date
+                )
     return rows

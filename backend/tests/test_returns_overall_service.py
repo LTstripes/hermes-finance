@@ -764,6 +764,16 @@ def test_clean_income_does_not_sum_conflicting_source_accounts(
     assert response.json()["instruments"][0]["amount"]["value"] == expected
 
 
+@pytest.mark.parametrize(
+    ("last", "expected"),
+    [(date(2030, 4, 6), date(2030, 4, 7)), (date(2030, 5, 2), date(2030, 5, 31))],
+)
+def test_card_history_period_preserves_partial_proof_and_calendar_tail(last, expected):
+    proof = {"covered_from": "2030-04-01", "covered_to": "2030-04-07"}
+    selected = [(SimpleNamespace(covered_to=last), None, "unreadable")]
+    assert overall._card_history_period(proof, selected) == {"start": START, "end": expected}
+
+
 def test_card_combines_supported_accounts_keeps_local_gaps_and_no_combined_rate(db, monkeypatch):
     source_fixture(monkeypatch, stale_second=True)
     view = read(db).model_dump(mode="python")
@@ -891,7 +901,7 @@ def test_card_ai_reference_counts_sources_without_the_instrument(db, monkeypatch
             }
         ],
     }
-    monkeypatch.setattr(overall, "read_instrument_card", lambda *a, **k: card)
+    monkeypatch.setattr(overall, "_instrument_card", lambda *a, **k: card)
     monkeypatch.setattr(clean_instrument_return, "read_clean_overview", lambda *a, **k: clean)
     monkeypatch.setattr(overall.returns_view, "apply_clean_detail", lambda detail, item: detail)
     with db.session_factory() as session:
@@ -964,7 +974,7 @@ def test_clean_card_keeps_scope_operations_and_does_not_sum_mapping_conflicts(
             for scope in scopes
         ],
     }
-    monkeypatch.setattr(overall, "read_instrument_card", lambda *a, **k: deepcopy(card))
+    monkeypatch.setattr(overall, "_instrument_card", lambda *a, **k: deepcopy(card))
     monkeypatch.setattr(
         clean_instrument_return,
         "read_clean_overview",
@@ -977,7 +987,7 @@ def test_clean_card_keeps_scope_operations_and_does_not_sum_mapping_conflicts(
     )
     calls = []
 
-    def detail(session, *, scope, start, end, isin, native_period, clean_projection):
+    def detail(session, *, scope, start, end, isin, native_period, clean_projection, _card_sources):
         assert clean_projection is True
         calls.append((scope, start, end, native_period))
         return {"period": {"start": start, "end": end}, "events": ["synthetic"]}

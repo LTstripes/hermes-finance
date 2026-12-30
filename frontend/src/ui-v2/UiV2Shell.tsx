@@ -9,7 +9,6 @@ import { type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useRef } f
 import { Link, useLocation, useNavigationType } from "react-router";
 import { subscribeApiWrites } from "../api/client";
 import { investmentResultsKey } from "../api/investmentResults";
-import type { MonthWorkingStatus } from "../api/types";
 import { UiV2Tabs } from "./UiV2Tabs";
 import { ThemeButton } from "./ThemeButton";
 import { queryKeys } from "../queryClient";
@@ -19,7 +18,7 @@ import { screenTitle } from "./screenTitle";
 import { isSectionEntry, sectionEntry } from "./sectionEntry";
 import { rememberInstrumentScroll, restoreInstrumentScroll } from "./instrumentScroll";
 import { UiV2BackToTop } from "./UiV2BackToTop";
-import { UiV2MonthPlate } from "./UiV2MonthPlate";
+import { UiV2MonthPlate, type PlateStatus } from "./UiV2MonthPlate";
 import styles from "./UiV2Page.module.css";
 
 export type UiV2Section = "home" | "capital" | "returns" | "data" | "income" | "spending";
@@ -153,7 +152,7 @@ export function UiV2Shell({
   onRefresh?: () => void | Promise<unknown>;
   showRefresh?: boolean;
   loadMonthStatus?: boolean;
-  workingStatus?: MonthWorkingStatus;
+  workingStatus?: PlateStatus;
   sidebarExtra?: ReactNode;
   monthPlate?: ReactNode;
   onNavigate?: GuardLink;

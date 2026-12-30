@@ -49,12 +49,21 @@ class PurchaseTotal(BaseModel):
     return_fraction: Annotated[str | None, Field(pattern=r"^-?[0-9]+(?:\.[0-9]+)?$")]
 
 
+class PurchaseHoldingDays(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    start_date: date
+    minimum: Annotated[int, Field(ge=0)]
+    maximum: Annotated[int, Field(ge=0)]
+
+
 class CleanPurchase(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: Annotated[str, Field(pattern=r"^[0-9a-f]{24}$")]
     date: date
     settlement_date: date
+    holding_days: PurchaseHoldingDays | None = None
     quantity: Annotated[str, Field(pattern=r"^[0-9]+(?:\.[0-9]+)?$")]
     remaining_quantity: Annotated[str | None, Field(pattern=r"^[0-9]+(?:\.[0-9]+)?$")]
     cost_kopecks: Annotated[str | None, Field(pattern=r"^[0-9]+$")]

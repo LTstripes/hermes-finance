@@ -195,9 +195,79 @@ def test_monthly_chart_matches_standalone_reads_for_one_snapshot(database):
                 for n in ids
             ]
             assert client.get(route, params=params).json() == batch.json()
+            paired = client.get(route, params={**params, "include_holdings": "true"})
+            if filters:
+                assert paired.status_code == 422
+            else:
+                assert paired.headers["cache-control"] == "no-store"
+                assert paired.json() == {
+                    "monthly": batch.json(),
+                    "holdings": client.get(ROUTE + "/holdings").json(),
+                }
+                direct = client.get(route, params={**params, "detail_month_id": 12})
+                assert direct.json() == {
+                    "monthly": batch.json(),
+                    "detail": client.get(ROUTE, params={"reporting_month_id": 12}).json(),
+                }
         assert _known(batch.json()[-3]["windows"][0]) == "0"
         assert _known(batch.json()[-2]["windows"][0]) is None
     assert snapshot(database) == before
+
+
+def test_direct_chart_stages_holdings_only_until_next_database_change(database, monkeypatch):
+    from hermes_finance.api import investment_results as api
+
+    with database.session_factory() as session:
+        _accept(session, _xml([(9, "2", "200")], closing=("2", "220")))
+        month = _month(session)
+        _position(session, month, price="110")
+        month.status = "closed"
+        session.commit()
+    calls = []
+    original = api.read_investment_holdings
+
+    def counted(session):
+        calls.append(original(session))
+        return calls[-1]
+
+    monkeypatch.setattr(api, "read_investment_holdings", counted)
+    with TestClient(create_app(database)) as client:
+        params = {"reporting_month_id": 1, "detail_month_id": 1}
+        direct = client.get(ROUTE + "/monthly", params=params)
+        assert direct.status_code == 200, direct.text
+        assert len(calls) == 1
+        response = client.get(ROUTE + "/holdings")
+        assert response.status_code == 200 and len(calls) == 1
+        with database.session_factory() as session:
+            session.add(Account(name="Changed", account_type="savings"))
+            session.commit()
+        assert client.get(ROUTE + "/holdings").json() == response.json()
+        assert len(calls) == 2
+
+
+@pytest.mark.parametrize("sold", [True, False])
+def test_disposal_candidates_preserve_full_history_proof(database, monkeypatch, sold):
+    from hermes_finance.services import source_instrument_returns as source
+    from hermes_finance.services.clean_instrument_return import read_disposal_dates
+
+    trades = [(9, "2", "200")]
+    if sold:
+        trades.append((10, "-2", "220"))
+    with database.session_factory() as session:
+        _accept(session, _xml(trades, closing=("0", "0") if sold else ("2", "220")))
+
+    def dates():
+        with database.session_factory() as session:
+            return read_disposal_dates(session, ACCOUNT, date(2030, 3, 31), date(2030, 4, 30))
+
+    def full(session, **kwargs):
+        assert kwargs.pop("_disposals_only")
+        return read_instrument_returns(session, **kwargs)
+
+    candidates = dates()
+    monkeypatch.setattr(source, "read_instrument_returns", full)
+    assert dates() == candidates
+    assert (ISIN in candidates) == sold
 
 
 def test_monthly_chart_rejects_invalid_incomplete_and_duplicate_selections(db):
@@ -212,6 +282,16 @@ def test_monthly_chart_rejects_invalid_incomplete_and_duplicate_selections(db):
         for bad in (
             "scope=invalid",
             "asset_class=stock&asset_class=stock",
+            "include_holdings=all",
+            "include_holdings=true&include_holdings=true",
+            "include_holdings=true&asset_class=stock",
+            "include_holdings=true&scope=account:1",
+            "detail_month_id=0",
+            "detail_month_id=2",
+            "detail_month_id=1&include_holdings=true",
+            "detail_month_id=1&detail_month_id=1",
+            "detail_month_id=1&asset_class=stock",
+            "detail_month_id=1&scope=account:1",
             "months=1",
             "view=detail",
         ):
@@ -392,6 +472,52 @@ def test_last_supported_december_never_builds_a_date_in_year_10000(db):
         month, year = _read(client)
         assert month["period"] == {"start": "9999-11-30", "end": "9999-12-31"}
         assert year["period"] == {"start": "9998-12-31", "end": "9999-12-31"}
+
+
+def test_period_reuse_keeps_scope_dates_and_invalidates_on_write(database, monkeypatch):
+    from hermes_finance.services import asset_result
+    from hermes_finance.services import investment_result_positions as positions
+
+    for n in (1, 2):
+        save(database, n, stock=("1", "1", str(100 + n), str(101 + n)), bond=None, trades=())
+    with database.session_factory() as session:
+        for n in (1, 2):
+            _month(session, n).status = "closed"
+        session.commit()
+
+    calls = []
+    original = positions._securities
+
+    def checked(session, inputs, start, end):
+        calls.append((inputs.month.id, start, end))
+        return original(session, inputs, start, end)
+
+    monkeypatch.setattr(positions, "_securities", checked)
+    with TestClient(create_app(database)) as client:
+        (summary,) = _read(client, 2, months=1, view="summary")
+        with monkeypatch.context() as patch:
+            patch.setattr(positions, "_source_read_inputs", lambda *a: pytest.fail("reloaded"))
+            (detail,) = _read(client, 2, months=1)
+            (filtered,) = _read(client, 2, months=1, scope="account:1", asset_class="stock")
+        assert _known(summary) == _known(detail) == _known(filtered) == "100"
+        assert filtered["capital_coverage"] == detail["capital_coverage"]
+        assert len(calls) == 1
+        with monkeypatch.context() as patch:
+            patch.setattr(asset_result, "read_clean_account", lambda *a: pytest.fail("duplicate"))
+            reply = client.get("/api/returns/asset-result", params=detail["period"])
+            assert reply.status_code == 200, reply.text
+            assert reply.json()["amount_kopecks"] == "100"
+        for order in ([2, 1], [1, 2]):
+            reply = client.get(ROUTE + "/monthly", params={"reporting_month_id": order})
+            assert [r["reporting_month_id"] for r in reply.json()] == order
+        assert [call[0] for call in calls] == [2, 1]
+        _read(client, 2, months=3)
+        assert len(calls) == 3
+        with database.session_factory() as session:
+            session.get(Account, 1).name = "Revised"
+            session.commit()
+        assert _read(client, 2, months=1)[0]["totals"] == detail["totals"]
+        assert len(calls) == 4
 
 
 def test_independent_statement_windows_across_calendar_gap_and_zero_month(database):
@@ -1029,6 +1155,63 @@ def _overall_security(client):
     return next(row for row in response.json()["instruments"] if row["isin"] == ISIN)
 
 
+@pytest.mark.parametrize("conflicting_inventory", [False, True])
+def test_holdings_match_guarded_accounts_without_portfolio_or_combined_rates(
+    database, monkeypatch, conflicting_inventory
+):
+    from hermes_finance.services import portfolio_annual_return, position_results, returns_overall
+
+    with database.session_factory() as session:
+        other = _second_account(session)
+        _accept(session, _xml([(9, "2", "200"), (10, "-2", "220")], closing=("0", "0")))
+        _other_statement(session, _xml([(9, "3", "300")], closing=("3", "330")))
+        month = _month(session)
+        _position(session, month, account_id=other, quantity="3", price="110")
+        if conflicting_inventory:
+            _position(session, month, quantity="1")
+        month.status = "closed"
+        session.commit()
+    before = snapshot(database)
+    route = ROUTE + "/holdings"
+    with TestClient(create_app(database)) as client:
+        full = client.get("/api/returns/overall?include_instrument_summaries=true")
+        assert full.status_code == 200, full.text
+        (instrument,) = full.json()["instruments"]
+        assert len(instrument["accounts"]) == 2
+        value = instrument["aggregate"]["current_value"]
+        assert value["value"] == (None if conflicting_inventory else "33000")
+        if conflicting_inventory:
+            assert "snapshot_return_quantity_conflict" in value["reason_codes"]
+
+        def unexpected(*args, **kwargs):
+            pytest.fail("holdings must not read legacy history or compute combined rates")
+
+        monkeypatch.setattr(returns_overall, "read_overall", unexpected)
+        monkeypatch.setattr(portfolio_annual_return, "read_annual_return", unexpected)
+        monkeypatch.setattr(position_results, "_position_rates", unexpected)
+        reply = client.get(route)
+        assert reply.status_code == 200, reply.text
+        assert reply.headers["cache-control"] == "no-store"
+        fields = ("scope", "canonical_account_id", "valuation_date", "current_value", "xirr")
+        assert reply.json() == {
+            "contract_version": "investment_holdings_v1",
+            "instruments": [
+                {
+                    "isin": ISIN,
+                    "accounts": [{k: a[k] for k in fields} for a in instrument["accounts"]],
+                    "aggregate": {"current_value": value},
+                }
+            ],
+        }
+        assert client.get(route + "?scope=account:1").status_code == 422
+        chart = ROUTE + "/monthly?reporting_month_id=1"
+        paired = client.get(chart + "&include_holdings=true")
+        assert paired.status_code == 200, paired.text
+        assert paired.json() == {"monthly": client.get(chart).json(), "holdings": reply.json()}
+        assert client.post(route).status_code == 405
+    assert snapshot(database) == before
+
+
 def _assert_inventory_gap(row, reason):
     assert row["is_open"] is None
     assert row["position_reason_codes"] == [reason]
@@ -1511,6 +1694,35 @@ def test_statement_dates_are_independent_of_later_income_history_and_deposits(da
         assert year["income_sources"]["deposit"]["first"] == "2030-05-31"
         assert _known(year, "price_change") is None
         assert _known(year, "payouts") == "984"
+
+
+def test_window_reuses_native_evidence_only_for_the_identical_period(db, monkeypatch):
+    from hermes_finance.services import investment_reconciliation as checks
+    from hermes_finance.services.investment_results import read_investment_results
+
+    _booked_payout_fixture(db)
+    original = checks._account_details
+    reads = []
+
+    def counted(*args, **kwargs):
+        reads.append(kwargs.get("native_period", True))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(checks, "_account_details", counted)
+    with db.session_factory() as session:
+        result = read_investment_results(session, reporting_month_id=1)
+        assert reads and not any(reads)  # Only a distinct month for the longer window.
+        assert all("native_details" not in window for window in result["windows"])
+        holdings = checks._holdings
+
+        def standalone(session, overview, *args, **kwargs):
+            for account in overview["accounts"]:
+                account.pop("native_details", None)
+            return holdings(session, overview, *args, **kwargs)
+
+        monkeypatch.setattr(checks, "_holdings", standalone)
+        assert read_investment_results(session, reporting_month_id=1) == result
+        assert any(reads)
 
 
 def test_missing_opening_keeps_actual_receipts_without_shortening_the_price_period(db):

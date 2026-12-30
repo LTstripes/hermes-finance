@@ -6,6 +6,7 @@ from datetime import date
 
 from sqlalchemy import select
 
+from hermes_finance.database import snapshot_read_result
 from hermes_finance.domain.daily_twrr import daily_twrr
 from hermes_finance.persistence import AccountPerformanceScopeMembership as Membership
 from hermes_finance.services import source_investment_proofs as proofs
@@ -19,18 +20,29 @@ from hermes_finance.services.source_monthly_returns import _source_read_inputs
 from hermes_finance.services.statement_closes import ClosePrices, statement_close
 
 
-def _check_scope(session, accounts, start, end):
+def _scope_history(session, account_ids):
     if _performance_currency(session) != ("RUB", set()):
         raise _Incomplete("incompatible_basis")
-    # No historical assertion is created from a present-day account flag. A
-    # fixed statement selection may be estimated unless recorded history conflicts.
     history = defaultdict(list)
     for row in session.scalars(
         select(Membership)
-        .where(Membership.account_id.in_(accounts.values()))
+        .where(Membership.account_id.in_(account_ids))
         .order_by(Membership.effective_from)
     ):
         history[row.account_id].append(row)
+    return history
+
+
+def _check_scope(session, accounts, start, end):
+    # Reuse the recorded history, never the decision for another interval.
+    # A present-day account flag creates no historical assertion.
+    account_ids = tuple(sorted(accounts.values()))
+    history = snapshot_read_result(
+        session,
+        "statement_scope_history",
+        account_ids,
+        lambda: _scope_history(session, account_ids),
+    )
     for rows in history.values():
         if not _history_covers_interval(rows, start_date=start, end_date=end) or any(
             not r.include_in_returns

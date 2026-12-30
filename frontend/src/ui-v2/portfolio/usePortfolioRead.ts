@@ -32,7 +32,12 @@ export function usePortfolioRead() {
     reportingMonthId: month?.id ?? 0,
     months: months === 3 ? [3] : [1, 12],
   });
-  const unfiltered = useQuery({ ...options, enabled: !!month && !invalid && !query.isError });
+  const calendar = params.get("statement_year") === "1";
+  const unfiltered = useQuery({
+    ...options,
+    subscribed: !calendar,
+    enabled: !calendar && !!month && !invalid && !query.isError,
+  });
   return {
     query,
     reports,

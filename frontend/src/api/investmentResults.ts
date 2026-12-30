@@ -1,5 +1,6 @@
 import { queryOptions } from "@tanstack/react-query";
 import { apiRequest } from "./client";
+import { readInvestmentPart } from "./investmentBatch";
 import type { ReturnPeriod } from "./returnAccount";
 import type { ReportingMonth } from "./types";
 
@@ -156,10 +157,23 @@ export function investmentResultsQuery(selection: InvestmentSelection) {
   const query = params.toString();
   return queryOptions({
     queryKey: [...investmentResultsKey, query],
-    queryFn: async ({ signal }) => {
-      const data = await apiRequest<InvestmentResults>(`/api/returns/investment-results?${query}`, {
-        signal,
-      });
+    queryFn: async ({ client, signal }) => {
+      const path = `/api/returns/investment-results?${query}`;
+      const data =
+        view === "detail" &&
+        !scopes &&
+        !assetClasses &&
+        months.length === 2 &&
+        months[0] === 1 &&
+        months[1] === 12
+          ? await readInvestmentPart<InvestmentResults>(
+              client,
+              "detail",
+              path,
+              signal,
+              reportingMonthId,
+            )
+          : await apiRequest<InvestmentResults>(path, { signal });
       confirmWindows(data, reportingMonthId, months);
       return data;
     },
@@ -168,7 +182,7 @@ export function investmentResultsQuery(selection: InvestmentSelection) {
 
 export function monthlyResultsQuery(
   reports: Pick<ReportingMonth, "id" | "snapshot_date">[],
-  { scopes, assetClasses }: InvestmentSelection,
+  { scopes, assetClasses, reportingMonthId, months }: InvestmentSelection,
 ) {
   const params = new URLSearchParams();
   for (const report of reports) params.append("reporting_month_id", String(report.id));
@@ -179,11 +193,18 @@ export function monthlyResultsQuery(
     queryKey: [...investmentResultsKey, "monthly", params.toString(), dates],
     enabled: reports.length > 0,
     retry: false,
-    queryFn: async ({ signal }) => {
-      const data = await apiRequest<InvestmentResults[]>(
-        `/api/returns/investment-results/monthly?${params}`,
-        { signal },
-      );
+    queryFn: async ({ client, signal }) => {
+      const path = `/api/returns/investment-results/monthly?${params}`;
+      const data =
+        scopes?.length || assetClasses?.length
+          ? await apiRequest<InvestmentResults[]>(path, { signal })
+          : await readInvestmentPart<InvestmentResults[]>(
+              client,
+              "monthly",
+              path,
+              signal,
+              months?.[0] === 12 ? reportingMonthId : undefined,
+            );
       if (!Array.isArray(data) || data.length !== reports.length)
         throw new Error("Incomplete monthly results");
       return data.map((result, index) => {

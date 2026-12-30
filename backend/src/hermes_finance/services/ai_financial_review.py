@@ -86,10 +86,10 @@ from hermes_finance.services.source_monthly_returns import source_read_snapshot
 from hermes_finance.services.statement_closes import ClosePrices
 
 SCHEMA_NAME = "hermes.finance.ai_financial_review"
-COMPARISON_VERSION = "3.27.0"
-SCHEMA_VERSION = "3.26.0"
+COMPARISON_VERSION = "3.29.0"
+SCHEMA_VERSION = "3.28.0"
 # Only known version strings can select a file under docs/schemas.
-_V3_MINORS = {f"3.{minor}.0": minor for minor in range(28)}
+_V3_MINORS = {f"3.{minor}.0": minor for minor in range(30)}
 SCHEMA_URI = f"https://hermes-finance.local/schema/ai-financial-review/{SCHEMA_VERSION}/schema.json"
 ORDERING_CONTRACT = "periods_then_refs_then_semantic_keys_are_sorted_as_defined_by_contract"
 TEXT_POLICY = "owner_text_is_context_only_and_is_never_parsed_into_authoritative_values"
@@ -1986,6 +1986,30 @@ def _remap_field_states(package_states: object) -> list[dict[str, object]]:
     return states
 
 
+def _tax_year_review(session: Session, as_of: date, accounts: Mapping[int, str]) -> list[dict]:
+    """Keep annual comparisons in both modes, without source identities or owner notes."""
+    from hermes_finance.services.tax_year_review import export_rows
+
+    fields = (
+        "tax_year",
+        "account_type",
+        "scope",
+        "code",
+        "source",
+        "target",
+        "document",
+        "record",
+        "document_kopecks",
+        "record_kopecks",
+        "state",
+        "reason",
+    )
+    return [
+        {"account_ref": accounts[row["account_id"]], **{key: row[key] for key in fields}}
+        for row in export_rows(session, as_of)
+    ]
+
+
 @coherent_read_operation
 def assemble_ai_financial_review(
     session: Session,
@@ -2012,6 +2036,7 @@ def assemble_ai_financial_review(
     cash_results = {}
     bundle = assemble_ai_analysis_bundle(
         session,
+        _tax_as_of=inputs.current.snapshot_date,
         _cash_results=cash_results,
         _inputs=inputs,
         generated_at=generated_at,
@@ -2686,6 +2711,9 @@ def assemble_ai_financial_review(
         drop_threshold_percent=drop_threshold_percent,
     )
     report["savings"] = savings_report(session, current_month, account_ref_by_id)
+    report["tax_year_review"] = _tax_year_review(
+        session, current_month.snapshot_date, account_ref_by_id
+    )
     report = with_short_names(session, report)
     finish_review(report, detailed=detailed_reference)
     validate_ai_financial_review(report)

@@ -1580,6 +1580,10 @@ export type TaxIisPlannerAccount = {
   eligible_close_at: string | null;
   contributions_by_tax_year: TaxIisPlannerContribution[];
   tax_benefits: TaxIisPlannerBenefitTotals;
+  tax_benefits_by_tax_year?: ({ tax_year: number } & Record<
+    keyof TaxIisPlannerBenefitTotals,
+    MoneyValue | null
+  >)[];
 };
 
 export type TaxIisPlanner = {

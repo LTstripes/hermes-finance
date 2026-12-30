@@ -587,18 +587,29 @@ export function syntheticApiResponse(
   const spending = spendingVisualResponse(url, method, state);
   if (spending) return spending;
   const path = url.pathname;
+  if (path === "/api/returns/investment-results/holdings" && method === "GET")
+    return { json: { contract_version: "investment_holdings_v1", instruments: [] } };
   if (path === "/api/returns/investment-results/monthly" && method === "GET") {
     const params = url.searchParams;
+    const monthly = params.getAll("reporting_month_id").map((id) =>
+      investmentResultsFixture({
+        reportingMonthId: Number(id),
+        months: [1],
+        view: "summary",
+        scopes: params.getAll("scope"),
+        assetClasses: params.getAll("asset_class") as InvestmentAssetClass[],
+      }),
+    );
+    if (params.has("detail_month_id")) {
+      const detail = investmentResultsFixture({
+        reportingMonthId: Number(params.get("detail_month_id")),
+      });
+      return { json: { monthly, detail } };
+    }
     return {
-      json: params.getAll("reporting_month_id").map((id) =>
-        investmentResultsFixture({
-          reportingMonthId: Number(id),
-          months: [1],
-          view: "summary",
-          scopes: params.getAll("scope"),
-          assetClasses: params.getAll("asset_class") as InvestmentAssetClass[],
-        }),
-      ),
+      json: params.has("include_holdings")
+        ? { monthly, holdings: { contract_version: "investment_holdings_v1", instruments: [] } }
+        : monthly,
     };
   }
   if (path === "/api/returns/investment-results" && method === "GET") {

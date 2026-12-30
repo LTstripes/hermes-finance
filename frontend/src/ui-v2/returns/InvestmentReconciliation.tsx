@@ -1,8 +1,13 @@
 import { formatQuantity } from "../../lib/format";
 import { money } from "../SourceInstrumentDetail";
-import { executionCheckNote, type HoldingReconciliation, type InstrumentCard } from "./cards";
+import {
+  executionCheckNote,
+  type HoldingReconciliation,
+  type InstrumentCard,
+  type IsinSummary,
+} from "./cards";
 import styles from "./InstrumentCard.module.css";
-import { dateLabel } from "./model";
+import { dateLabel, isPartialResult } from "./model";
 
 const reason = (codes: string[]) => {
   if (codes.includes("instrument_currency_or_type_conflict"))
@@ -45,6 +50,92 @@ const reason = (codes: string[]) => {
   return "не хватает подтверждений";
 };
 
+const payoutKeys = ["payouts", "coupons", "dividends"] as const;
+type PayoutKey = (typeof payoutKeys)[number];
+
+function figure(value: string | null, complete: boolean, estimated = false) {
+  const suffix =
+    value === null ? "" : !complete ? " · известная часть" : estimated ? " · оценка" : "";
+  return { value, complete, text: `${money(value)}${suffix}` };
+}
+
+function knownAmount(part: IsinSummary["payouts"]) {
+  return figure(part.value ?? part.known_kopecks, part.value !== null);
+}
+
+function payments(amount: (key: PayoutKey) => ReturnType<typeof figure>) {
+  const total = amount("payouts");
+  const parts = [
+    { label: "Купоны", ...amount("coupons") },
+    { label: "Дивиденды", ...amount("dividends") },
+  ];
+  if (total.value === null && parts.every((part) => part.value === null)) return total.text;
+  // Omit only a repeated display amount, including its partial or estimate label.
+  if (parts[0].value == null || parts[0].value === "0") parts.reverse();
+  const lines = parts.map((part) => `${part.label} ${part.text}`);
+  if (
+    total.value === null ||
+    total.text !== parts[0].text ||
+    (parts[1].value != null && parts[1].value !== "0")
+  )
+    lines.unshift(total.text);
+  return (
+    <>
+      {lines[0]}
+      {lines.slice(1).map((line) => (
+        <small key={line} className={styles.excluded}>
+          {line}
+        </small>
+      ))}
+    </>
+  );
+}
+
+// The card totals come from statements. The ISIN summary may also cover snapshot-only accounts.
+function statementFigures(card: InstrumentCard, summary: IsinSummary) {
+  const refs = new Set(summary.account_refs);
+  if (
+    refs.size !== summary.account_refs.length ||
+    refs.size !== card.accounts.length ||
+    new Set(card.accounts.map((account) => account.ai_account_ref)).size !== refs.size ||
+    !card.accounts.every(
+      (account) =>
+        account.included &&
+        account.ai_account_ref &&
+        refs.has(account.ai_account_ref) &&
+        account.clean?.opening_date === summary.period_start &&
+        account.clean?.closing_date === summary.period_end,
+    )
+  )
+    return null;
+
+  const statement = (key: PayoutKey | "pnl") => {
+    const metric = card.summary[key];
+    const rows = card.accounts.map((account) => account.clean?.[key]);
+    // A missing valuation marks every card total with clean_partial_result.
+    // Independently confirmed payments can still cover every selected account.
+    const complete =
+      metric.value !== null &&
+      (key === "pnl"
+        ? !isPartialResult(metric)
+        : !metric.reason_codes.includes("selected_components_incomplete")) &&
+      rows.every(
+        (row) => row?.value != null && (row.status === "supported" || row.status === "provisional"),
+      );
+    return figure(
+      metric.value,
+      complete,
+      rows.some((row) => row?.status === "provisional"),
+    );
+  };
+  return {
+    payouts: statement("payouts"),
+    coupons: statement("coupons"),
+    dividends: statement("dividends"),
+    pnl: statement("pnl"),
+  };
+}
+
 export function IsinOverview({ card }: { card: InstrumentCard }) {
   const summary = card.isin_summary;
   if (!summary || summary.account_refs.length < 2) return null;
@@ -52,13 +143,32 @@ export function IsinOverview({ card }: { card: InstrumentCard }) {
     const account = card.accounts.find((row) => row.ai_account_ref === ref);
     return account?.account_link?.label ?? account?.label ?? "Счёт без истории сделок";
   };
-  const figures = [
-    ["Стоимость", summary.current_value],
-    ["Купоны", summary.coupons],
-    ["Дивиденды", summary.dividends],
-    ["Выплаты после налога", summary.payouts],
-    ["Результат с выплатами", summary.total_result],
-  ] as const;
+  const statements = statementFigures(card, summary);
+  const included =
+    statements?.pnl.complete &&
+    statements.payouts.complete &&
+    statements.pnl.value === summary.total_result.value &&
+    !summary.total_result.exclusions.length;
+  const samePayments =
+    statements &&
+    payoutKeys.every(
+      (key) =>
+        statements[key].complete &&
+        statements[key].value === summary[key].value &&
+        !summary[key].exclusions.length,
+    );
+  const gaps = (parts: IsinSummary["payouts"][]) =>
+    [
+      ...new Set(
+        parts.flatMap((part) =>
+          part.exclusions.map((gap) => `${title(gap.account_ref)} — ${reason(gap.reason_codes)}`),
+        ),
+      ),
+    ].map((message) => (
+      <small key={message} className={styles.excluded}>
+        {message}
+      </small>
+    ));
   return (
     <details className={styles.details}>
       <summary>Итого по всем счетам</summary>
@@ -75,25 +185,45 @@ export function IsinOverview({ card }: { card: InstrumentCard }) {
           : "Периоды по счетам различаются"}
       </p>
       <dl className={styles.check}>
-        {figures.map(([label, part]) => (
-          <div key={label}>
-            <dt>{label}</dt>
+        <div>
+          <dt>Стоимость</dt>
+          <dd>
+            {knownAmount(summary.current_value).text}
+            {gaps([summary.current_value])}
+          </dd>
+        </div>
+        <div>
+          <dt>{included ? "Результат с выплатами" : "Результат"}</dt>
+          <dd>
+            {included ? statements.pnl.text : knownAmount(summary.total_result).text}
+            {gaps([summary.total_result])}
+          </dd>
+        </div>
+        {statements && (
+          <div>
+            <dt>Выплаты по выпискам</dt>
+            <dd>{payments((key) => statements[key])}</dd>
+          </div>
+        )}
+        {!samePayments && (
+          <div>
+            <dt>Подтверждено в журнале</dt>
             <dd>
-              {money(part.value ?? part.known_kopecks)}
-              {part.value === null && part.known_kopecks !== null && (
-                <small> · известная часть</small>
-              )}
-              {part.exclusions.map((gap) => (
-                <small key={gap.account_ref} className={styles.excluded}>
-                  {title(gap.account_ref)} — {reason(gap.reason_codes)}
-                </small>
-              ))}
+              {payments((key) => knownAmount(summary[key]))}
+              {gaps(payoutKeys.map((key) => summary[key]))}
             </dd>
           </div>
-        ))}
+        )}
       </dl>
       <p>
-        Выплаты уже входят в результат. Неполные суммы показаны только по подтверждённым данным.
+        {included
+          ? "Выплаты по выпискам уже входят в результат за весь период."
+          : statements
+            ? "Не удалось подтвердить, какие выплаты вошли в результат."
+            : "Не удалось сопоставить выплаты по выпискам с результатом по счетам и датам."}{" "}
+        {samePayments
+          ? "Суммы в журнале совпадают."
+          : "Для сверки показаны зачисления из журнала после удержаний."}
       </p>
     </details>
   );

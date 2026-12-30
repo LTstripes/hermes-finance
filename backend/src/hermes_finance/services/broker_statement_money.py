@@ -510,6 +510,22 @@ def _statement_proof_blockers(session, receipt, proof):
 
 
 def _statement_receipts(session, source_id=None):
+    from hermes_finance.services.mybroker_import import import_scope_key
+    from hermes_finance.services.source_monthly_returns import _SOURCE_SCOPE_READS
+
+    # Each occurrence used to copy the entire v3 journal. Only the private
+    # checks below may borrow these rows. No writer sees the borrowed index.
+    cache = session.info.get(_SOURCE_SCOPE_READS)
+    if cache is None:
+        yield from _active_receipts(session, source_id)
+        return
+    key = ("active_statement_receipts", source_id, import_scope_key(session))
+    if key not in cache:
+        cache[key] = tuple(_active_receipts(session, source_id))
+    yield from cache[key]
+
+
+def _active_receipts(session, source_id):
     from hermes_finance.services.broker_sources import retired_import_ids, superseded_receipt_ids
 
     rows = money.statement_receipts(session, source_id)
@@ -550,6 +566,19 @@ def ignored_statement_reason(session, source_id, row):
 
 
 def effective_statement_occurrence(session, source_id, row):
+    from hermes_finance.services.returns_read_inputs import money_proof_head
+    from hermes_finance.services.source_monthly_returns import _SOURCE_SCOPE_READS
+
+    latest = None
+
+    def head(key):
+        nonlocal latest
+        if _SOURCE_SCOPE_READS in session.info:
+            return money_proof_head(session, key)
+        if latest is None:
+            latest = money.latest_proofs(session)
+        return latest.get(key)
+
     if ignored_statement_reason(session, source_id, row):
         return True
     if any(
@@ -558,7 +587,6 @@ def effective_statement_occurrence(session, source_id, row):
         for evidence in effective_internal_funding(session, source_id=source_id)
     ):
         return True
-    latest = None
     for receipt, proof in _statement_receipts(session):
         for target in proof["targets"]:
             if (
@@ -566,9 +594,7 @@ def effective_statement_occurrence(session, source_id, row):
                 or target["target_id"] != f"{source_id}:{row['ordinal']}"
             ):
                 continue
-            if latest is None:
-                latest = money.latest_proofs(session)
-            entry = latest.get(money.target_key(target))
+            entry = head(money.target_key(target))
             if (
                 entry
                 and entry[0].request_id == receipt.request_id
@@ -583,10 +609,8 @@ def effective_statement_occurrence(session, source_id, row):
                 for r in group["occurrences"]
             ):
                 continue
-            if latest is None:
-                latest = money.latest_proofs(session)
             entries = [
-                latest.get(("trade", t["target_id"]))
+                head(("trade", t["target_id"]))
                 for t in proof["targets"]
                 if t["role"] == "trade"
                 and t["cash_proof"].get("cohort", {}).get("group_id") == group["group_id"]
@@ -602,6 +626,8 @@ def effective_statement_occurrence(session, source_id, row):
 
 
 def effective_internal_funding(session, *, source_id=None, month_id=None, account_id=None):
+    from copy import deepcopy
+
     from hermes_finance.services.actual_payouts import _physical
 
     result = []
@@ -624,5 +650,5 @@ def effective_internal_funding(session, *, source_id=None, month_id=None, accoun
         if proof.get("physical_incarnation") == physical and not statement_proof_blockers(
             session, receipt, proof
         ):
-            result.extend(matches)
+            result.extend(deepcopy(matches))
     return result

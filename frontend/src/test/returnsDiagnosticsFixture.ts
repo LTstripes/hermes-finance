@@ -1,3 +1,4 @@
+import type { InvestmentHoldings } from "../ui-v2/returns/holdings";
 import type { Context, Overview } from "../ui-v2/returns/model";
 import { unavailable } from "../ui-v2/returns/model";
 
@@ -5,7 +6,9 @@ import { unavailable } from "../ui-v2/returns/model";
 export function returnsDiagnosticsFixture(
   url: URL,
   accounts: { id: number; name: string }[] = [],
-): Context | Overview | undefined {
+): Context | Overview | InvestmentHoldings | undefined {
+  if (url.pathname === "/api/returns/investment-results/holdings")
+    return { contract_version: "investment_holdings_v1", instruments: [] };
   if (url.pathname === "/api/returns/context") {
     return {
       accounts: [

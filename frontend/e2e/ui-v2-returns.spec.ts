@@ -1086,6 +1086,7 @@ test("ui-v2 instrument tables fit 720px and keep long purchase histories collaps
       id: `synthetic-${account.scope}-${index}`,
       date: "2030-05-01",
       settlement_date: "2030-05-02",
+      holding_days: { start_date: "2030-05-02", minimum: 12, maximum: 29 },
       quantity: "10",
       remaining_quantity: "0",
       cost_kopecks: "12345678901",
@@ -1180,6 +1181,7 @@ test("instrument lot returns expand on demand and stay scoped after retry and re
     id: `purchase-${i}`,
     date: `2030-05-0${i + 1}`,
     settlement_date: `2030-05-0${i + 2}`,
+    holding_days: { start_date: `2030-05-0${i + 2}`, minimum: 29 - i, maximum: 29 - i },
     quantity: "10",
     remaining_quantity: "10",
     cost_kopecks: "250000",
@@ -1251,6 +1253,8 @@ test("instrument lot returns expand on demand and stay scoped after retry and re
     await expect(region.getByRole("table")).toHaveCount(1);
     await expect(region).toContainText("30.04.2030 – 31.05.2030");
     await expect(region.getByRole("row")).toHaveCount(6);
+    await expect(toggle).toContainText("за 29 дней");
+    await expect(region.getByText(/дневные комиссии счёта/)).toHaveCount(0);
     const reads = requests;
     await jump.focus();
     await jump.press("Enter");
@@ -1264,6 +1268,7 @@ test("instrument lot returns expand on demand and stay scoped after retry and re
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
     await expect(region).toContainText("222,22");
     await expect(region).toContainText("6,84%");
+    await expect(region.getByText(/дневные комиссии счёта/)).toBeVisible();
     await region.getByRole("button", { name: /Почему нет итога/ }).click();
     const incomplete = region.getByRole("row").filter({ hasText: "право на выплату" });
     await expect(incomplete).toContainText("1,19");
@@ -1447,7 +1452,10 @@ test("ui-v2 Portfolio results keep filters, keyboard focus and the two-account c
         url.pathname === "/api/returns/investment-results/monthly" &&
         !url.searchParams.get("asset_class")
       ) {
-        for (const data of body.json as import("../src/api/investmentResults").InvestmentResults[]) {
+        const monthly = Array.isArray(body.json)
+          ? body.json
+          : (body.json as { monthly: unknown[] }).monthly;
+        for (const data of monthly as import("../src/api/investmentResults").InvestmentResults[]) {
           const month = data.reporting_month_id;
           const amount = data.windows[0].totals.result;
           amount.known_kopecks = [
@@ -1547,16 +1555,21 @@ test("ui-v2 Portfolio results keep filters, keyboard focus and the two-account c
   await page.screenshot({ path: info.outputPath("two-accounts.png"), animations: "disabled" });
   await page.keyboard.press("Escape");
   await expect(north).toBeFocused();
+  const listUrl = page.url();
   await north.press("Enter");
-  const cardUrl = page.url();
+  await expect(panel).toBeVisible();
   const scroll = await page.evaluate(() => window.scrollY);
+  expect(scroll).toBeGreaterThan(0);
   await panel.getByRole("link", { name: /Карточка бумаги/ }).click();
   await expect(page.getByRole("table", { name: "Инструмент по счетам" })).toBeVisible();
   await expect(page.getByText(/В таблице выбран период 31.07.2031 — 31.10.2031/)).toBeVisible();
   await page.getByRole("button", { name: /К доходности/ }).click();
-  await expect(page).toHaveURL(cardUrl);
+  await expect(page).toHaveURL(listUrl);
+  await expect(panel).toHaveCount(0);
+  await expect(north).toBeFocused();
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(scroll);
+  await north.press("Enter");
   await expect(panel).toContainText("Вместе по счетам");
-  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeCloseTo(scroll, 0);
   await page.reload();
   await expect(panel).toContainText("Вместе по счетам");
   await page.keyboard.press("Escape");
@@ -1571,6 +1584,15 @@ test("ui-v2 Portfolio results keep filters, keyboard focus and the two-account c
   await page.getByRole("combobox", { name: "Счёт" }).selectOption("account:2");
   await expect(table).toContainText("6 000");
   await expect(table).not.toContainText("2 счёта");
+  const accountUrl = page.url();
+  await north.click();
+  await panel.getByRole("link", { name: /История владения и сделки/ }).click();
+  await expect(page).toHaveURL(/detail_scope=account%3A2/);
+  await page.getByRole("button", { name: /К доходности/ }).click();
+  await expect(page).toHaveURL(accountUrl);
+  await expect(north).toBeFocused();
+  await expect(panel).toHaveCount(0);
+  await expect(page.getByRole("combobox", { name: "Счёт" })).toHaveValue("account:2");
   failResults = true;
   await page.reload();
   await expect(page.getByText("Не удалось загрузить результат инвестиций")).toBeVisible();
@@ -1691,6 +1713,14 @@ test("ui-v2 Portfolio results restore search, impact order and the second page o
   await expect(north).toBeInViewport();
   await expect(input).toHaveValue("syn");
   await expect(page.getByRole("combobox", { name: "Сортировать по" })).toHaveValue("impact");
+  const list = page.url();
+  await north.press("Enter");
+  await card.click();
+  await page.getByRole("button", { name: /К доходности/ }).click();
+  await expect(page).toHaveURL(list);
+  await expect(panel).toHaveCount(0);
+  await expect(north).toBeFocused();
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(scroll);
   await page.reload();
   await expect(table.locator("tbody tr")).toHaveCount(2);
   await expect(north).toBeVisible();

@@ -234,6 +234,20 @@ def _gold(session, months, *, histories=None):
     }
 
 
+def _card_history_period(proof, selected):
+    """Only the dated detail fallback needs the extended history's bounds."""
+    from hermes_finance.services.source_monthly_returns import _month_end
+
+    if not proof:
+        return None
+    start = date.fromisoformat(proof["covered_from"]) - timedelta(days=1)
+    end = date.fromisoformat(proof["covered_to"])
+    last = max((row.covered_to for row, _, _ in selected if row is not None), default=end)
+    # extend_history appends calendar months through the final original,
+    # including partial/unreadable months, only if an original extends the proof.
+    return returns_view.bounds(start, _month_end(last) if last > end else end)
+
+
 def _source_accounts(
     session,
     *,
@@ -243,12 +257,14 @@ def _source_accounts(
     defer_history_proof_xirr=False,
     native_instruments=True,
     requested_isin=None,
+    card_endpoints=None,
     clean_replacements=frozenset(),
     clean_scopes=frozenset(),
     canonical=None,
 ):
     if canonical is None:
         canonical = returns_view._source_scopes(session)
+    card_index = card_endpoints is not None and requested_isin is not None
     labels = {a["id"]: a["label"] for a in returns_view._accounts(session, canonical)}
     links = {a: returns_view.account_link(session, a, canonical) for a in set(canonical.values())}
     accounts, grouped = [], defaultdict(list)
@@ -294,9 +310,13 @@ def _source_accounts(
             else _identities([view for _, view, error in selected if not error and view])
         )
         extended = proof
-        if proof and any(
-            original is not None and original.covered_to.isoformat() > proof["covered_to"]
-            for original, _, _ in selected
+        if (
+            proof
+            and not card_index
+            and any(
+                original is not None and original.covered_to.isoformat() > proof["covered_to"]
+                for original, _, _ in selected
+            )
         ):
             from hermes_finance.services.source_account_history import extend_history
             from hermes_finance.services.source_monthly_returns import (
@@ -308,7 +328,11 @@ def _source_accounts(
                 read_monthly_for_card_history if defer_history_proof_xirr else read_monthly_returns
             )
             extended = extend_history(proof, reader(session, source_account=account))
-        result = returns_view._investment_report_result(extended) if extended else None
+        result = (
+            returns_view._investment_report_result(extended)
+            if extended and not card_index
+            else None
+        )
         status = proof["status"] if proof else "absent"
         reasons = (
             list(extended["reason_codes"]) if extended else ["all_history_source_proof_absent"]
@@ -358,11 +382,17 @@ def _source_accounts(
             ):
                 analyses[native_row.isin] = candidate
                 native_periods.add(native_row.isin)
+        if card_index and requested_isin in native_periods and (len(selected) != 1 or not reports):
+            # With one original an exact proof can supersede the native row
+            # on the dated read. Never substitute a statement endpoint there.
+            card_endpoints[scope] = analyses[requested_isin].closing
         if captured_analyses is not None:
             captured_analyses[scope] = analyses
         if captured_reports is not None:
             captured_reports[scope] = proof if proof and status == "current" else None
         period = result["period"] if result else None
+        if card_index:
+            period = _card_history_period(proof, selected)
         account_row = {
             "scope": scope,
             "label": labels[scope],
@@ -394,6 +424,8 @@ def _source_accounts(
                 else sorted(metadata)
             )
         )
+        if card_index:
+            keys = [requested_isin] if requested_isin in keys else []
         prototypes = [
             SimpleNamespace(
                 isin=isin,
@@ -835,17 +867,61 @@ def read_home_securities(session):
     return _clean_overview_projection(session, True, True, securities_only=True)
 
 
+def read_investment_holdings(session):
+    """Observed values and native account XIRRs, independent of the result window."""
+    from hermes_finance.services.clean_instrument_return import _read_holding_accounts
+    from hermes_finance.services.position_results import aggregate_current_value
+
+    with source_read_snapshot(session):
+        clean = _read_holding_accounts(session)
+        indexed, conflicts, inventory_gaps = _overview_inventory(
+            session, clean, _home_source_components(session)
+        )
+        grouped = defaultdict(list)
+        for account in clean["accounts"]:
+            scope = account["scope"]
+            if scope in indexed:
+                for item in account["result"]["instruments"]:
+                    grouped[item["isin"]].append((scope, item))
+        instruments = []
+        for isin, rows in sorted(grouped.items()):
+            accounts = [
+                {
+                    "scope": scope,
+                    "canonical_account_id": indexed[scope]["account_link"]["financial_account_id"],
+                    "valuation_date": item["valuation_date"],
+                    "current_value": returns_view._clean_metric(item["current_value"]),
+                    "xirr": item["xirr"],
+                }
+                for scope, item in rows
+            ]
+            value = aggregate_current_value(
+                [item for _, item in rows],
+                identity_conflict=_position_identity_conflict(accounts, conflicts),
+            )
+            if reason := inventory_gaps.get(isin):
+                value = _withheld_value(value, reason)
+            instruments.append(
+                {"isin": isin, "accounts": accounts, "aggregate": {"current_value": value}}
+            )
+        return {"contract_version": "investment_holdings_v1", "instruments": instruments}
+
+
+def _withheld_value(metric, reason):
+    return {
+        **metric,
+        "value": None,
+        "status": "unavailable",
+        "reason_codes": sorted({*metric["reason_codes"], reason}),
+    }
+
+
 def _withhold_inventory(position, reason):
     """Neither valuation nor the unrealized part has a proved closing inventory."""
     position.update(is_open=None, position_reason_codes=[reason])
-    for field in ("current_value", "unrealized_result"):
-        metric = position[field]
-        position[field] = {
-            **metric,
-            "value": None,
-            "status": "unavailable",
-            "reason_codes": sorted({*metric["reason_codes"], reason}),
-        }
+    position["current_value"] = _withheld_value(position["current_value"], reason)
+    if "unrealized_result" in position:
+        position["unrealized_result"] = _withheld_value(position["unrealized_result"], reason)
 
 
 def _guard_closures(review):
@@ -868,11 +944,36 @@ def _guard_closures(review):
     return gaps
 
 
+def _overview_inventory(session, clean, legacy, *, home_summary=False):
+    from hermes_finance.services.investment_reconciliation import reconcile
+
+    indexed = {row["scope"]: row for row in legacy["source_accounts"]}
+    conflicts = {
+        row["id"]: (row["coverage"], row["exclusion_reason"])
+        for row in legacy["mixed_result"]["components"]
+        if row["coverage"]["status"] == "conflict"
+    }
+    inventory_gaps = {}
+    if not home_summary and clean["accounts"]:
+        inventory_gaps = _guard_closures(
+            reconcile(
+                session, clean, legacy["source_accounts"], conflicts=conflicts, inventory_only=True
+            )
+        )
+    return indexed, conflicts, inventory_gaps
+
+
+def _position_identity_conflict(accounts, conflicts):
+    identities = [
+        a["canonical_account_id"] for a in accounts if a["canonical_account_id"] is not None
+    ]
+    return any(a["scope"] in conflicts for a in accounts) or len(identities) != len(set(identities))
+
+
 def _clean_overview_projection(
     session, include_instrument_details, home_summary, *, securities_only=False
 ):
     from hermes_finance.services.clean_instrument_return import read_clean_overview
-    from hermes_finance.services.investment_reconciliation import reconcile
     from hermes_finance.services.position_results import aggregate_positions
 
     with source_read_snapshot(session):
@@ -898,24 +999,10 @@ def _clean_overview_projection(
                 _clean_replacements=clean_scopes,
                 _gold_histories=gold_histories,
             )
-        indexed = {row["scope"]: row for row in legacy["source_accounts"]}
+        indexed, conflicts, inventory_gaps = _overview_inventory(
+            session, clean, legacy, home_summary=home_summary
+        )
         instruments = {}
-        conflicts = {
-            row["id"]: (row["coverage"], row["exclusion_reason"])
-            for row in legacy["mixed_result"]["components"]
-            if row["coverage"]["status"] == "conflict"
-        }
-        inventory_gaps = {}
-        if not home_summary and clean["accounts"]:
-            inventory_gaps = _guard_closures(
-                reconcile(
-                    session,
-                    clean,
-                    legacy["source_accounts"],
-                    conflicts=conflicts,
-                    inventory_only=True,
-                )
-            )
         for component in legacy["mixed_result"]["components"]:
             if component["id"].startswith("source:") or component["category"] == "gold":
                 component.update(
@@ -1050,10 +1137,19 @@ def _clean_overview_projection(
                         else {"status": "partial", "reason_codes": ["clean_partial_result"]},
                         exclusion_reason=conflicts[scope][1] if conflict else None,
                     )
+        for row in instruments.values():
+            positions = row.pop("_positions")
+            if home_summary:
+                continue
+            row["aggregate"] = aggregate_positions(
+                positions,
+                identity_conflict=_position_identity_conflict(row["accounts"], conflicts),
+                include_rates=not securities_only,
+            )
+            if reason := inventory_gaps.get(row["isin"]):
+                _withhold_inventory(row["aggregate"], reason)
+        legacy["instruments"] = [instruments[key] for key in sorted(instruments)]
         if securities_only:
-            for row in instruments.values():
-                row.pop("_positions")
-            legacy["instruments"] = [instruments[key] for key in sorted(instruments)]
             return legacy
         # Existing mixed totals are account-cash based and cannot be reused as
         # a clean security subtotal. Accounts remain separate, with no rate sum.
@@ -1100,23 +1196,6 @@ def _clean_overview_projection(
             income["included_accounts"] = sum(row["included"] for row in source_rows)
             income["known_total"] = _unknown("clean_account_totals_not_aggregated")
         legacy["contract_version"] = "returns_overall_v2"
-        for row in instruments.values():
-            if home_summary:
-                row.pop("_positions")
-                continue
-            identities = [
-                a["canonical_account_id"]
-                for a in row["accounts"]
-                if a["canonical_account_id"] is not None
-            ]
-            row["aggregate"] = aggregate_positions(
-                row.pop("_positions"),
-                identity_conflict=any(a["scope"] in conflicts for a in row["accounts"])
-                or len(identities) != len(set(identities)),
-            )
-            if reason := inventory_gaps.get(row["isin"]):
-                _withhold_inventory(row["aggregate"], reason)
-        legacy["instruments"] = [instruments[key] for key in sorted(instruments)]
         return legacy
 
 
@@ -1201,7 +1280,13 @@ def read_instrument_page(session, isin, *, card_rights=()):
 
 def read_instrument_card(session, isin, *, overview=None):
     """Compose one lazy exact-ISIN card from the ordinary, guarded detail reader."""
+    return _instrument_card(session, isin, overview=overview)
+
+
+def _instrument_card(session, isin, *, overview=None, for_clean=False):
+    """The clean projection needs only the index and fallback inventory from V1."""
     with source_read_snapshot(session):
+        card_endpoints = {} if for_clean else None
         if overview is None:
             # The instrument card needs the source index only; deposits, gold,
             # and aggregate income from the overall page are not its inputs.
@@ -1210,6 +1295,7 @@ def read_instrument_card(session, isin, *, overview=None):
                 include_instrument_details=False,
                 defer_history_proof_xirr=True,
                 requested_isin=isin,
+                card_endpoints=card_endpoints,
             )
             for row in instruments:
                 for account in row["accounts"]:
@@ -1224,6 +1310,7 @@ def read_instrument_card(session, isin, *, overview=None):
         canonical = returns_view._source_scopes(session)
         mappings, reverse = _account_mappings(session, canonical)
         accounts = []
+        endpoints = []
         for indexed in instrument["accounts"]:
             source = sources[indexed["scope"]]
             reasons = list(source["reason_codes"])
@@ -1235,6 +1322,8 @@ def read_instrument_card(session, isin, *, overview=None):
                 source["proof_status"] != "current" and not indexed.get("native_period")
             ):
                 excluded = "current_instrument_history_unavailable"
+            elif for_clean and source["scope"] in card_endpoints:
+                endpoints.append(card_endpoints[source["scope"]])
             else:
                 period = indexed["period"]
                 try:
@@ -1248,6 +1337,8 @@ def read_instrument_card(session, isin, *, overview=None):
                     )
                 except (ValueError, LookupError):
                     excluded = "instrument_history_detail_unavailable"
+                if detail:
+                    endpoints.append(detail["analysis"].closing)
             if excluded:
                 reasons.append(excluded)
             accounts.append(
@@ -1265,8 +1356,7 @@ def read_instrument_card(session, isin, *, overview=None):
                     "detail": detail,
                 }
             )
-        details = [row["detail"] for row in accounts if row["included"] and row["detail"]]
-        omitted = len(details) != len(accounts)
+        omitted = len(endpoints) != len(accounts)
 
         def aggregate(name):
             operands = [
@@ -1287,7 +1377,6 @@ def read_instrument_card(session, isin, *, overview=None):
                 operands.append(_unknown("instrument_accounts_missing_or_excluded"))
             return _known_sum(operands, method=f"known_instrument_accounts_{name}")
 
-        endpoints = [row["analysis"].closing for row in details]
         quantities = [e.quantity for e in endpoints if e.quantity is not None]
         reasons = ["known_instrument_accounts_only"]
         if omitted or len(quantities) != len(endpoints):
@@ -1295,30 +1384,35 @@ def read_instrument_card(session, isin, *, overview=None):
         dates = sorted({e.date for e in endpoints})
         if len(dates) > 1:
             reasons.append("instrument_account_valuation_dates_differ")
-        values = [
-            returns_view.metric(e.reported_value_kopecks, reasons=e.reason_codes, estimate=False)
-            for e in endpoints
-        ]
-        if omitted:
-            values.append(_unknown("instrument_accounts_missing_or_excluded"))
         with localcontext() as context:
             context.prec = 80
             quantity = str(sum(quantities, Decimal(0))) if quantities else None
         summary = {
             "quantity": {"value": quantity, "partial": True, "reason_codes": reasons},
-            "reported_value": _known_sum(values, method="reported_endpoint_values"),
             "valuation_dates": dates,
             "partial": True,
             "reason_codes": reasons,
-            "pnl": aggregate("pnl"),
-            "coupons": aggregate("coupons"),
-            "dividends": aggregate("dividends"),
-            "valuation_and_trades": aggregate("valuation_and_trades"),
-            "costs": aggregate("fees"),
-            "taxes": aggregate("taxes"),
-            "redemption": aggregate("redemption"),
-            "rate": _unknown("combined_rate_periods_and_flows_not_proven", rate=True),
         }
+        if not for_clean:
+            values = [
+                returns_view.metric(
+                    e.reported_value_kopecks, reasons=e.reason_codes, estimate=False
+                )
+                for e in endpoints
+            ]
+            if omitted:
+                values.append(_unknown("instrument_accounts_missing_or_excluded"))
+            summary.update(
+                reported_value=_known_sum(values, method="reported_endpoint_values"),
+                pnl=aggregate("pnl"),
+                coupons=aggregate("coupons"),
+                dividends=aggregate("dividends"),
+                valuation_and_trades=aggregate("valuation_and_trades"),
+                costs=aggregate("fees"),
+                taxes=aggregate("taxes"),
+                redemption=aggregate("redemption"),
+                rate=_unknown("combined_rate_periods_and_flows_not_proven", rate=True),
+            )
         return {
             "contract_version": "returns_instrument_card_v1",
             "isin": isin,
@@ -1375,20 +1469,24 @@ def _card_quantity(card):
 
 def read_clean_instrument_card(session, isin, *, card_rights=()):
     """Keep original operations while using the overview's clean account periods."""
+    from hermes_finance.services.ai_review_clean_returns import _account_details
     from hermes_finance.services.clean_instrument_return import read_clean_overview
     from hermes_finance.services.investment_reconciliation import reconcile
     from hermes_finance.services.payout_reconciliation import card_reconciliation
     from hermes_finance.services.position_results import aggregate_positions
 
     with source_read_snapshot(session):
-        card = read_instrument_card(session, isin)
+        card = _instrument_card(session, isin, for_clean=True)
+        card_sources = {}
         clean = read_clean_overview(
             session,
             isin=isin,
             include_purchases=True,
+            include_holding_days=True,
             include_position_rates=True,
             include_position_results=True,
             card_rights=card_rights,
+            _card_sources=card_sources,
         )
         ai_refs = {
             account["scope"]: f"source-account-{index}"
@@ -1400,13 +1498,27 @@ def read_clean_instrument_card(session, isin, *, card_rights=()):
             for item in account["result"]["instruments"]
             if item["isin"] == isin
         }
+        if any(account["scope"] not in by_scope for account in card["accounts"]):
+            # A metadata-only account retains its original detail, period and
+            # source reasons. Do not apply the replacement shortcut to it.
+            card = read_instrument_card(session, isin)
         identity_conflicts = {
             account["scope"]
             for account in card["accounts"]
             if account.get("exclusion_reason") == "source_account_identity_mapping_conflict"
         }
+        # Both reconciliations require every competing ISIN for this account.
+        # Keep their unfiltered evidence separate from the exact-ISIN detail.
+        evidence = [
+            {**row, "native_details": _account_details(session, row)} for row in clean["accounts"]
+        ]
+        evidence_by_scope = {row["scope"]: row for row in evidence}
         review = reconcile(
-            session, clean, card["accounts"], isin=isin, conflicts=identity_conflicts
+            session,
+            {**clean, "accounts": evidence},
+            card["accounts"],
+            isin=isin,
+            conflicts=identity_conflicts,
         )
         card["isin_summary"] = review.summaries.get(isin)
         inventory_gaps = _guard_closures(review)
@@ -1450,6 +1562,7 @@ def read_clean_instrument_card(session, isin, *, card_rights=()):
                         isin=isin,
                         native_period=True,
                         clean_projection=True,
+                        _card_sources=card_sources,
                     )
                 except (ValueError, LookupError):
                     detail = None
@@ -1483,7 +1596,9 @@ def read_clean_instrument_card(session, isin, *, card_rights=()):
                     else [],
                 )
 
-            account["payout_reconciliation"] = card_reconciliation(session, account, isin)
+            account["payout_reconciliation"] = card_reconciliation(
+                session, account, isin, _evidence=evidence_by_scope.get(account["scope"])
+            )
 
         whole = _accounts_have_full_result(card["accounts"], identity_conflicts)
         notes = _account_result_notes(card["accounts"])

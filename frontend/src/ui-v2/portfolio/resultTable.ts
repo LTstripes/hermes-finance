@@ -135,6 +135,10 @@ function subtotal(rows: Row[], key: "result" | "payouts"): InvestmentAmount {
 
 const pageSize = 25;
 
+export function pageForIndex(index: number) {
+  return index < 0 ? null : 1 + Math.floor(index / pageSize);
+}
+
 export function selectResults<T extends Row>(
   rows: T[],
   params: URLSearchParams,
@@ -160,11 +164,8 @@ export function selectResults<T extends Row>(
   const pages = Math.ceil(total / pageSize);
   const requested = Number(params.get("page"));
   const page =
-    currentIndex >= 0
-      ? 1 + Math.floor(currentIndex / pageSize)
-      : Number.isInteger(requested) && requested > 0 && requested <= pages
-        ? requested
-        : 1;
+    pageForIndex(currentIndex) ??
+    (Number.isInteger(requested) && requested > 0 && requested <= pages ? requested : 1);
   const start = (page - 1) * pageSize;
   const active = Boolean(query.trim()) || filter !== "all";
   return {

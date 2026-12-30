@@ -13,6 +13,9 @@ export function instrumentBackTarget(value: string | null): string {
       !/^\/v2\/(?:returns(?:\/account)?|capital|data\/payouts)$/.test(url.pathname)
     )
       return "/v2/returns";
+    // Older card URLs kept the open results panel in the return address.
+    if (url.pathname === "/v2/returns" && url.searchParams.has("instrument"))
+      url.searchParams.delete("instrument");
     return url.pathname + url.search + url.hash;
   } catch {
     return "/v2/returns";

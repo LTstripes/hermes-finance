@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from hermes_finance.api.market_data import moscow_today
+from hermes_finance.api.read_cache import cached_read_endpoint
 from hermes_finance.api.settings import session_for_request
 from hermes_finance.persistence import ReportingMonth
 from hermes_finance.services.bond_facts import BondBatch, Record, bond_report, review_batch
@@ -53,10 +54,17 @@ def read_bonds(
     drop_threshold_percent: DropThreshold = None,
     session: Session = Depends(session_for_request),
 ):
+    return _bond_reference(session, month_id, isin, drop_threshold_percent, moscow_today(request))
+
+
+@cached_read_endpoint
+def _bond_reference(session, month_id, isin, drop_threshold_percent, today):
+    # Expiration depends on the resolved application clock, even in a single
+    # database snapshot. Preview and confirmation always run their own checks.
     return bond_report(
         session,
         _month(session, month_id),
-        today=moscow_today(request),
+        today=today,
         only_isin=isin,
         drop_threshold_percent=drop_threshold_percent,
     )

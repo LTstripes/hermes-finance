@@ -1550,7 +1550,7 @@ def test_fifo_reader_open_repo_after_closed_purchase_preserves_closed_result(
         {k: v for k, v in row.items() if k not in {"id", "return_context"}}
         for row in exported["instruments"][0]["purchases"]
     ] == [
-        {k: v for k, v in row.items() if k not in {"id", "return_context"}}
+        {k: v for k, v in row.items() if k not in {"id", "holding_days"}}
         for row in account["purchases"]
     ]
     assert account["purchases"][0]["price_result_kopecks"] == (
@@ -2117,7 +2117,7 @@ def test_late_repo_conflict_preserves_only_proven_closed_prefix(db, conflict):
         assert exported_rows is None
     else:
         assert [
-            {k: v for k, v in row.items() if k not in {"id", "return_context"}} for row in card_rows
+            {k: v for k, v in row.items() if k not in {"id", "holding_days"}} for row in card_rows
         ] == [
             {k: v for k, v in row.items() if k not in {"id", "return_context"}}
             for row in exported_rows
@@ -5787,3 +5787,21 @@ def test_card_checks_other_issues_with_no_bookings_before_corroborating(db, monk
             monkeypatch.setattr(source_instrument_returns, "read_instrument_returns", read_all)
             rec = card_reconciliation(session, account, isin)
             assert sum(int(r["instrument_kopecks"]) for r in rec) == expected
+            monkeypatch.setattr(
+                source_instrument_returns,
+                "read_instrument_returns",
+                lambda *a, **k: pytest.fail("card already read the competing issues"),
+            )
+            assert (
+                card_reconciliation(
+                    session,
+                    {**account, "scope": f"source:{ACCOUNT}"},
+                    isin,
+                    _evidence={
+                        "scope": f"source:{ACCOUNT}",
+                        "period": account["period"],
+                        "native_details": {i: {"analysis": analysis(i)} for i in observed},
+                    },
+                )
+                == rec
+            )

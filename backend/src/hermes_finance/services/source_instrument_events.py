@@ -33,7 +33,6 @@ from hermes_finance.services.source_money_classifications import (
     _linked_purchase_nkd,
     source_reference,
 )
-from hermes_finance.services.source_monthly_returns import _money
 from hermes_finance.services.source_trade_identity import (
     deferred_trade,
     repo_return_identities,
@@ -195,6 +194,28 @@ def _native_trade_issue_scopes(view):
         return {}
 
 
+def _trade_scopes(session, view):
+    """Reuse the issue-name inventory across period projections of the same source."""
+    from hermes_finance.services.source_monthly_returns import (
+        _SOURCE_READ_VIEWS,
+        _SOURCE_SCOPE_READS,
+    )
+
+    cache = session.info.get(_SOURCE_SCOPE_READS)
+    original = session.info.get(_SOURCE_READ_VIEWS, {}).get(view.get("id"))
+    if (
+        cache is None
+        or original is None
+        or original["document"] is not view["document"]
+        or original["observations"] is not view.get("observations")
+    ):
+        return _native_trade_issue_scopes(view)
+    key = ("native_trade_issues", view["id"])
+    if key not in cache:
+        cache[key] = _native_trade_issue_scopes(view)
+    return cache[key]
+
+
 def _source_money_attribution(
     view, saved, raw, identities, native_issues, *, attribute_reader=None
 ):
@@ -251,6 +272,7 @@ def payout_attribution(
     raw=None,
     views=None,
     historical_evidence=None,
+    historical_matches=None,
     canonical_matches=None,
     analytical_payouts=None,
     overlap_index=None,
@@ -259,26 +281,53 @@ def payout_attribution(
     """Preserve the saved decision while projecting independently proved links."""
     from hermes_finance.services.source_instrument_returns import _attribute
 
-    if historical_evidence and session is not None and view is not None and raw is not None:
+    # The legacy income projection also sends trade settlements and other
+    # cash through this reader. Only coupons/dividends can have receipt proof.
+    check_receipt = (
+        saved.get("classification") in {"coupon", "dividend"}
+        and session is not None
+        and view is not None
+        and raw is not None
+    )
+    if historical_evidence and check_receipt:
+        from hermes_finance.services.mybroker_import import import_scope_key
         from hermes_finance.services.source_return_evidence import effective_historical_payout
 
-        proven, conflict = effective_historical_payout(
-            session,
-            views,
-            view,
-            raw,
-            saved,
-            resolver,
-            historical_evidence,
-            allow_multiple=analytical_payouts is not None,
+        # PayoutReadInputs owns these exact rows, views and resolver during the
+        # event/income pair. Only the historical check is independent of the
+        # growing identities map. Re-evaluate all text attribution below.
+        multiple = analytical_payouts is not None
+        key = (
+            id(view),
+            id(raw),
+            id(saved),
+            id(historical_evidence),
+            multiple,
+            import_scope_key(session),
         )
+        if historical_matches is not None and key in historical_matches:
+            proven, conflict = historical_matches[key]
+        else:
+            proven, conflict = effective_historical_payout(
+                session,
+                views,
+                view,
+                raw,
+                saved,
+                resolver,
+                historical_evidence,
+                allow_multiple=multiple,
+                overlap_index=overlap_index,
+            )
+            if historical_matches is not None:
+                historical_matches[key] = proven, conflict
         if conflict:
             return None, "current_source_proof", ("source_payout_evidence_conflict",)
         if proven is not None:
             return proven, "current_source_proof", ()
     attribute = attribute_reader or (lambda text: _attribute(text, identities))
     status = saved.get("instrument_link_status")
-    if status != "linked" and session is not None and view is not None and raw is not None:
+    if status != "linked" and check_receipt:
         from hermes_finance.services.source_return_evidence import (
             effective_overlapping_payout,
             effective_payout_instrument,
@@ -621,6 +670,7 @@ def read_events(
         _attribute_reader,
         _bond_total_basis,
         _face_signature,
+        _instrument_money,
         _minor,
         _native_total_basis,
         _trade_cash_total,
@@ -663,14 +713,14 @@ def read_events(
         saved = {r["source_reference"]: r for r in view["money_classifications"]}
         raw = payout_inputs.raw[id(view)]
         native_issues = (
-            _native_trade_issue_scopes(view)
+            _trade_scopes(session, view)
             if any(r["operation"].casefold().strip() == "нкд по сделке" for r in saved.values())
             else {}
         )
         local = []
         validated_refs = set()
         try:
-            for key, flow in _money(session, view, None, local, payout_groups=payout_groups):
+            for key, flow in _instrument_money(session, view, local, payout_groups=payout_groups):
                 ref = flow.source_references[0]
                 validated_refs.add(ref)
                 row = saved[ref]
@@ -684,6 +734,7 @@ def read_events(
                         raw=raw[ref],
                         views=views,
                         historical_evidence=historical_evidence,
+                        historical_matches=payout_inputs.historical_matches,
                         canonical_matches=payout_groups,
                         overlap_index=overlap_index,
                         attribute_reader=attribute_reader,
@@ -1642,7 +1693,7 @@ def analyse(views, isin, kind, start, end, events, references, gaps, *, reviewed
             kind,
             start,
             end,
-            tuple(e for e in events if e not in excluded_costs),
+            tuple(e for e in selected if e not in excluded_costs),
             references,
             gaps,
             reviewed_basis=reviewed_basis,
@@ -1696,6 +1747,7 @@ def analyse(views, isin, kind, start, end, events, references, gaps, *, reviewed
 
 def reconcile_account(session, views, start, end, analyses, events, *, filtered=False):
     """Compare account growth with instrument P; never distribute the residual."""
+    from hermes_finance.services.source_instrument_returns import _instrument_money
     from hermes_finance.services.source_monthly_returns import _saved_totals
 
     endpoints = [set(), set()]
@@ -1717,7 +1769,7 @@ def reconcile_account(session, views, start, end, analyses, events, *, filtered=
     local_gaps = []
     for view in views:
         try:
-            for key, flow in _money(session, view, None, local_gaps):
+            for key, flow in _instrument_money(session, view, local_gaps):
                 if start < flow.event_date <= end:
                     flows[key].append(flow)
         except (MyBrokerError, ValueError, TypeError, KeyError, ArithmeticError):

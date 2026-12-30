@@ -34,6 +34,21 @@ def _metric(value, operands=(), reasons=()):
     return Metric(value, status, reasons, assumptions)
 
 
+def position_inventory(analysis, clean):
+    """The closing statement proves inventory independently of lot-cost allocation."""
+    quantity = analysis.closing.quantity
+    is_open = (
+        quantity > 0 if quantity is not None and quantity.is_finite() and quantity >= 0 else None
+    )
+    if is_open is False and clean.closing_value.value != 0:
+        is_open = None
+    return {
+        "current_value": metric_dto(clean.closing_value),
+        "is_open": is_open,
+        "position_reason_codes": [] if is_open is not None else ["closing_quantity_unknown"],
+    }
+
+
 def position_results(analysis, clean, isin, instrument_type):
     """Split each original lot cost once; its two parts conserve every kopeck.
 
@@ -41,12 +56,7 @@ def position_results(analysis, clean, isin, instrument_type):
     supplies cost allocation. Valuation and paid-income gaps remain independent.
     Unsupported amortization stays unknown under the existing source contract.
     """
-    quantity = analysis.closing.quantity
-    is_open = (
-        quantity > 0 if quantity is not None and quantity.is_finite() and quantity >= 0 else None
-    )
-    if is_open is False and clean.closing_value.value != 0:
-        is_open = None
+    inventory = position_inventory(analysis, clean)
     fifo = _fifo_purchase_price_contributions(
         analysis, clean, isin, instrument_type=instrument_type, include_redemptions=True
     )
@@ -90,7 +100,7 @@ def position_results(analysis, clean, isin, instrument_type):
     elif clean.payouts.value is None:
         realized_reasons.add("paid_income_incomplete")
     unrealized_reasons = set(allocation_reasons)
-    if is_open is False:
+    if inventory["is_open"] is False:
         unrealized, unrealized_reasons = 0, set()
     elif not unrealized_reasons and clean.closing_value.value is not None:
         unrealized = clean.closing_value.value - remaining_cost
@@ -109,13 +119,35 @@ def position_results(analysis, clean, isin, instrument_type):
         "unrealized_result": metric_dto(
             _metric(unrealized, (clean.buys, clean.closing_value), unrealized_reasons)
         ),
-        "current_value": metric_dto(clean.closing_value),
-        "is_open": is_open,
-        "position_reason_codes": [] if is_open is not None else ["closing_quantity_unknown"],
+        **inventory,
     }
 
 
-def aggregate_positions(items, *, identity_conflict=False):
+def _position_total(items, field, identity_conflict):
+    rows = [
+        item[field]
+        if field in item
+        else metric_dto(_metric(None, reasons=("instrument_accounts_incomplete",)))
+        for item in items
+    ]
+    reasons = {r for row in rows for r in row["reason_codes"]}
+    if identity_conflict:
+        reasons.add("source_account_identity_mapping_conflict")
+    if not rows or any(row["value"] is None for row in rows):
+        reasons.add("instrument_accounts_incomplete")
+    value = None if reasons else sum(int(row["value"]) for row in rows)
+    operands = [
+        Metric(row["value"], row["status"], tuple(row["reason_codes"]), tuple(row["assumptions"]))
+        for row in rows
+    ]
+    return _metric(value, operands, reasons)
+
+
+def aggregate_current_value(items, *, identity_conflict):
+    return metric_dto(_position_total(items, "current_value", identity_conflict))
+
+
+def aggregate_positions(items, *, identity_conflict=False, include_rates=True):
     """All-account instrument totals, with complete coverage per metric.
 
     Rates use the union of dated cash flows, with each open account's terminal
@@ -125,23 +157,7 @@ def aggregate_positions(items, *, identity_conflict=False):
     """
 
     def total(field):
-        rows = [
-            item.get(field, metric_dto(_metric(None, reasons=("instrument_accounts_incomplete",))))
-            for item in items
-        ]
-        reasons = {r for row in rows for r in row["reason_codes"]}
-        if identity_conflict:
-            reasons.add("source_account_identity_mapping_conflict")
-        if not rows or any(row["value"] is None for row in rows):
-            reasons.add("instrument_accounts_incomplete")
-        value = None if reasons else sum(int(row["value"]) for row in rows)
-        operands = [
-            Metric(
-                row["value"], row["status"], tuple(row["reason_codes"]), tuple(row["assumptions"])
-            )
-            for row in rows
-        ]
-        return _metric(value, operands, reasons)
+        return _position_total(items, field, identity_conflict)
 
     result = {
         field: metric_dto(total(field))
@@ -152,6 +168,8 @@ def aggregate_positions(items, *, identity_conflict=False):
     result["position_reason_codes"] = (
         [] if result["is_open"] is not None else ["instrument_accounts_incomplete"]
     )
+    if not include_rates:
+        return result
     flows, purchases = [], []
     invested = total("buys")
     weighted = None
