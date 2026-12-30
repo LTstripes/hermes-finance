@@ -112,9 +112,13 @@ function statementFigures(card: InstrumentCard, summary: IsinSummary) {
   const statement = (key: PayoutKey | "pnl") => {
     const metric = card.summary[key];
     const rows = card.accounts.map((account) => account.clean?.[key]);
+    // A missing valuation marks every card total with clean_partial_result.
+    // Independently confirmed payments can still cover every selected account.
     const complete =
       metric.value !== null &&
-      !isPartialResult(metric) &&
+      (key === "pnl"
+        ? !isPartialResult(metric)
+        : !metric.reason_codes.includes("selected_components_incomplete")) &&
       rows.every(
         (row) => row?.value != null && (row.status === "supported" || row.status === "provisional"),
       );
@@ -191,7 +195,7 @@ export function IsinOverview({ card }: { card: InstrumentCard }) {
         <div>
           <dt>{included ? "Результат с выплатами" : "Результат"}</dt>
           <dd>
-            {knownAmount(summary.total_result).text}
+            {included ? statements.pnl.text : knownAmount(summary.total_result).text}
             {gaps([summary.total_result])}
           </dd>
         </div>

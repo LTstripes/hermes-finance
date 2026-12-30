@@ -337,11 +337,33 @@ test("all-account result includes statement payouts once even when the journal s
 test("equal complete statement and journal coverage needs only one breakdown", async () => {
   const { card, summary } = payoutCardFixture();
   summary.account_refs.reverse();
+  const clean = card.accounts[1].clean;
+  if (!clean) throw new Error("Missing synthetic account");
+  clean.pnl.status = "provisional";
   const totals = await openIsinTotals(card);
+  expect(totals.getByText("Результат с выплатами").parentElement).toHaveTextContent("8 ₽ · оценка");
   expect(totals.getByText("Выплаты по выпискам").parentElement).toHaveTextContent(
     "Дивиденды 12,04",
   );
   expect(totals.queryByText("Подтверждено в журнале")).toBeNull();
+  expect(totals.getByText(/Суммы в журнале совпадают/)).toBeVisible();
+});
+
+test("a missing valuation does not turn confirmed statement payouts into partial amounts", async () => {
+  const { card, summary } = payoutCardFixture();
+  const clean = card.accounts[1].clean;
+  if (!clean) throw new Error("Missing synthetic account");
+  clean.pnl.value = null;
+  clean.pnl.status = "unavailable";
+  summary.total_result.value = null;
+  for (const key of ["pnl", "payouts", "dividends", "coupons"] as const)
+    card.summary[key].reason_codes = ["clean_partial_result"];
+  const totals = await openIsinTotals(card);
+  const statements = totals.getByText("Выплаты по выпискам").parentElement;
+  expect(statements).toHaveTextContent("Дивиденды 12,04 ₽");
+  expect(statements).not.toHaveTextContent("известная часть");
+  expect(totals.queryByText("Подтверждено в журнале")).toBeNull();
+  expect(totals.queryByText(/уже входят в результат/)).toBeNull();
   expect(totals.getByText(/Суммы в журнале совпадают/)).toBeVisible();
 });
 
