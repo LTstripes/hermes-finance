@@ -1693,7 +1693,7 @@ def analyse(views, isin, kind, start, end, events, references, gaps, *, reviewed
             kind,
             start,
             end,
-            tuple(e for e in events if e not in excluded_costs),
+            tuple(e for e in selected if e not in excluded_costs),
             references,
             gaps,
             reviewed_basis=reviewed_basis,

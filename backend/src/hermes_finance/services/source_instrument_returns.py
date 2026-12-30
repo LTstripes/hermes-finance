@@ -1428,6 +1428,21 @@ def _historical_payouts(session, source_account, selected, native_scope):
     return evidence, retained
 
 
+def _analysis_event_reader(events):
+    """Index final events once per prepared source, retaining their exact order."""
+    positions = defaultdict(list)
+    for index, event in enumerate(events):
+        if event.attribution_basis != "account_only":
+            positions[event.isin].append(index)
+    shared = positions.pop(None, [])
+
+    def read(isin):
+        # Merge by source position, even for duplicate dates and event keys.
+        return tuple(events[i] for i in sorted(positions.get(isin, []) + shared))
+
+    return read
+
+
 def _prepare_instrument_inputs(
     session,
     source_account,
@@ -1734,6 +1749,7 @@ def _prepare_instrument_inputs(
         retained_proofs,
         identities,
         _money_roles(views),
+        _analysis_event_reader(events),
     )
 
 
@@ -1917,6 +1933,7 @@ def read_instrument_returns(
         retained_proofs,
         identities,
         money_roles,
+        analysis_events,
     ) = prepared
     analysis_gaps = _clean_analysis_gaps(gaps, events) if clean_projection else gaps
     instruments = []
@@ -1948,6 +1965,8 @@ def read_instrument_returns(
                 continue
             if requested_isin is not None and isin != requested_isin:
                 continue
+            # _month also inspects other ISINs for trade identity collisions.
+            local_events = analysis_events(isin)
             kind = next(iter(metadata["types"])) if len(metadata["types"]) == 1 else None
             name = next(iter(metadata["names"])) if len(metadata["names"]) == 1 else None
             rows = []
@@ -1976,7 +1995,7 @@ def read_instrument_returns(
                         kind,
                         row.month - timedelta(days=1),
                         _month_end(row.month),
-                        events,
+                        local_events,
                         references,
                         analysis_gaps,
                         reviewed_basis=reviewed_basis,
@@ -1990,7 +2009,7 @@ def read_instrument_returns(
                 kind,
                 first,
                 last,
-                events,
+                local_events,
                 references,
                 analysis_gaps,
                 reviewed_basis=reviewed_basis,
@@ -2044,7 +2063,7 @@ def read_instrument_returns(
                         kind,
                         candidate_start,
                         candidate_end,
-                        events,
+                        local_events,
                         references,
                         analysis_gaps,
                         reviewed_basis=reviewed_basis,
@@ -2091,7 +2110,7 @@ def read_instrument_returns(
                     analysis = _clean_historical_payout_conflicts(analysis, proof)
             # Instrument R2 does not grant account reconciliation/EOD authority.
             account_analyses.append(
-                analyse(views, isin, kind, first, last, events, references, analysis_gaps)
+                analyse(views, isin, kind, first, last, local_events, references, analysis_gaps)
                 if kind == "bond" and reviewed_basis is not None
                 else outer_analysis
             )
