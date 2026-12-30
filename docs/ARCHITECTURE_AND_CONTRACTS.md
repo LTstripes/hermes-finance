@@ -17371,7 +17371,9 @@ When the unfiltered one- and twelve-month summary or detail for the latest
 closed report has already opened statements, that same verified read can
 prepare the chart and holdings projections before disposing of its inputs.
 Only earlier closed months inside the annual window qualify. A missing month
-stays missing. The response stays unchanged. This adds some work to the
+stays missing. With earlier reports the same read can also prepare the
+separate three-month selection using its own dates. A single closed month
+can still supply the holdings. The response stays unchanged. This adds some work to the
 first investment block and avoids repeating statement verification on the
 next screen. A failed optional calculation discards its staged projections.
 No background worker, additional HTTP request or persistent cache is involved.

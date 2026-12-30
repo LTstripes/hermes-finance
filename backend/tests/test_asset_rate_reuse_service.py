@@ -91,11 +91,13 @@ def test_annual_read_shares_only_finished_closed_months_until_change(database, m
             patch.setattr(read_cache, "_snapshot_key", lambda session: None)
             expected = client.get(route, params=params).json()
             report = _read(client, month=3, view=view)
+            quarter = _read(client, month=3, months=3)
         monkeypatch.setattr(source_intake, "read_intake", counted)
         assert _read(client, month=3, view=view) == report
         assert len(set(reads)) == len(reads) == 3
         reads.clear()
         assert client.get(route, params=params).json() == expected
+        assert _read(client, month=3, months=3) == quarter
         assert not reads
         with database.session_factory() as session:
             session.get(Account, 1).name = "Revised"
@@ -138,6 +140,26 @@ def test_optional_history_failure_preserves_summary_without_caching_partial_resu
         monkeypatch.setattr(source_intake, "read_intake", counted)
         _read(client, month=1, months=1, view="summary")
         assert len(reads) == 2
+
+
+def test_first_closed_month_can_still_supply_observed_holdings(database, monkeypatch):
+    save(database, 4, stock=("1", "1", "100", "101"), bond=None, trades=())
+    with database.session_factory() as session:
+        _month(session, 4).status = "closed"
+        session.commit()
+    route = "/api/returns/investment-results/holdings"
+    with TestClient(create_app(database)) as client:
+        with monkeypatch.context() as patch:
+            patch.setattr(read_cache, "_snapshot_key", lambda session: None)
+            expected = client.get(route).json()
+        assert expected["instruments"]
+        _read(client, view="summary")
+
+        def unexpected(*args):
+            pytest.fail("statements must not be reopened")
+
+        monkeypatch.setattr(source_intake, "read_intake", unexpected)
+        assert client.get(route).json() == expected
 
 
 def test_no_read_ahead_for_history_filters_or_single_windows(database, monkeypatch):

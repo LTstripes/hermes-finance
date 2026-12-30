@@ -223,10 +223,12 @@ def _stage_annual_breakdown(session, report_id, period):
     # Only the preceding closed reports inside the displayed year. The one
     # month window already supplied the final bar. No adjacent substitutions.
     previous = [m for m in closed[:-1] if period["start"] < m.period_end < period["end"]]
-    if not previous:
-        return
     for month in previous:
         read_investment_results(session, reporting_month_id=month.id, months=(1,), summary=True)
+    if previous:
+        # The 3-month selector has its own boundaries. Never add up bars.
+        read_investment_results(session, reporting_month_id=report_id, months=(3,), summary=True)
+    # Even a single closed month can have securities with longer histories.
     _holdings(session)
 
 
