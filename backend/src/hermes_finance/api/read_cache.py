@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 from fastapi import Request, Response
 
 from hermes_finance import __version__
+from hermes_finance.services.investment_projections import PROJECTIONS
 from hermes_finance.services.source_monthly_returns import source_read_snapshot
 from hermes_finance.source_proof_file import file_incarnation
 
@@ -125,7 +126,59 @@ def _snapshot_key(session):
     return external, hashlib.sha256(driver.serialize()).digest()
 
 
-def cached_read_endpoint(function):
+def _get(key):
+    with _lock:
+        encoded = _entries.get(key)
+        if encoded is not None:
+            _entries.move_to_end(key)
+    return pickle.loads(encoded) if encoded is not None else None
+
+
+def _publish(key, encoded):
+    global _size
+    if len(encoded) > MAX_CACHE_BYTES:
+        return
+    with _lock:
+        previous = _entries.pop(key, b"")
+        _size += len(encoded) - len(previous)
+        _entries[key] = encoded
+        while len(_entries) > MAX_ENTRIES or _size > MAX_CACHE_BYTES:
+            _, removed = _entries.popitem(last=False)
+            _size -= len(removed)
+
+
+class _Projections:
+    """Stage only scalar position/period results under the exact enclosing key.
+
+    No statement, analysis, ORM instance or proof crosses the request boundary.
+    Stage copies immediately, before any downstream filtering or decoration.
+    """
+
+    def __init__(self, snapshot):
+        self.snapshot = snapshot
+        self.pending = {}
+        self.remaining = MAX_CACHE_BYTES
+
+    def get(self, part):
+        key = ("investment_projection", part, self.snapshot)
+        if key in self.pending:
+            return pickle.loads(self.pending[key])
+        return _get(key)
+
+    def put(self, part, value):
+        key = ("investment_projection", part, self.snapshot)
+        if key not in self.pending and self.remaining > 0 and len(self.pending) < MAX_ENTRIES:
+            encoded = pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL)
+            if len(encoded) <= self.remaining:
+                self.pending[key] = encoded
+                self.remaining -= len(encoded)
+
+
+def investment_read_endpoint(function):
+    return cached_read_endpoint(function, projections=True)
+
+
+def cached_read_endpoint(function, *, projections=False):
     """Cache an explicitly selected pure endpoint after dependency validation.
 
     Each hit still acquires a new coherent committed snapshot and verifies its
@@ -136,7 +189,6 @@ def cached_read_endpoint(function):
 
     @wraps(function)
     def wrapped(*args, **kwargs):
-        global _size
         arguments = signature.bind(*args, **kwargs)
         arguments.apply_defaults()
         session = arguments.arguments["session"]
@@ -159,13 +211,17 @@ def cached_read_endpoint(function):
             if snapshot is None:
                 return function(*args, **kwargs)
             key = (function.__module__, function.__name__, selection, snapshot)
-            with _lock:
-                encoded = _entries.get(key)
-                if encoded is not None:
-                    _entries.move_to_end(key)
-            if encoded is not None:
-                return pickle.loads(encoded)
-            result = function(*args, **kwargs)
+            cached = _get(key)
+            if cached is not None:
+                return cached
+            if projections:
+                staged = _Projections(snapshot)
+                session.info[PROJECTIONS] = staged
+            try:
+                result = function(*args, **kwargs)
+            finally:
+                if projections:
+                    session.info.pop(PROJECTIONS, None)
             # Month readers intentionally contain optional-explanation errors.
             # Preserve their next-read recovery instead of memoizing a fallback.
             complete = not values.get("include_capital_change", False) or (
@@ -182,14 +238,11 @@ def cached_read_endpoint(function):
             )
         # Publish only after the snapshot's mutation and cleanup guards succeed.
         # A reader that accidentally dirties ORM state must never seed a hit.
-        if encoded is not None and len(encoded) <= MAX_CACHE_BYTES:
-            with _lock:
-                previous = _entries.pop(key, b"")
-                _size += len(encoded) - len(previous)
-                _entries[key] = encoded
-                while len(_entries) > MAX_ENTRIES or _size > MAX_CACHE_BYTES:
-                    _, removed = _entries.popitem(last=False)
-                    _size -= len(removed)
+        if encoded is not None:
+            if projections:
+                for part, value in staged.pending.items():
+                    _publish(part, value)
+            _publish(key, encoded)
         return result
 
     wrapped.__signature__ = signature

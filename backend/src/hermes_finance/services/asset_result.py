@@ -15,6 +15,7 @@ from hermes_finance.persistence import (
 )
 from hermes_finance.services import returns_view
 from hermes_finance.services.clean_instrument_return import read_clean_account
+from hermes_finance.services.investment_projections import account_key, projected
 from hermes_finance.services.returns_overall import _account_mappings, _identity_conflict
 from hermes_finance.services.selected_rates import selected_rates
 from hermes_finance.services.source_monthly_returns import _source_read_inputs, source_read_snapshot
@@ -81,7 +82,13 @@ def _securities(session, scopes, selected, classes, start, end, mappings, revers
         if left >= right:
             incomplete.update(classes & SECURITIES)
             continue
-        analysis = read_clean_account(session, native, left, right)
+        analysis = projected(
+            session,
+            account_key(native, left, right),
+            lambda native=native, left=left, right=right: read_clean_account(
+                session, native, left, right
+            ),
+        )
         conflict = (
             _identity_conflict(native, mappings, reverse)
             or identities != {native}

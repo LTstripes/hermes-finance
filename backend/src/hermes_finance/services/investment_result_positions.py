@@ -17,13 +17,15 @@ from hermes_finance.services.clean_instrument_return import (
     read_period_account,
 )
 from hermes_finance.services.instruments import list_instruments
+from hermes_finance.services.investment_capital import statement_marks
+from hermes_finance.services.investment_projections import PROJECTIONS, account_key, projected
 from hermes_finance.services.investment_reconciliation import reconcile, summarize
 from hermes_finance.services.owner_manual_gold_history import read_gold_histories
 from hermes_finance.services.positions import list_position_snapshots
 from hermes_finance.services.returns_overall import _account_mappings, _identity_conflict
 from hermes_finance.services.source_instrument_returns import _identities, _minor, _quantity
 from hermes_finance.services.source_monthly_internal_evidence import verified_account_compensation
-from hermes_finance.services.source_monthly_returns import _source_read_inputs
+from hermes_finance.services.source_monthly_returns import _SOURCE_SCOPE_READS, _source_read_inputs
 
 
 def amount(value=None, *, partial=False, estimate=False, reasons=(), applicable=True):
@@ -64,60 +66,23 @@ def _future_evidence(docs, end):
     return False, _identities(later).keys() - _identities(prior).keys()
 
 
-class InvestmentInputs:
-    """Shared by all windows of one SQL snapshot, including the #1444 checks."""
+class _Series:
+    """Undated indexes for the whole monthly batch, private to one SQL snapshot."""
 
-    def __init__(self, session, month):
-        self.month = month
-        self.months = [
-            m
-            for m in returns_view._months(session)
-            if m.status == "closed" and m.period_end <= month.period_end
-        ]
+    def __init__(self, session):
+        self.months = [m for m in returns_view._months(session) if m.status == "closed"]
         canonical = returns_view._source_scopes(session)
         catalog = returns_view._accounts(session, canonical)
         self.labels = {a["id"]: a["label"] for a in catalog if a["id"] != "portfolio"}
         selected = {key: _source_read_inputs(session, key) for key in set(canonical.values())}
-        # Keep identity checks global, but do not invent a missing position
-        # in an earlier report just because a later statement now exists.
-        self.sources = []
+        self.sources = [
+            (entry["id"], entry["account_link"], selected[entry["id"].removeprefix("source:")][0])
+            for entry in catalog
+            if "account_link" in entry
+        ]
+        self.indexed = set()
         self.executed_on = defaultdict(set)
         self.statement_gaps = defaultdict(set)
-        for entry in catalog:
-            if "account_link" not in entry:
-                continue
-            scope = entry["id"]
-            docs, _ = selected[scope.removeprefix("source:")]
-            future_source, future_isins = _future_evidence(docs, month.period_end)
-            if not future_source:
-                # A trade executed inside the window can settle entirely
-                # afterwards and be absent from its cash and delivery events.
-                for _, view, error in docs:
-                    if not error and view:
-                        for trade in view["document"].get("trades", ()):
-                            core = trade["core"]
-                            self.executed_on[scope, core["isin"]].add(core["trade_time"][:10])
-                        # A quarter or year can have two empty endpoints while
-                        # an intermediate statement shows a holding or a gap.
-                        first = date.fromisoformat(view["covered_from"]) - timedelta(days=1)
-                        last = date.fromisoformat(view["covered_to"])
-                        for position in view["document"].get("positions", ()):
-                            for day, quantity, amount in (
-                                (first, "beginning_actual_quantity", "beginning_value"),
-                                (last, "actual_quantity", "ending_value"),
-                            ):
-                                if _quantity(position.get(quantity)) != 0 or (
-                                    position.get(amount) is not None
-                                    and _minor(position[amount]) != 0
-                                ):
-                                    self.statement_gaps[scope, position["isin"]].add(day)
-                self.sources.append(
-                    {
-                        "scope": scope,
-                        "account_link": entry["account_link"],
-                        "future_isins": future_isins,
-                    }
-                )
         self.conflicts = set()
         mappings, reverse = _account_mappings(session, canonical)
         # A filename may be shared by multiple independently proved row
@@ -138,12 +103,66 @@ class InvestmentInputs:
                 self.conflicts.add(f"source:{key}")
         self.instruments = list_instruments(session)
         self.catalogue = {i.id: i for i in self.instruments}
+        self.snapshots = list_position_snapshots(session)
+        self.histories = read_gold_histories(session)
+        self.deposits = _deposit_items(session, set(self.labels), self.labels, None, None)
+        self.movements = list(session.scalars(select(InKindMovement)))
+
+    def index_activity(self, scope, docs):
+        if scope in self.indexed:
+            return
+        for _, view, error in docs:
+            if error or not view:
+                continue
+            # Execution and settlement can be in different windows.
+            for trade in view["document"].get("trades", ()):
+                core = trade["core"]
+                self.executed_on[scope, core["isin"]].add(core["trade_time"][:10])
+            first = date.fromisoformat(view["covered_from"]) - timedelta(days=1)
+            last = date.fromisoformat(view["covered_to"])
+            for position in view["document"].get("positions", ()):
+                for day, quantity, amount in (
+                    (first, "beginning_actual_quantity", "beginning_value"),
+                    (last, "actual_quantity", "ending_value"),
+                ):
+                    if _quantity(position.get(quantity)) != 0 or (
+                        position.get(amount) is not None and _minor(position[amount]) != 0
+                    ):
+                        self.statement_gaps[scope, position["isin"]].add(day)
+        self.indexed.add(scope)
+
+
+class InvestmentInputs:
+    """Each report owns its cutoff, selected snapshots and future-source checks."""
+
+    def __init__(self, session, month):
+        cache = session.info.get(_SOURCE_SCOPE_READS, {})
+        if _Series not in cache:
+            cache[_Series] = _Series(session)
+        series = cache[_Series]
+        self.month = month
+        self.months = [m for m in series.months if m.period_end <= month.period_end]
+        self.labels = series.labels
+        self.conflicts = series.conflicts
+        self.instruments = series.instruments
+        self.catalogue = series.catalogue
+        self.deposits = series.deposits
+        self.executed_on = series.executed_on
+        self.statement_gaps = series.statement_gaps
+        self.sources = []
+        for scope, link, docs in series.sources:
+            future_source, future_isins = _future_evidence(docs, month.period_end)
+            if not future_source:
+                series.index_activity(scope, docs)
+                self.sources.append(
+                    {"scope": scope, "account_link": link, "future_isins": future_isins}
+                )
         by_id = {m.id: m for m in self.months}
         self.positions = []
         self.held_on = defaultdict(set)
         self.metals = defaultdict(list)
         self.current = {}
-        for row in list_position_snapshots(session):
+        for row in series.snapshots:
             if row.reporting_month_id not in by_id:
                 continue
             key = row.account_id, row.instrument_id
@@ -157,15 +176,10 @@ class InvestmentInputs:
                     self.held_on[key].add(by_id[row.reporting_month_id].snapshot_date)
         self.histories = {
             (h["account_id"], h["instrument_id"]): h
-            for h in read_gold_histories(session)
+            for h in series.histories
             if date.fromisoformat(h["declaration"]["covered_from"]) <= month.period_end
         }
-        self.deposits = _deposit_items(session, set(self.labels), self.labels, None, None)
-        self.movements = list(
-            session.scalars(
-                select(InKindMovement).where(InKindMovement.event_date <= month.period_end)
-            )
-        )
+        self.movements = [m for m in series.movements if m.event_date <= month.period_end]
 
 
 def _part(metric, *, blocked=()):
@@ -393,12 +407,18 @@ def _security(row, source, inputs, start, end, transfers):
     }
 
 
-def _securities(session, inputs, start, end, gaps, scopes):
+def _securities(session, inputs, start, end):
     accounts = []
+    missing_scopes = set()
     for source in inputs.sources:
         scope = source["scope"]
         linked = source["account_link"]["financial_account_id"]
-        result, details = read_period_account(session, scope.removeprefix("source:"), start, end)
+        native = scope.removeprefix("source:")
+        result, details = read_period_account(session, native, start, end)
+        # The rate reader uses this exact clean projection, before the calendar
+        # hides future instruments. Never retain its native reconciliation inputs.
+        if cache := session.info.get(PROJECTIONS):
+            cache.put(account_key(native, start, end), result)
         if source["future_isins"]:
             # The shared reader enumerates its whole catalogue. Retain an
             # independently observed period amount, including a zero payout.
@@ -411,8 +431,8 @@ def _securities(session, inputs, start, end, gaps, scopes):
                     or item["known_result"]["value"] is not None
                 ],
             }
-        if not result["instruments"] and (not scopes or {scope, f"account:{linked}"} & scopes):
-            gaps.add("month_instrument_results_unavailable")
+        if not result["instruments"]:
+            missing_scopes.update((scope, f"account:{linked}"))
         accounts.append(
             {
                 "scope": scope,
@@ -488,7 +508,7 @@ def _securities(session, inputs, start, end, gaps, scopes):
                 "components": {},
             }
         )
-    return rows, review.linked, archived
+    return rows, statement_marks(inputs, review.linked, start, end), archived, missing_scopes
 
 
 def _excluded(value, reasons):
@@ -611,9 +631,13 @@ def read_positions(session, inputs, start, end, classes, scopes):
 
     # Filters only select leaves of the already reconciled report. They
     # cannot remove a competing source or make a snapshot newly eligible.
-    rows, holdings, archived = _securities(session, inputs, start, end, gaps, scopes)
-    if not classes & SECURITIES:
-        gaps.clear()
+    rows, holdings, archived, missing = projected(
+        session,
+        ("reconciled_securities", inputs.month.id, start, end),
+        lambda: _securities(session, inputs, start, end),
+    )
+    if classes & SECURITIES and missing and (not scopes or missing & scopes):
+        gaps.add("month_instrument_results_unavailable")
     covered = {
         row["account_id"] for row in rows if row["totals"]["result"]["known_kopecks"] is not None
     }

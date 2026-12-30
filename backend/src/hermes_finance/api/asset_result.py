@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy.orm import Session
 
-from hermes_finance.api.read_cache import cached_read_endpoint
+from hermes_finance.api.read_cache import cached_read_endpoint, investment_read_endpoint
 from hermes_finance.api.returns_view import DTO, Period, no_store
 from hermes_finance.api.settings import session_for_request
 from hermes_finance.services.asset_result import read_asset_result
@@ -130,7 +130,7 @@ def _prices(request: Request) -> ClosePrices:
 
 
 @router.get("/asset-result", response_model=AssetResult)
-@cached_read_endpoint
+@investment_read_endpoint
 def asset_result(
     request: Request,
     response: Response,

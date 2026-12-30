@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy.orm import Session
 
 from hermes_finance.api.asset_result import AssetClass
-from hermes_finance.api.read_cache import cached_read_endpoint
+from hermes_finance.api.read_cache import investment_read_endpoint
 from hermes_finance.api.returns_view import DTO, Period, no_store
 from hermes_finance.api.settings import session_for_request
 from hermes_finance.services.investment_results import (
@@ -174,7 +174,7 @@ class InvestmentResults(DTO):
 @router.get(
     "/investment-results", response_model=InvestmentResults, response_model_exclude_unset=True
 )
-@cached_read_endpoint
+@investment_read_endpoint
 def investment_results(
     request: Request,
     response: Response,
@@ -209,7 +209,7 @@ def investment_results(
     response_model=list[InvestmentResults],
     response_model_exclude_unset=True,
 )
-@cached_read_endpoint
+@investment_read_endpoint
 def monthly_results(
     request: Request,
     response: Response,

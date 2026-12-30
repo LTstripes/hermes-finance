@@ -36,6 +36,7 @@ from hermes_finance.services.reporting_months import (
     reopen_reporting_month,
     update_reporting_month,
 )
+from hermes_finance.services.source_monthly_returns import source_read_snapshot
 
 router = APIRouter(prefix="/api/months", tags=["months"])
 
@@ -89,7 +90,9 @@ def get_month_working_status(
     request: Request,
     session: Session = Depends(session_for_request),
 ) -> MonthWorkingStatusResponse:
-    with coherent_read_snapshot(session):
+    # Recheck readiness on every GET. Only private operands of this read
+    # (including the payout receipt index) may be shared by its nested checks.
+    with source_read_snapshot(session):
         working = build_month_working_status(session, today=moscow_today(request))
         month = (
             None if working.month is None else ReportingMonthResponse.model_validate(working.month)

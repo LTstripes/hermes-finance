@@ -87,6 +87,35 @@ def _status(row, period, incomplete_deposits):
     return "included" if row["period"] == period else "partial"
 
 
+def statement_marks(inputs, holdings, start, end):
+    """Reduce holdings to the three scalar observations needed by the capital check."""
+    exact_dates = {m.id: m.period_end for m in inputs.months if m.snapshot_date == m.period_end}
+    quantities = {
+        (exact_dates[p.reporting_month_id], p.account_id, p.instrument_id): p.quantity
+        for p in inputs.positions
+        if p.reporting_month_id in exact_dates
+    }
+    marks = {}
+    for key, holding in holdings.items():
+        analysis = holding.analysis
+        conflict = False
+        if analysis and holding.period == (start, end):
+            for day, quantity in (
+                (analysis.opening_date, analysis.opening.quantity),
+                (analysis.closing_date, analysis.closing.quantity),
+            ):
+                saved = quantities.get((day, *holding.key))
+                if quantity is not None and saved is not None and saved != quantity:
+                    conflict = True
+        snap = inputs.current.get(key)
+        marks[key] = (
+            conflict,
+            _statement_value(holding, end),
+            _different_statement_value(holding, snap, end) if snap else None,
+        )
+    return marks
+
+
 class InvestmentCapital:
     """Reuse the selected report's marks across windows, never the previous balances."""
 
@@ -94,14 +123,6 @@ class InvestmentCapital:
         self.session = session
         self.inputs = inputs
         self.marks = {}
-        # Reconciliation of accepted movements covers the report month.
-        # A quarter or year's opening may be a different CLOSED snapshot.
-        exact_dates = {m.id: m.period_end for m in inputs.months if m.snapshot_date == m.period_end}
-        self.quantities = {
-            (exact_dates[p.reporting_month_id], p.account_id, p.instrument_id): p.quantity
-            for p in inputs.positions
-            if p.reporting_month_id in exact_dates
-        }
         # An expected account can be missing entirely from the investment
         # rows. Use the same account-presence evidence as Capital, once per
         # report, before narrowing to the requested accounts and classes.
@@ -167,31 +188,12 @@ class InvestmentCapital:
             else {}
         )
 
-    def _quantity_conflict(self, holding, period):
-        if (
-            not holding
-            or not holding.analysis
-            or holding.period != (period["start"], period["end"])
-        ):
-            return False
-        analysis = holding.analysis
-        for day, quantity in (
-            (analysis.opening_date, analysis.opening.quantity),
-            (analysis.closing_date, analysis.closing.quantity),
-        ):
-            saved = self.quantities.get((day, *holding.key))
-            if quantity is not None and saved is not None and saved != quantity:
-                return True
-        return False
-
     def _value(self, row, holdings, period):
         month = self.inputs.month
         end = month.period_end
         key = row["account_id"], row["instrument_id"]
-        holding = holdings.get(key)
-        if _CONFLICTS.intersection(
-            row["totals"]["result"]["reason_codes"]
-        ) or self._quantity_conflict(holding, period):
+        conflict, statement, other = holdings.get(key, (False, None, None))
+        if _CONFLICTS.intersection(row["totals"]["result"]["reason_codes"]) or conflict:
             return None, "conflict", {}
         if row["closed"]:
             return 0, "closed", {}
@@ -205,7 +207,7 @@ class InvestmentCapital:
         # A late snapshot cannot supply a mark, but a matching independent
         # statement can still establish the requested calendar endpoint.
         if snap is None or month.snapshot_date > end:
-            return _statement_value(holding, end), None, {"basis": "statement"}
+            return statement, None, {"basis": "statement"}
         instrument = self.inputs.catalogue[snap.instrument_id]
         if (
             snap.id != row["snapshot_id"]
@@ -218,7 +220,6 @@ class InvestmentCapital:
         value, error = self.marks[key]
         if error == "bond_basis_unknown":
             return None, "bond_basis", {}
-        other = _different_statement_value(holding, snap, end)
         if value is not None and other is not None:
             return value, "valuation_mismatch", {"basis": "snapshot", "return_value_kopecks": other}
         return value, None, {"basis": "snapshot"}
