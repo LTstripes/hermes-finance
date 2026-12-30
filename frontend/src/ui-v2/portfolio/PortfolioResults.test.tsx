@@ -233,7 +233,8 @@ it("uses the latest closed month for the sidebar even on a historical report", a
   const { client, reads, reports } = setupApi();
   reports.shift();
   mountResults("/v2/returns?view=results&month=10", client);
-  await screen.findByRole("link", { name: /Рабочий месяц: .*28\.11\.2031/ });
+  // This is the first mount of the lazy Returns bundle in this file.
+  await screen.findByRole("link", { name: /Рабочий месяц: .*28\.11\.2031/ }, { timeout: 4000 });
   expect(reads).not.toContain("GET /api/months/working-status");
 });
 
