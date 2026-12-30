@@ -365,10 +365,8 @@ def _closed_historical_repo_tokens(views, account, isin, opening, *, identity_re
         return len(set(signatures)) == 1
 
     for own, entries in occurrences.items():
-        if not identical(entries):
-            continue
-        view, trade, witness = entries[0]
-        if not witness or trade.get("core", {}).get("isin") != isin:
+        _, trade, witness = entries[0]
+        if not witness or trade.get("core", {}).get("isin") != isin or not identical(entries):
             continue
         partner, leg_digest = witness[1]
         peers = occurrences.get(partner, ())
@@ -445,9 +443,6 @@ def clean_and_purchase_repo_projections(
             )
         return analysis, analysis
     account = next(iter(accounts))
-    historical = _closed_historical_repo_tokens(
-        views, account, isin, analysis.opening_date, identity_reader=identity_reader
-    )
     source_trades = [
         trade
         for view in views
@@ -455,10 +450,17 @@ def clean_and_purchase_repo_projections(
         if trade.get("repo_observed")
         and trade.get("core", {}).get("isin") == isin
         and trade.get("core", {}).get("source_account") == account
-        and not (len(trade.get("ids", ())) == 1 and trade["ids"][0] in historical)
     ]
+    if not source_trades:
+        return analysis, analysis
+    # A matching REPO still needs the full account inventory to detect ID collisions.
+    historical = _closed_historical_repo_tokens(
+        views, account, isin, analysis.opening_date, identity_reader=identity_reader
+    )
     relevant = []
     for trade in source_trades:
+        if len(trade.get("ids", ())) == 1 and trade["ids"][0] in historical:
+            continue
         try:
             execution = date.fromisoformat(trade["core"]["trade_time"][:10])
         except (ValueError, TypeError, KeyError):
