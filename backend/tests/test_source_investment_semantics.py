@@ -207,7 +207,7 @@ SEMANTIC_MODULES = (
 # V40 still seals the same native inputs, proofs and financial decisions.
 SEMANTICS_PIN = (
     "source_investment_semantics_v40",
-    "da6199dd2924df2ba6970f2d2ea0a196d9cfa641af6aaf87deb5045e4bda0f57",
+    "7615da3c2cb7f2213708993eda31e4fd3d4b9963f7e0a970303f1907087113b6",
 )
 
 
