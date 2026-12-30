@@ -72,8 +72,60 @@ def test_literal_code_not_reused_xml_field_name(code):
     value = parse(_XML.replace("<Details1>", "<Details1>" + section).encode())["amounts"]
     if code == "1544":
         assert value["income_1544"] == 12345 and "securities_deduction" not in value
+        assert "deduction_225" not in value
     else:
         assert value["securities_income"] == 12345 and value["securities_deduction"] == 1000
+    assert "deduction_253" not in value
+
+
+@pytest.mark.parametrize(
+    "income,deduction,income_key,deduction_key",
+    [
+        ("1530", "201", "securities_income", "securities_deduction"),
+        ("1544", "225", "income_1544", "deduction_225"),
+    ],
+)
+def test_xml_explicit_securities_deductions(income, deduction, income_key, deduction_key):
+    section = (
+        f'<TablixF1530 Textbox11="Доход от реализации и погашения (код дохода {income})" '
+        f'Textbox12="Расходы, учтенные при расчете Налоговой Базы по коду дохода {income} (код вычета {deduction})" '
+        'f1530="153.50" f1531="30.00" f253_1530="0.05"/>'
+    )
+    xml = _XML.replace("<Details1>", "<Details1>" + section)
+    totals = parse(_XML.encode())["amounts"]
+    assert parse(xml.encode())["amounts"] == totals | {
+        income_key: 15350,
+        deduction_key: 3000,
+        "deduction_253": 5,
+    }
+    assert parse(xml.replace("0.05", "0.00").encode())["amounts"]["deduction_253"] == 0
+    for other in (
+        xml.replace("0.05", "0.005"),
+        xml.replace("30.00", "-30.00"),
+        xml.replace("код дохода " + income, "код дохода 2000"),
+        xml.replace("</Details1>", section + "</Details1>"),
+        xml.replace("</Taxes>", section + "</Taxes>"),
+    ):
+        with pytest.raises(ValueError, match="^unsupported_tax_document$"):
+            parse(other.encode())
+
+
+def test_xml_issue_date_only_from_explicit_report_header():
+    def document(attributes):
+        return _XML.replace('Name="1_Taxes"', f'Name="1_Taxes" {attributes}').encode()
+
+    assert "issued_on" not in parse(document('ReportDate="2030-12-31"'))
+    assert parse(document('IssueDate="2031-02-01"'))["issued_on"] == "2031-02-01"
+    assert parse(document('ДатаВыдачи="01.02.2031"'))["issued_on"] == "2031-02-01"
+    wrapper = _XML.replace('Name="Taxes"', 'Name="Taxes" IssueDate="2031-02-01"')
+    assert parse(wrapper.encode())["issued_on"] == "2031-02-01"
+    for attributes in (
+        'IssueDate="31.02.2031"',
+        'IssueDate="2029-12-31"',
+        'IssueDate="2031-01-01" ДатаВыдачи="02.01.2031"',
+    ):
+        with pytest.raises(ValueError, match="^unsupported_tax_document$"):
+            parse(document(attributes))
 
 
 def test_final_not_interim_xml_totals():
@@ -143,6 +195,7 @@ def test_pdf_monthly_dividends_separate_from_deductions(monkeypatch):
     assert value == {
         "format": "alfa_pdf",
         "year": 2030,
+        "issued_on": "2031-02-01",
         "account": None,
         "amounts": {
             "income": 1202500,
@@ -150,6 +203,7 @@ def test_pdf_monthly_dividends_separate_from_deductions(monkeypatch):
             "credit": 300,
             "calculated": 143300,
             "withheld": 143000,
+            "excess": 0,
             "unwithheld": 0,
             "dividend_income": 2500,
             "securities_income": 1200000,
@@ -168,6 +222,130 @@ def test_unreported_group_stays_absent(monkeypatch):
     assert amounts["unwithheld"] == 0
     assert "securities_income" not in amounts
     assert "securities_deduction" not in amounts
+    assert "deduction_253" not in amounts
+    assert "deduction_225" not in amounts
+
+
+def _certificate(monkeypatch, *pages):
+    text = iter(pages)
+    monkeypatch.setattr(PageObject, "extract_text", lambda self: next(text))
+    return parse(_pdf(len(pages)))
+
+
+def test_pdf_continuation_with_explicit_253_and_one_summary(monkeypatch):
+    text = _TEXT.replace("АО « АЛЬФА-БАНК »", "АО «АЛЬФА-БАНК»").replace(
+        "201 1 000,00", "201 995,00\n253 5,00"
+    )
+    first, second = text.split("\n12 1530")
+    result = _certificate(monkeypatch, first, "12 1530" + second)
+    assert result["amounts"]["securities_deduction"] == 99500
+    assert result["amounts"]["deduction_253"] == 500
+    assert result["amounts"]["base"] == 1102500
+    assert "rate_sections" not in result
+    assert result["dividends"] == [(1, 2116), (1, 384)]
+
+
+def test_pdf_continuation_with_repeated_columns(monkeypatch):
+    header = "Месяц Код дохода Сумма дохода Код вычета Сумма вычета"
+    first, second = _TEXT.split("\n12 1530")
+    result = _certificate(monkeypatch, first, f"{header}\n{header}\n12 1530{second}")
+    assert result == _certificate(monkeypatch, _TEXT)
+
+
+_FIRST = _TEXT.replace("получателе дохода", "получателе дохода\nSynthetic recipient")
+_SECOND = (
+    _FIRST.replace("13 %", "15 %")
+    .replace("1 1010 21,16", "7 1010 120,00")
+    .replace("1 1010 3,84", "8 1010 80,00")
+    .replace("12 1530 12 000,00 201 1 000,00", "9 1544 700,00 225 60,00 253 40,00")
+    .replace("12 025,00", "900,00")
+    .replace("11 025,00", "800,00")
+    .replace("зачету 3", "зачету 0")
+    .replace("1 433", "120")
+    .replace("1 430", "123")
+    .replace("налоговым агентом 0\n6.", "налоговым агентом 3\n6.")
+)
+_SECOND_BODY = _SECOND[_SECOND.index("3. Доходы") :]
+
+
+@pytest.mark.parametrize(
+    "pages",
+    [(_FIRST, _SECOND), (_FIRST, _SECOND_BODY), (_FIRST + "\n" + _SECOND_BODY,)],
+    ids=["repeated-header", "shared-header", "single-page"],
+)
+def test_pdf_separate_rates_without_double_counting(monkeypatch, pages):
+    result = _certificate(monkeypatch, *pages)
+    assert "Synthetic" not in str(result)
+    assert result["issued_on"] == "2031-02-01"
+    assert result["dividends"] == [(1, 2116), (1, 384), (7, 12000), (8, 8000)]
+    assert result["rate_sections"] == [
+        {"rate": 13, "amounts": _certificate(monkeypatch, _FIRST)["amounts"]},
+        {"rate": 15, "amounts": _certificate(monkeypatch, _SECOND)["amounts"]},
+    ]
+    assert result["amounts"] == {
+        "income": 1292500,
+        "base": 1182500,
+        "credit": 300,
+        "calculated": 155300,
+        "withheld": 155300,
+        "excess": 300,
+        "unwithheld": 0,
+        "dividend_income": 22500,
+        "securities_income": 1200000,
+        "income_1544": 70000,
+        "securities_deduction": 100000,
+        "deduction_225": 6000,
+        "deduction_253": 4000,
+    }
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        _FIRST,
+        _SECOND.replace("15 %", "13 %"),
+        _SECOND.replace("2030", "2029"),
+        _SECOND.replace("01.02.2031", "02.02.2031"),
+        _SECOND.replace("АЛЬФА-БАНК", "Other"),
+        _SECOND.replace("Synthetic recipient", "Another recipient"),
+        _SECOND.replace("225 60,00", "201 60,00"),
+        _SECOND.replace("225 60,00", "253 60,00"),
+        _SECOND.split("5. Общие")[0],
+        _SECOND_BODY.replace("900,00", "12 925,00"),
+        "",
+    ],
+    ids=[
+        "duplicate",
+        "same-rate",
+        "year",
+        "issued",
+        "agent",
+        "recipient",
+        "wrong-income",
+        "duplicate-code",
+        "incomplete",
+        "annual-total",
+        "empty",
+    ],
+)
+def test_reject_mixed_or_incomplete_certificate(monkeypatch, other):
+    with pytest.raises(ValueError, match="^unsupported_tax_document$") as error:
+        _certificate(monkeypatch, _FIRST, other)
+    assert error.value.__context__ is None
+
+
+def test_pdf_checks_totals_inside_each_rate_even_when_annual_totals_agree(monkeypatch):
+    with pytest.raises(ValueError, match="^unsupported_tax_document$"):
+        _certificate(
+            monkeypatch,
+            _FIRST.replace("11 025,00", "11 026,00"),
+            _SECOND.replace("800,00", "799,00"),
+        )
+
+
+def test_repeated_header_needs_recipient_identity(monkeypatch):
+    with pytest.raises(ValueError, match="^unsupported_tax_document$"):
+        _certificate(monkeypatch, _TEXT, _SECOND.replace("\nSynthetic recipient", ""))
 
 
 @pytest.mark.parametrize(
@@ -182,6 +360,9 @@ def test_unreported_group_stays_absent(monkeypatch):
         _TEXT.replace("1 1010 21,16", ""),
         _TEXT.replace("1 1010", "13 1010"),
         _TEXT.replace("1 1010", "1 2000"),
+        _TEXT.replace("21,16", "21,16 253 0,00"),
+        _TEXT.replace("201 ", "225 "),
+        _TEXT.replace("1 1010 3,84", "253 0,00 1 1010 3,84"),
         _TEXT.replace("201 ", "202 "),
         _TEXT.replace("1 000,00", "1 001,00"),
         _TEXT.replace("1 433", "14 33"),
@@ -197,6 +378,9 @@ def test_unreported_group_stays_absent(monkeypatch):
         "missing_row",
         "month",
         "other_income",
+        "dividend_deduction",
+        "wrong_income_deduction",
+        "orphan_deduction",
         "other_deduction",
         "wrong_base",
         "grouping",
@@ -264,6 +448,26 @@ def test_only_observed_dividends_and_explicit_tax_year_debits():
     }
     assert "tax_debits" not in parse_archive(raw, 2031)["amounts"]
     assert "tax_debit_rows" not in parse_archive(raw, 2031)
+
+
+def test_archive_tax_debits_without_dividend_evidence():
+    payment = ("2031-01-12", "НДФЛ", _TAX, "-15.06")
+    unrelated = ("2030-08-31", "НДФЛ", "Погашение обязательств по НДФЛ", "-7")
+    root = ET.fromstring(_archive(unrelated, payment, ("2030-04-30", "НДФЛ", _TAX, "-3")))
+    dates = root.find(".//{MyBroker}settlement_date_Collection")
+    dates.remove(dates[0])  # Remove the fixture's default trade settlement.
+    raw = ET.tostring(root, encoding="utf-8")
+    parsed = parse_archive(raw, 2030)
+    assert parsed["dividends"] == []
+    assert parsed["amounts"] == {"tax_debits": 1806}
+    assert parsed["tax_debit_rows"] == [("2031-01-12", 1506), ("2030-04-30", 300)]
+    for other, year in (
+        (_archive(unrelated), 2030),
+        (raw, 2031),
+        (_archive(payment, payment), 2030),
+    ):
+        with pytest.raises(ValueError, match="^unsupported_tax_archive$"):
+            parse_archive(other, year)
 
 
 def test_reject_ambiguous_archive_rows():
