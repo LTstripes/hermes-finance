@@ -17367,6 +17367,15 @@ states. The aggregate contains only current value. The screen applies its
 existing account and date checks before using these observations. No combined
 percentage, portfolio-wide rate, deposit or gold calculation is needed here.
 
+When the unfiltered one- and twelve-month summary or detail for the latest
+closed report has already opened statements, that same verified read can
+prepare the chart and holdings projections before disposing of its inputs.
+Only earlier closed months inside the annual window qualify. A missing month
+stays missing. The response stays unchanged. This adds some work to the
+first investment block and avoids repeating statement verification on the
+next screen. A failed optional calculation discards its staged projections.
+No background worker, additional HTTP request or persistent cache is involved.
+
 Direct chart and detail loads can stage these observations for the following
 holdings GET under the same complete snapshot key. Each security still uses
 its own dated evidence for its holding rate. The monthly reader indexes

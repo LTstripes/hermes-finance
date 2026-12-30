@@ -16,8 +16,12 @@ from hermes_finance.services.investment_results import (
     InvestmentSelectionError,
     read_investment_results,
 )
-from hermes_finance.services.reporting_months import ReportingMonthNotFoundError
+from hermes_finance.services.reporting_months import (
+    ReportingMonthNotFoundError,
+    list_reporting_months,
+)
 from hermes_finance.services.returns_overall import read_investment_holdings
+from hermes_finance.services.source_monthly_returns import _SOURCE_READ_VIEWS
 
 router = APIRouter(prefix="/api/returns", tags=["returns"])
 
@@ -211,6 +215,21 @@ def _holdings(session):
     return projected(session, ("investment_holdings",), lambda: read_investment_holdings(session))
 
 
+def _stage_annual_breakdown(session, report_id, period):
+    """Finish related projections before discarding this GET's verified inputs."""
+    closed = [m for m in list_reporting_months(session) if m.status == "closed"]
+    if not closed or closed[-1].id != report_id:
+        return
+    # Only the preceding closed reports inside the displayed year. The one
+    # month window already supplied the final bar. No adjacent substitutions.
+    previous = [m for m in closed[:-1] if period["start"] < m.period_end < period["end"]]
+    if not previous:
+        return
+    for month in previous:
+        read_investment_results(session, reporting_month_id=month.id, months=(1,), summary=True)
+    _holdings(session)
+
+
 @router.get("/investment-results/holdings", response_model=InvestmentHoldings)
 @investment_read_endpoint
 def investment_holdings(
@@ -247,14 +266,30 @@ def investment_results(
         or any(v and len(set(v)) != len(v) for v in (months, asset_class, scope))
     ):
         raise HTTPException(422, "returns_selection_invalid", headers=headers)
-    return _read(
+    windows = tuple(map(int, months)) if months else (1, 12)
+    result = _read(
         session,
         reporting_month_id,
-        tuple(map(int, months)) if months else (1, 12),
+        windows,
         view == "summary",
         asset_class,
         scope,
     )
+    # Home and Composition already paid for reading the statements. Do not
+    # open them on a cache hit, on a filtered read or just for anticipation.
+    if (
+        windows == (1, 12)
+        and not asset_class
+        and not scope
+        and PROJECTIONS in session.info
+        and session.info.get(_SOURCE_READ_VIEWS)
+    ):
+        session.info[PROJECTIONS].optional(
+            lambda: _stage_annual_breakdown(
+                session, reporting_month_id, result["windows"][1]["period"]
+            )
+        )
+    return result
 
 
 @router.get(
@@ -301,7 +336,7 @@ def monthly_results(
         if PROJECTIONS in session.info and any(
             p["isin"] is not None for p in detail["windows"][1]["positions"]
         ):
-            _holdings(session)
+            session.info[PROJECTIONS].optional(lambda: _holdings(session))
         return {"monthly": monthly, "detail": detail}
     return monthly
 

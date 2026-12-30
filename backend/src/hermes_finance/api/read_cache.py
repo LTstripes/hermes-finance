@@ -173,6 +173,16 @@ class _Projections:
                 self.pending[key] = encoded
                 self.remaining -= len(encoded)
 
+    def optional(self, build):
+        """A failed read ahead must not publish partially prepared windows."""
+        # Values here are immutable bytes. The enclosing read still owns all
+        # transaction, mutation and external dependency checks.
+        original, budget = self.pending.copy(), self.remaining
+        try:
+            build()
+        except (ValueError, LookupError, ArithmeticError, TypeError):
+            self.pending, self.remaining = original, budget
+
 
 def investment_read_endpoint(function):
     return cached_read_endpoint(function, projections=True)
