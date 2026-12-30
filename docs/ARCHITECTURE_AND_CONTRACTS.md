@@ -7971,6 +7971,16 @@ CLOSED reports contribute. A missing report ID (404), draft or invalid selection
 (422) fails the whole read. Calendar gaps are positions without a report on the
 client, never inferred amounts.
 
+For unfiltered reads the client can pair the chart with one other read
+requested in the same turn (#1598). `include_holdings=true` returns
+`{monthly, holdings}` with the observations described below.
+`detail_month_id` returns `{monthly, detail}` with the named closed
+report's one- and twelve-month detail. Each option is single-use. Combining
+them or supplying filters with either option returns 422. Standalone
+requests keep their original shape. Each part retains its own query key,
+selection checks and cancellation. A failed combined read can be retried
+as separate requests for the still visible parts.
+
 The typed `investment_results_v1` response carries `reporting_month_id`,
 `snapshot_date`, `currency=RUB`, `unit=integer_kopecks` and `windows[]`.
 Each window gives its month count, EOD `period` (start exclusive, end
@@ -17353,6 +17363,14 @@ ID, valuation date, current value and holding XIRR, including their availability
 states. The aggregate contains only current value. The screen applies its
 existing account and date checks before using these observations. No combined
 percentage, portfolio-wide rate, deposit or gold calculation is needed here.
+
+Direct chart and detail loads can stage these observations for the following
+holdings GET under the same complete snapshot key. Each security still uses
+its own dated evidence for its holding rate. The monthly reader indexes
+events by ISIN while retaining shared events and order. Disposal checks
+only evaluate candidates with sale, redemption or REPO evidence. They use
+the full movement and empty-position checks. Account reconciliation keeps
+the full evidence set.
 
 `GET /api/returns/home-summary` returns the existing Home known subtotal,
 positive/negative/zero/unknown counts and at most three leaders on each side.

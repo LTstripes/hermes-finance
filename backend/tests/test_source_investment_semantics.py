@@ -28,6 +28,7 @@ SEMANTIC_MODULES = (
     "services/ai_statement_cash.py",
     "services/ai_review_overview.py",
     "services/investment_reconciliation.py",
+    "services/investment_projections.py",
     "services/investment_result_positions.py",
     "services/investment_results.py",
     "services/investment_executions.py",
@@ -202,9 +203,11 @@ SEMANTIC_MODULES = (
 # #1598 shares evidence inside one read and reuses finished position results
 # only under an identical GET snapshot. #1600 projects holding durations
 # from existing settlement dates. Neither changes how V40 proofs are sealed.
+# #1598 reuses finished read projections and indexes evidence in memory.
+# V40 still seals the same native inputs, proofs and financial decisions.
 SEMANTICS_PIN = (
     "source_investment_semantics_v40",
-    "57326edd44e92f58fd388341bcf56f31919f08b34aa0672ab130813b13ccbf22",
+    "da6199dd2924df2ba6970f2d2ea0a196d9cfa641af6aaf87deb5045e4bda0f57",
 )
 
 
