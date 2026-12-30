@@ -71,19 +71,27 @@ class _Series:
 
     def __init__(self, session):
         self.months = [m for m in returns_view._months(session) if m.status == "closed"]
-        canonical = returns_view._source_scopes(session)
-        catalog = returns_view._accounts(session, canonical)
-        self.labels = {a["id"]: a["label"] for a in catalog if a["id"] != "portfolio"}
-        selected = {key: _source_read_inputs(session, key) for key in set(canonical.values())}
-        self.sources = [
-            (entry["id"], entry["account_link"], selected[entry["id"].removeprefix("source:")][0])
-            for entry in catalog
-            if "account_link" in entry
-        ]
+        self.labels, self.sources, self.conflicts = projected(
+            session, ("series_accounts",), lambda: self._accounts(session)
+        )
         self.indexed = set()
         self.executed_on = defaultdict(set)
         self.statement_gaps = defaultdict(set)
-        self.conflicts = set()
+        self.instruments = list_instruments(session)
+        self.catalogue = {i.id: i for i in self.instruments}
+        self.snapshots = list_position_snapshots(session)
+        self.histories = read_gold_histories(session)
+        self.deposits = _deposit_items(session, set(self.labels), self.labels, None, None)
+        self.movements = list(session.scalars(select(InKindMovement)))
+
+    @staticmethod
+    def _accounts(session):
+        canonical = returns_view._source_scopes(session)
+        catalog = returns_view._accounts(session, canonical)
+        labels = {a["id"]: a["label"] for a in catalog if a["id"] != "portfolio"}
+        selected = {key: _source_read_inputs(session, key) for key in set(canonical.values())}
+        sources = [(a["id"], a["account_link"]) for a in catalog if "account_link" in a]
+        conflicts = set()
         mappings, reverse = _account_mappings(session, canonical)
         # A filename may be shared by multiple independently proved row
         # accounts. The ambiguous alias is not another owner of either file.
@@ -100,17 +108,24 @@ class _Series:
                 or identities != {key}
                 or any(doc is None or counts[doc.id] != 1 for doc, _, _ in docs)
             ):
-                self.conflicts.add(f"source:{key}")
-        self.instruments = list_instruments(session)
-        self.catalogue = {i.id: i for i in self.instruments}
-        self.snapshots = list_position_snapshots(session)
-        self.histories = read_gold_histories(session)
-        self.deposits = _deposit_items(session, set(self.labels), self.labels, None, None)
-        self.movements = list(session.scalars(select(InKindMovement)))
+                conflicts.add(f"source:{key}")
+        return labels, sources, conflicts
 
-    def index_activity(self, scope, docs):
+    def account_selection(self, session, end):
+        selected = []
+        for scope, link in self.sources:
+            docs, _ = _source_read_inputs(session, scope.removeprefix("source:"))
+            future_source, future_isins = _future_evidence(docs, end)
+            if not future_source:
+                selected.append(
+                    {"scope": scope, "account_link": link, "future_isins": future_isins}
+                )
+        return selected
+
+    def index_activity(self, session, scope):
         if scope in self.indexed:
             return
+        docs, _ = _source_read_inputs(session, scope.removeprefix("source:"))
         for _, view, error in docs:
             if error or not view:
                 continue
@@ -149,14 +164,12 @@ class InvestmentInputs:
         self.deposits = series.deposits
         self.executed_on = series.executed_on
         self.statement_gaps = series.statement_gaps
-        self.sources = []
-        for scope, link, docs in series.sources:
-            future_source, future_isins = _future_evidence(docs, month.period_end)
-            if not future_source:
-                series.index_activity(scope, docs)
-                self.sources.append(
-                    {"scope": scope, "account_link": link, "future_isins": future_isins}
-                )
+        self.index_activity = series.index_activity
+        self.sources = projected(
+            session,
+            ("series_selection", month.id, month.period_end),
+            lambda: series.account_selection(session, month.period_end),
+        )
         by_id = {m.id: m for m in self.months}
         self.positions = []
         self.held_on = defaultdict(set)
@@ -412,6 +425,9 @@ def _securities(session, inputs, start, end):
     missing_scopes = set()
     for source in inputs.sources:
         scope = source["scope"]
+        # A new period still needs its own trade and settlement guards, even
+        # when another window already resolved this report's account labels.
+        inputs.index_activity(session, scope)
         linked = source["account_link"]["financial_account_id"]
         native = scope.removeprefix("source:")
         result, details = read_period_account(session, native, start, end)

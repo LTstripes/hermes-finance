@@ -18,7 +18,7 @@ import { classNames, periodName } from "./investmentPresentation";
 import styles from "./Portfolio.module.css";
 import { PortfolioTitle } from "./PortfolioTitle";
 import { periods, type usePortfolioRead } from "./usePortfolioRead";
-import { ResultChart } from "./ResultChart";
+import { ResultChart, useResultSeries } from "./ResultChart";
 import { StatementCalendar } from "./StatementCalendar";
 import { ResultFigures } from "./ResultFigures";
 import { ResultInstruments } from "./ResultInstruments";
@@ -41,9 +41,21 @@ function SelectedResults({ month, read }: { month: ReportingMonth; read: Read })
     assetClasses: asset ? [asset] : undefined,
   };
   const filtered = Boolean(asset || account);
-  const validAccount = !account || available?.accounts?.some((a) => a.id === account);
+  const validAccount = !account || !!available?.accounts?.some((a) => a.id === account);
   const detail = investmentResultsQuery(selection);
-  const query = useQuery({ ...detail, enabled: filtered && !!available && validAccount });
+  const calendarOpen = params.get("statement_year") === "1";
+  const query = useQuery({
+    ...detail,
+    enabled: !calendarOpen && filtered && !!available && validAccount,
+  });
+  // Bars need the closed reports and validated selection. Rates still need
+  // the actual position scopes and valuation dates returned by the server.
+  const series = useResultSeries(
+    selection,
+    month,
+    reports,
+    !calendarOpen && !invalid && validAccount && !unfiltered.isError,
+  );
   const filteredStale = useReturnsInvalidated(detail.queryKey);
   const window = filtered
     ? validAccount &&
@@ -85,7 +97,7 @@ function SelectedResults({ month, read }: { month: ReportingMonth; read: Read })
   regular.delete("statement_year");
   const calendar = new URLSearchParams(regular);
   calendar.set("statement_year", "1");
-  if (params.get("statement_year") === "1")
+  if (calendarOpen)
     return (
       <UiV2Shell active="returns" header={<PortfolioTitle month={month} months={reports} />}>
         <StatementCalendar
@@ -164,9 +176,7 @@ function SelectedResults({ month, read }: { month: ReportingMonth; read: Read })
                   current={
                     filtered ? undefined : unfiltered.data?.windows.find((w) => w.months === 1)
                   }
-                  selection={selection}
-                  month={month}
-                  reports={reports}
+                  series={series}
                 />
               )}
             </ResultFigures>

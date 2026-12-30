@@ -394,6 +394,52 @@ def test_last_supported_december_never_builds_a_date_in_year_10000(db):
         assert year["period"] == {"start": "9998-12-31", "end": "9999-12-31"}
 
 
+def test_period_reuse_keeps_scope_dates_and_invalidates_on_write(database, monkeypatch):
+    from hermes_finance.services import asset_result
+    from hermes_finance.services import investment_result_positions as positions
+
+    for n in (1, 2):
+        save(database, n, stock=("1", "1", str(100 + n), str(101 + n)), bond=None, trades=())
+    with database.session_factory() as session:
+        for n in (1, 2):
+            _month(session, n).status = "closed"
+        session.commit()
+
+    calls = []
+    original = positions._securities
+
+    def checked(session, inputs, start, end):
+        calls.append((inputs.month.id, start, end))
+        return original(session, inputs, start, end)
+
+    monkeypatch.setattr(positions, "_securities", checked)
+    with TestClient(create_app(database)) as client:
+        (summary,) = _read(client, 2, months=1, view="summary")
+        with monkeypatch.context() as patch:
+            patch.setattr(positions, "_source_read_inputs", lambda *a: pytest.fail("reloaded"))
+            (detail,) = _read(client, 2, months=1)
+            (filtered,) = _read(client, 2, months=1, scope="account:1", asset_class="stock")
+        assert _known(summary) == _known(detail) == _known(filtered) == "100"
+        assert filtered["capital_coverage"] == detail["capital_coverage"]
+        assert len(calls) == 1
+        with monkeypatch.context() as patch:
+            patch.setattr(asset_result, "read_clean_account", lambda *a: pytest.fail("duplicate"))
+            reply = client.get("/api/returns/asset-result", params=detail["period"])
+            assert reply.status_code == 200, reply.text
+            assert reply.json()["amount_kopecks"] == "100"
+        for order in ([2, 1], [1, 2]):
+            reply = client.get(ROUTE + "/monthly", params={"reporting_month_id": order})
+            assert [r["reporting_month_id"] for r in reply.json()] == order
+        assert [call[0] for call in calls] == [2, 1]
+        _read(client, 2, months=3)
+        assert len(calls) == 3
+        with database.session_factory() as session:
+            session.get(Account, 1).name = "Revised"
+            session.commit()
+        assert _read(client, 2, months=1)[0]["totals"] == detail["totals"]
+        assert len(calls) == 4
+
+
 def test_independent_statement_windows_across_calendar_gap_and_zero_month(database):
     # Same closing value, three distinct proved openings (100, 90 and 130 RUB).
     values = [100, 101, 102, 103, 104, 105, 106, 107, 108, 90, 110, 130, 130]

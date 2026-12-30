@@ -24,6 +24,7 @@ import {
 } from "./bondReferenceModel";
 import layout from "./BondReference.module.css";
 import styles from "./OwnerReference.module.css";
+import { useNearViewport } from "./useNearViewport";
 
 const url = "/api/owner-reference/bonds";
 
@@ -42,6 +43,9 @@ export function BondReference({
 }) {
   const [monthId, setMonthId] = useState(initialMonth);
   const [open, setOpen] = useState(false);
+  // A single issue's reference sits below the whole trade history. Keep its
+  // summary reachable by keyboard without starting work for an unseen footer.
+  const { near, ref } = useNearViewport(Boolean(isin));
   const client = useQueryClient();
   const threshold = useSyncExternalStore(subscribeThreshold, savedThreshold);
   const params = new URLSearchParams();
@@ -50,6 +54,7 @@ export function BondReference({
   addThreshold(params, threshold);
   const query = useQuery<Coverage>({
     queryKey: ["bond-reference", monthId, isin, threshold],
+    enabled: !isin || near || open,
     placeholderData: (prior, old) =>
       old?.queryKey[1] === monthId && old?.queryKey[2] === isin ? prior : undefined,
     queryFn: ({ signal }) =>
@@ -141,6 +146,7 @@ export function BondReference({
   if (!open && query.isError && months.length <= 1 && !text && !message) return retry;
   return (
     <details
+      ref={isin ? ref : undefined}
       className={`${styles.compact} ${layout.panel}`}
       onToggle={(event) => setOpen(event.currentTarget.open)}
     >

@@ -510,6 +510,7 @@ def _statement_proof_blockers(session, receipt, proof):
 
 
 def _statement_receipts(session, source_id=None):
+    from hermes_finance.services.mybroker_import import import_scope_key
     from hermes_finance.services.source_monthly_returns import _SOURCE_SCOPE_READS
 
     # Each occurrence used to copy the entire v3 journal. Only the private
@@ -518,7 +519,7 @@ def _statement_receipts(session, source_id=None):
     if cache is None:
         yield from _active_receipts(session, source_id)
         return
-    key = ("active_statement_receipts", source_id)
+    key = ("active_statement_receipts", source_id, import_scope_key(session))
     if key not in cache:
         cache[key] = tuple(_active_receipts(session, source_id))
     yield from cache[key]
@@ -566,6 +567,17 @@ def ignored_statement_reason(session, source_id, row):
 
 def effective_statement_occurrence(session, source_id, row):
     from hermes_finance.services.returns_read_inputs import money_proof_head
+    from hermes_finance.services.source_monthly_returns import _SOURCE_SCOPE_READS
+
+    latest = None
+
+    def head(key):
+        nonlocal latest
+        if _SOURCE_SCOPE_READS in session.info:
+            return money_proof_head(session, key)
+        if latest is None:
+            latest = money.latest_proofs(session)
+        return latest.get(key)
 
     if ignored_statement_reason(session, source_id, row):
         return True
@@ -582,7 +594,7 @@ def effective_statement_occurrence(session, source_id, row):
                 or target["target_id"] != f"{source_id}:{row['ordinal']}"
             ):
                 continue
-            entry = money_proof_head(session, money.target_key(target))
+            entry = head(money.target_key(target))
             if (
                 entry
                 and entry[0].request_id == receipt.request_id
@@ -598,7 +610,7 @@ def effective_statement_occurrence(session, source_id, row):
             ):
                 continue
             entries = [
-                money_proof_head(session, ("trade", t["target_id"]))
+                head(("trade", t["target_id"]))
                 for t in proof["targets"]
                 if t["role"] == "trade"
                 and t["cash_proof"].get("cohort", {}).get("group_id") == group["group_id"]

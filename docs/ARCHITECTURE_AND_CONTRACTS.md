@@ -17327,11 +17327,32 @@ are not cached by this mechanism. Workflow, readiness and broker-source GETs
 share source evidence only within their current read snapshot; backup and Close
 state are reread on every request. Writers retain their own validation.
 
-The bond reference, instrument card and statement calendar can share source
-reads inside a single snapshot (#1598). Account links must respect aliases,
-and a change of payout conflicts must not reuse a prepared instrument basis.
-Each calendar period still checks its own endpoints, coverage and cash flows.
-This adds no cross-request cache and no stored financial results.
+The bond reference, instrument card, working status and statement calendar
+can share evidence reads inside a single snapshot (#1598). The bond reference
+GET includes its resolved day, issue, report and threshold in the selection.
+Working status is rebuilt every time. Account links respect aliases and a
+change of payout conflicts cannot reuse a prepared instrument basis.
+Each calendar period checks its own endpoints, coverage and cash flows.
+
+Within the same bounded result cache, investment summary, detail, monthly
+and asset result GETs may reuse completed projections under the full snapshot
+key. A clean account result is keyed by native account and both dates. A
+reconciled securities result is keyed by report and both dates, across all
+accounts before class or account selection. Account labels and identity
+conflicts cover the whole series. Each report keeps its own cutoff and
+future-source exclusions. A new window always rebuilds its activity checks
+from the current snapshot. Results are copied on insertion and
+read. New entries publish only after a successful, mutation-free read with
+unchanged external inputs. No raw source, mutable review, ORM object or
+proof is reused across requests. Commands and exports bypass this mechanism.
+
+`GET /api/returns/investment-results/holdings` takes no query parameters.
+`investment_holdings_v1` returns the same per-ISIN observations as the
+holdings in the full overview. Each account carries scope, canonical account
+ID, valuation date, current value and holding XIRR, including their availability
+states. The aggregate contains only current value. The screen applies its
+existing account and date checks before using these observations. No combined
+percentage, portfolio-wide rate, deposit or gold calculation is needed here.
 
 `GET /api/returns/home-summary` returns the existing Home known subtotal,
 positive/negative/zero/unknown counts and at most three leaders on each side.

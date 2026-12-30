@@ -2909,6 +2909,41 @@ def test_content_cache_replaced_identical_database_cannot_reuse_old_entry(db, tm
         assert len(calls) == 2
 
 
+def test_staged_projections_are_isolated_and_discarded_on_failure(db):
+    from hermes_finance.api.read_cache import investment_read_endpoint
+    from hermes_finance.database import ReadSnapshotMutationError
+    from hermes_finance.persistence import Account
+    from hermes_finance.services.investment_projections import PROJECTIONS, projected
+
+    builds = []
+
+    @investment_read_endpoint
+    def read(session, mode):
+        def build():
+            builds.append(mode)
+            return {"rows": [mode]}
+
+        values = projected(session, "synthetic", build)
+        if mode == "error":
+            raise ValueError("bad selection")
+        if mode == "mutation":
+            session.add(Account(name="Rejected", account_type="other"))
+        values["rows"].append("caller")
+        return values
+
+    with db.session_factory() as session:
+        with pytest.raises(ValueError, match="bad selection"):
+            read(session, "error")
+        assert PROJECTIONS not in session.info
+        with pytest.raises(ReadSnapshotMutationError):
+            read(session, "mutation")
+        assert PROJECTIONS not in session.info
+        assert read(session, "summary") == {"rows": ["summary", "caller"]}
+        assert read(session, "detail") == {"rows": ["summary", "caller"]}
+        assert builds == ["error", "mutation", "summary"]
+        assert PROJECTIONS not in session.info
+
+
 def test_content_cache_never_publishes_a_read_rejected_by_snapshot_cleanup(db):
     from hermes_finance.api.read_cache import cached_read_endpoint
     from hermes_finance.database import ReadSnapshotMutationError

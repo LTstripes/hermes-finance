@@ -2543,6 +2543,45 @@ function bondCoverage(name: string) {
   };
 }
 
+test.each(["scroll", "open"])(
+  "loads the bond reference on %s without blocking the card",
+  async (action) => {
+    let notify = () => {};
+    const observe = vi.fn();
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
+          notify = () => callback([{ isIntersecting: true }]);
+        }
+        observe = observe;
+        disconnect = vi.fn();
+      },
+    );
+    let reads = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (path: string) => {
+        if (path === instrumentEndpoint)
+          return response({ ...instrumentCardFixture(), kind: "bond" });
+        if (path === `${bondEndpoint}?isin=${referenceIsin}`) {
+          reads++;
+          return response(bondCoverage("Облигация"));
+        }
+        throw new Error(path);
+      }),
+    );
+    setup(referenceRoute);
+    const summary = await screen.findByText("Карточка облигации");
+    await waitFor(() => expect(observe).toHaveBeenCalled());
+    expect(reads).toBe(0);
+    if (action === "open") fireEvent.click(summary);
+    else await act(async () => notify());
+    expect(await screen.findByText(/^Карточка облигации ·/)).toBeVisible();
+    expect(reads).toBe(1);
+  },
+);
+
 test.each(["confirmed", "lost response", "server failure"])(
   "keeps the instrument and bond form on apply with %s",
   async (outcome) => {

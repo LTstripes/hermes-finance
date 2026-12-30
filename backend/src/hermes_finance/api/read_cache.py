@@ -126,12 +126,12 @@ def _snapshot_key(session):
     return external, hashlib.sha256(driver.serialize()).digest()
 
 
-def _get(key):
+def _get(key, default=None):
     with _lock:
         encoded = _entries.get(key)
         if encoded is not None:
             _entries.move_to_end(key)
-    return pickle.loads(encoded) if encoded is not None else None
+    return pickle.loads(encoded) if encoded is not None else default
 
 
 def _publish(key, encoded):
@@ -211,8 +211,9 @@ def cached_read_endpoint(function, *, projections=False):
             if snapshot is None:
                 return function(*args, **kwargs)
             key = (function.__module__, function.__name__, selection, snapshot)
-            cached = _get(key)
-            if cached is not None:
+            missing = object()
+            cached = _get(key, missing)
+            if cached is not missing:
                 return cached
             if projections:
                 staged = _Projections(snapshot)

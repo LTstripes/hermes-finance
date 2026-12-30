@@ -16,21 +16,15 @@ import { amountNote, amountText, resultLabel } from "./investmentPresentation";
 import styles from "./Portfolio.module.css";
 import { ResultComparison } from "./ResultComparison";
 
-export function ResultChart({
-  selection,
-  window,
-  reports,
-  month,
-  current,
-}: {
-  selection: InvestmentSelection;
-  window: InvestmentWindow;
-  reports: ReportingMonth[];
-  month: ReportingMonth;
-  current?: InvestmentWindow;
-}) {
-  const months = Array.from({ length: window.months }, (_, index) => {
-    const date = new Date(Date.UTC(month.year, month.month - window.months + index, 1));
+export function useResultSeries(
+  selection: InvestmentSelection,
+  month: ReportingMonth,
+  reports: ReportingMonth[],
+  enabled: boolean,
+) {
+  const length = selection.months?.[0] ?? 0;
+  const months = Array.from({ length }, (_, index) => {
+    const date = new Date(Date.UTC(month.year, month.month - length + index, 1));
     const year = date.getUTCFullYear();
     const n = date.getUTCMonth() + 1;
     const report = reports.find(
@@ -41,10 +35,24 @@ export function ResultChart({
   // A window is not the sum of its calendar bars. Never substitute a neighbouring report.
   const closed = months.flatMap(({ report }) => (report ? [report] : []));
   // Only the unfiltered 1+12 detail already supplies the last monthly bar.
-  const requested = closed.filter((report) => !current || report.id !== month.id);
+  const includesCurrent = length === 12 && !selection.scopes && !selection.assetClasses;
+  const requested = closed.filter((report) => !includesCurrent || report.id !== month.id);
   const options = monthlyResultsQuery(requested, selection);
-  const query = useQuery(options);
+  const query = useQuery({ ...options, enabled: enabled && length > 1 && options.enabled });
   const stale = useReturnsInvalidated(options.queryKey);
+  return { months, closed, requested, query, stale, month };
+}
+
+export function ResultChart({
+  series,
+  window,
+  current,
+}: {
+  series: ReturnType<typeof useResultSeries>;
+  window: InvestmentWindow;
+  current?: InvestmentWindow;
+}) {
+  const { months, closed, requested, query, stale, month } = series;
   if (requested.length && (query.isPending || query.isFetching))
     return <UiV2Loading label="Загружаем результат по месяцам…" />;
   if (requested.length && (query.isError || stale))

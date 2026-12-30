@@ -89,6 +89,27 @@ def client(tmp_path):
         db.engine.dispose()
 
 
+def test_bond_reference_cache_checks_resolved_day_and_selection(client, monkeypatch):
+    from hermes_finance.api import owner_reference
+
+    calls = []
+    original = owner_reference.bond_report
+
+    def read(*args, **kwargs):
+        calls.append((kwargs["today"], kwargs["only_isin"]))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(owner_reference, "bond_report", read)
+    url = PREFIX + "/bonds"
+    response = client.get(url, params={"isin": ISIN})
+    assert response.status_code == 200
+    assert client.get(url, params={"isin": ISIN}).json() == response.json()
+    client.app.state.quote_preview_clock = lambda: date(2030, 2, 3)
+    assert client.get(url, params={"isin": ISIN}).status_code == 200
+    assert client.get(url).status_code == 200
+    assert calls == [(date(2030, 2, 2), ISIN), (date(2030, 2, 3), ISIN), (date(2030, 2, 3), None)]
+
+
 def test_preview_scope_replay_and_dates(client):
     bond = dict(
         isin=ISIN,

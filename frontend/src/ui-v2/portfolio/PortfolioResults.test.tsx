@@ -209,6 +209,24 @@ function deferred() {
   return { promise, resolve };
 }
 
+it("starts the monthly chart without waiting for the period and defers unverified rates", async () => {
+  const { client, reads } = setupApi();
+  const fetchApi = globalThis.fetch;
+  const hold = deferred();
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).includes("investment-results?")) await hold.promise;
+    return fetchApi(input, init);
+  });
+  mountResults("/v2/returns?view=results&months=3", client);
+  await vi.waitFor(() => expect(reads.some((path) => path.includes("/monthly?"))).toBe(true));
+  expect(reads.some((path) => path.includes("asset-result?"))).toBe(false);
+  expect(screen.queryByRole("group", { name: "Результат по месяцам" })).toBeNull();
+  await act(async () => hold.resolve());
+  await screen.findByRole("group", { name: "Результат по месяцам" });
+  expect(reads.filter((path) => path.includes("/monthly?"))).toHaveLength(1);
+  expect(reads.some((path) => path.includes("/returns/overall"))).toBe(false);
+});
+
 it("keeps totals readable without drawing zeros or gaps until the chart succeeds", async () => {
   const hold = deferred();
   let fail = true;
