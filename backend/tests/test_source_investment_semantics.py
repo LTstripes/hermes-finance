@@ -205,9 +205,11 @@ SEMANTIC_MODULES = (
 # from existing settlement dates. Neither changes how V40 proofs are sealed.
 # #1598 reuses finished read projections and indexes evidence in memory.
 # V40 still seals the same native inputs, proofs and financial decisions.
+# #1130 adds a cash-only inventory for annual tax comparisons. The ordinary
+# return reader still requires every section and preserves its V40 blockers.
 SEMANTICS_PIN = (
     "source_investment_semantics_v40",
-    "7615da3c2cb7f2213708993eda31e4fd3d4b9963f7e0a970303f1907087113b6",
+    "8388815fd3d26d4462f6cfec851e799ada8450c8e7dd131c2a52308377527e0b",
 )
 
 
@@ -283,9 +285,11 @@ CUSTODY_MODULES = (
 )
 # Coupon record dates are optional money metadata. They do not alter
 # the custody grammar, quantities or settlement evidence.
+# #1130 never opts custody into the separate tax money inventory. Unknown
+# transfers still block the full report, including after a successful tax read.
 CUSTODY_PIN = (
     "source_custody_structure_v4",
-    "4d344b6fa61fecb764c565726ac396303775d85162ab30479bccb634b397c0ec",
+    "23eb75c4c0557c14df8c9c6e0b297b2dcf52f10152f457c91600a64da172160a",
 )
 
 

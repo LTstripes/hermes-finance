@@ -1,5 +1,6 @@
 """Synthetic MyBroker originals and boundary cases for the annual tax reader."""
 
+import xml.etree.ElementTree as ET
 from datetime import date
 from types import SimpleNamespace
 
@@ -19,6 +20,10 @@ from hermes_finance.persistence import Instrument
 from hermes_finance.services import source_intake, tax_statement_rows
 from hermes_finance.services.source_money_classifications import default_classification
 from hermes_finance.services.tax_statement_rows import _Report, _sources, _summarize
+from hermes_finance.statement_import.mybroker_return_structure import (
+    money_inventory_complete,
+    source_return_blockers,
+)
 
 START = date(2030, 1, 1)
 DAY = date(2030, 4, 15)
@@ -53,6 +58,26 @@ def _read(db, as_of=date.max):
         reports = _sources(session, ACCOUNT, as_of)
         assert reports
         return _summarize(reports, 2030, START, as_of)
+
+
+@pytest.mark.parametrize("unknown_ledger", [False, True])
+def test_tax_money_inventory_cannot_clear_unknown_custody_rows(db, unknown_ledger):
+    raw = provisional_xml(candidate_count=0, extra_money=[("Перевод", DEPOSIT, "10")])
+    root = ET.fromstring(service_structure_xml(raw))
+    ET.SubElement(root.find("{MyBroker}Trades3/{MyBroker}Report"), "{MyBroker}Synthetic")
+    if unknown_ledger:
+        ET.SubElement(root.find("{MyBroker}Trades2/{MyBroker}Report"), "{MyBroker}rn")
+    with db.session_factory() as session:
+        ack = source_intake.save_intake(
+            session,
+            document=ET.tostring(root, encoding="utf-8"),
+            filename="Брокерский 1234567 (01.04.30-30.04.30).xml",
+            request_id="separate-inventories",
+        )
+    with db.session_factory() as session:
+        view = source_intake.read_intake(session, ack["intake_id"])
+        assert money_inventory_complete(view) is (not unknown_ledger)
+        assert "4_Transfers_unsupported" in source_return_blockers(view)
 
 
 def test_principal_and_broker_promotions_are_not_owner_funding():
