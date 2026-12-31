@@ -118,16 +118,6 @@ def _money(document, payload, *, texts=None, legacy_ao=None):
             selected_accounts={raw["source_account"]},
             legacy_ao=legacy_ao,
         )
-        # The interval consumes signed postings directly. Never let a credit
-        # labelled as an outgoing AO transfer become an investment deposit.
-        if (
-            not legacy_ao
-            and kind == "external_withdrawal"
-            and operation.casefold().strip() == "перевод"
-            and narrative.casefold().startswith("в ао ")
-            and Decimal(raw["amount"]) >= 0
-        ):
-            kind = "unknown"
         security = parse_investment_money_security(narrative)
         redemption = None
         if narrative.startswith("полное погашение номинала "):
@@ -1557,7 +1547,11 @@ def preview_source_reports(
     import hashlib
 
     payloads = {hashlib.sha256(raw).hexdigest(): raw for _, raw in originals}
-    money = {d["document_sha256"]: _money(d, payloads[d["document_sha256"]]) for d in documents}
+    uploaded_money = {
+        d["document_sha256"]: _money(d, payloads[d["document_sha256"]]) for d in documents
+    }
+    # Keep the original classifications before applying independent gift evidence.
+    money = uploaded_money.copy()
     from hermes_finance.services.source_investment_proofs import (
         bond_recheck_scope,
         prepare,
@@ -1706,6 +1700,7 @@ def preview_source_reports(
         intervals,
         comparison,
         history_from_zero,
+        uploaded_money=uploaded_money,
         recheck_errors=recheck_errors if bond_price_recheck else None,
         reviewed_gift_refs=reviewed_gift_refs,
     )

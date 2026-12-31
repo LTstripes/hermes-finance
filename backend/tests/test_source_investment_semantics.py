@@ -208,11 +208,12 @@ SEMANTIC_MODULES = (
 # #1130 adds a cash-only inventory for annual tax comparisons. The ordinary
 # return reader still requires every section and preserves its V40 blockers.
 # V41 seals the case-insensitive outgoing AO rule on new confirmations only.
+# New confirmations require identical Money labels before and after text bounding.
 # Exact older proofs use their former grammar. The intake-only zero currency
 # fact preserves external Money totals without changing custody or S1 facts.
 SEMANTICS_PIN = (
     "source_investment_semantics_v41",
-    "f05ab9f4705e0b7d20020c9be18deb8c05e1c865c23918d4af36d453e586e531",
+    "c9cbb083499466e68d9d06dc1ef08a558d2a717fee8f506797a70b604701e5c8",
 )
 
 

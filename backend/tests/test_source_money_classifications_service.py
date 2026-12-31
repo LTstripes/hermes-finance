@@ -919,7 +919,14 @@ def test_promo_gift_reversal_operation_is_excluded(operation):
         ("Перевод", "Подарок по акции Synthetic", "settlement", "300", "trade_settlement"),
         ("Вывод", "Подарок по акции Synthetic", "unsupported", "300", "external_withdrawal"),
         ("Внесено", "Подарок по акции Synthetic", "unsupported", "300", "external_deposit"),
-        ("Перевод", "в АО Synthetic подарок по акции", "unsupported", "300", "external_withdrawal"),
+        ("Перевод", "в АО Synthetic подарок по акции", "unsupported", "300", "unknown"),
+        (
+            "Перевод",
+            "в АО Synthetic подарок по акции",
+            "unsupported",
+            "-300",
+            "external_withdrawal",
+        ),
         (
             "Перевод",
             "Перевод в Synthetic банк: подарок по акции",
@@ -1298,7 +1305,9 @@ def test_default_rules(operation, narrative, kind, amount, expected):
     assert default_classification(operation, narrative, kind, amount) == expected
 
 
-@pytest.mark.parametrize("prefix", ["в АО", "В АО", "в ао", "В аО", "в Ао"])
+@pytest.mark.parametrize(
+    "prefix", ["в АО", "В АО", "в ао", "В аО", "в Ао", " в  аО", "В\tАо", "В\u00a0ао"]
+)
 def test_ao_transfer_case_variants_have_the_same_classification(prefix):
     assert (
         default_classification("Перевод", f"{prefix} Synthetic", "unsupported", "-10.00")
@@ -1315,6 +1324,17 @@ def test_ao_transfer_case_variants_have_the_same_classification(prefix):
         ("Перевод", "В АО  "),
         ("Перевод", "В АО Synthetic\r\nиз АО Other"),
         ("Перевод", "В АО Synthetic из ао Other"),
+        ("Перевод", "В аО Synthetic из  АО Other"),
+        ("Перевод", "в АО Synthetic банк Из\u00a0АО Other"),
+        ("Перевод", "В АО Synthetic банк В\tаО Other"),
+        ("Перевод", "из АО Synthetic банк В  ао Other"),
+        ("Перевод", " в  Ао Synthetic банк\r\n"),
+        ("Перевод", "\nв АО Synthetic банк"),
+        ("Перевод", "В АО Synthetic банк\u2028Other"),
+        ("Перевод", "В АО Synthetic внутри  брокера"),
+        ("Перевод", "Перевод в АО Synthetic банк"),
+        ("Перевод в АО Synthetic банк", "Synthetic"),
+        ("Synthetic", "в АО Synthetic банк"),
         ("Перевод", "В АО Synthetic внутри брокера"),
         ("Перевод", "В AO Synthetic"),
         ("Перевод", "Synthetic в ао Other"),
@@ -1326,14 +1346,14 @@ def test_ao_transfer_does_not_infer_an_unsupported_direction(operation, narrativ
 
 
 @pytest.mark.parametrize("amount", ["0", "10"])
-def test_outgoing_ao_requires_a_debit_for_monthly_and_pdf_schedules(db, amount):
+@pytest.mark.parametrize("narrative", ["В ао Synthetic", " В АО Синтетический банк"])
+def test_outgoing_ao_requires_a_debit_for_monthly_and_pdf_schedules(db, amount, narrative):
     from hermes_finance.services.source_report_preview import _money
 
-    intake, (xml, _) = save_month(
-        db, candidate_count=0, extra=(("Перевод", "В ао Synthetic", amount),)
-    )
+    intake, (xml, _) = save_month(db, candidate_count=0, extra=(("Перевод", narrative, amount),))
     with db.session_factory() as session:
         view = source_intake.read_intake(session, intake)
+    assert view["money_classifications"][0]["classification"] == "unknown"
     assert _money(view["document"], xml)[0]["classification"] == "unknown"
     result = read(db)
     assert not result.flows

@@ -634,7 +634,9 @@ def _proof_money(session, view, plan):
     )
 
 
-def _captured_money(session, document, view, *, reviewed_gift_refs=(), legacy_ao=None):
+def _captured_money(
+    session, document, view, *, reviewed_gift_refs=(), legacy_ao=None, uploaded=None
+):
     from hermes_finance.services.source_money_classifications import (
         is_promo_deposit,
         source_reference,
@@ -654,6 +656,13 @@ def _captured_money(session, document, view, *, reviewed_gift_refs=(), legacy_ao
         texts=[(r["operation"], r["narrative"], None) for r in rows],
         legacy_ao=legacy_ao,
     )
+    # A bounded saved narrative can lose a competing direction at the end.
+    # The proof must replay exactly the labels used by the original Preview,
+    # before either side applies any separately reviewed gift evidence.
+    if uploaded is not None and [r["classification"] for r in uploaded] != [
+        r["classification"] for r in money
+    ]:
+        raise ProofError("investment_proof_classification_conflict")
     money = apply_cash_gifts(session, view, money)
     pending = set(reviewed_gift_refs)
     if len(pending) != len(reviewed_gift_refs):
@@ -744,6 +753,7 @@ def prepare(
     comparison,
     from_zero,
     *,
+    uploaded_money,
     recheck_errors=None,
     reviewed_gift_refs=(),
 ):
@@ -788,11 +798,15 @@ def prepare(
                 if pending
                 else []
             )
-            captured = _captured_money(session, document, view, reviewed_gift_refs=reviewed)
+            uploaded = uploaded_money[document["document_sha256"]]
+            captured = _captured_money(
+                session,
+                document,
+                view,
+                reviewed_gift_refs=reviewed,
+                uploaded=uploaded if uses_casefolded_ao() else None,
+            )
             if reviewed:
-                from hermes_finance.services.source_report_preview import _money
-
-                uploaded = _money(document, payloads[document["document_sha256"]])
                 for saved, raw in zip(captured, uploaded, strict=True):
                     if saved.get("reviewed_promo") and (
                         raw["classification"] != "external_deposit"

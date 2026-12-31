@@ -1947,22 +1947,76 @@ def save_semantics_proof(database, monkeypatch, revision, request_id, *, raw=Non
     return reports
 
 
-def test_v40_ao_transfer_keeps_its_original_meaning_until_a_new_review(database, monkeypatch):
+def _ao_transfer_original(narrative, amount="-10.00"):
+    root = ET.fromstring(investment_original())
+    deposit = root.findall(".//{MyBroker}rn")[-1]
+    deposit.find(".//{MyBroker}p_code[@volume]").set("volume", "2010")
+    withdrawal = deepcopy(deposit)
+    withdrawal.find("{MyBroker}oper_type").set("oper_type", "Перевод")
+    withdrawal.find(".//{MyBroker}comment").set("comment", narrative)
+    withdrawal.find(".//{MyBroker}p_code[@volume]").set("volume", amount)
+    root.find(".//{MyBroker}rn_Collection").append(withdrawal)
+    return ET.tostring(root, encoding="utf-8")
+
+
+@pytest.mark.parametrize("suffix", [" из АО Other", " из  аО Other", "\r\nOther"])
+def test_ao_direction_lost_to_truncation_cannot_issue_a_confirmation(database, monkeypatch, suffix):
+    from hermes_finance.services import source_investment_proofs as proofs
+
+    raw = _ao_transfer_original("В аО Synthetic " + "A" * 4100 + suffix)
+    preview = saved_investment_preview(database, monkeypatch, raw=raw)
+    interval = preview["intervals"][0]
+    assert interval["withdrawals_kopecks"] is interval["contributions_kopecks"] is None
+    assert interval["pnl"]["value"] is None
+    assert interval["external_flows"][-1]["status"] == "unknown"
+    assert preview["persistence"]["available"] is False
+    assert "investment_proof_classification_conflict" in preview["persistence"]["reason_codes"]
+    assert "form_token" not in preview["persistence"]
+    with database.session_factory() as session:
+        assert not proofs.read_reports(session)
+
+
+@pytest.mark.parametrize(
+    "narrative,amount",
+    [
+        ("В аО Synthetic из  АО Other", "-10.00"),
+        (" В АО Синтетический банк", "10.00"),
+        ("В\u00a0АО Synthetic банк\r\nOther", "-10.00"),
+    ],
+)
+def test_ao_conflict_is_unknown_in_both_preview_and_confirmed_report(
+    database, monkeypatch, narrative, amount
+):
+    from hermes_finance.services import source_investment_proofs as proofs
+
+    preview = saved_investment_preview(
+        database, monkeypatch, raw=_ao_transfer_original(narrative, amount)
+    )
+    with database.session_factory() as session:
+        proofs.confirm(
+            session,
+            **{k: preview["persistence"][k] for k in ("form_token", "preview_digest")},
+            request_id="ao-conflict",
+        )
+        report = proofs.read_reports(session)[0]
+    assert report["status"] == "current"
+    for interval in (preview["intervals"][0], report["interval"]):
+        assert interval["external_flows"][-1]["status"] == "unknown"
+        assert interval["withdrawals_kopecks"] is interval["contributions_kopecks"] is None
+        assert interval["pnl"]["value"] is None
+
+
+@pytest.mark.parametrize("suffix", ["", "A" * 4100], ids=["short", "bounded"])
+def test_v40_ao_transfer_keeps_its_original_meaning_until_a_new_review(
+    database, monkeypatch, suffix
+):
     from functools import partial
 
     from hermes_finance.services import source_investment_proofs as proofs
     from hermes_finance.services import source_money_classifications as rules
     from hermes_finance.services.source_monthly_returns import _selected_sources
 
-    root = ET.fromstring(investment_original())
-    deposit = root.findall(".//{MyBroker}rn")[-1]
-    deposit.find(".//{MyBroker}p_code[@volume]").set("volume", "2010")
-    withdrawal = deepcopy(deposit)
-    withdrawal.find("{MyBroker}oper_type").set("oper_type", "Перевод")
-    withdrawal.find(".//{MyBroker}comment").set("comment", "В аО Synthetic")
-    withdrawal.find(".//{MyBroker}p_code[@volume]").set("volume", "-10.00")
-    root.find(".//{MyBroker}rn_Collection").append(withdrawal)
-    raw = ET.tostring(root, encoding="utf-8")
+    raw = _ao_transfer_original("В аО Synthetic" + suffix)
 
     with monkeypatch.context() as old:
         old.setattr(

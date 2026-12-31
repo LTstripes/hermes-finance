@@ -208,21 +208,26 @@ def default_classification(
             source_account=source_account,
             selected_accounts=selected_accounts,
         )
-    if op == "перевод":
-        if legacy_ao:
-            if re.fullmatch(r"в АО [^\r\n]+", narrative):
-                return "external_withdrawal"
-        elif narrative.casefold().startswith("в ао "):
-            destination = narrative[5:]
+    if legacy_ao:
+        if op == "перевод" and re.fullmatch(r"в АО [^\r\n]+", narrative):
+            return "external_withdrawal"
+    else:
+        # Resolve AO directions before the broader bank and promo rules. Use
+        # the same whitespace for detection and ambiguity, but never accept
+        # a line break hidden by normalization or a credit as a withdrawal.
+        direction = " ".join(narrative.casefold().split())
+        if re.match(r"(?:перевод )?(?:из|в) ", direction) and re.search(r"\bв ао\b", direction):
             if (
-                not destination.strip()
-                or "\r" in destination
-                or "\n" in destination
-                or re.search(r"\b(?:из|в) ао\b", destination.casefold())
+                op != "перевод"
+                or not direction.startswith("в ао ")
+                or re.search(r"[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]", operation + narrative)
+                or re.search(r"\b(?:(?:из|в) ао|внутри брокера)\b", direction.removeprefix("в ао "))
+                or Decimal(amount) >= 0
             ):
                 return "unknown"
-            # This labels a direction only. A posting still requires a debit.
             return "external_withdrawal"
+        if re.match(r"(?:перевод )?в ао\b", " ".join(op.split())):
+            return "unknown"
     # Bank words must accompany a direction; arbitrary transfers stay unknown.
     for value in (op, narrative.casefold().strip()):
         if re.fullmatch(r"(?:перевод )?из .+банк.*", value) or value == "incoming bank transfer":
