@@ -15,22 +15,20 @@ def main():
     root = Path(__file__).resolve().parents[2]
     sys.path.insert(0, str(root / "backend" / "tests"))
     from test_instrument_trades_service import setup_stock
-    from test_statement_import_mybroker import database
+    from test_statement_import_mybroker import broker_database
 
-    with TemporaryDirectory(prefix="hermes-trades-synthetic-") as temporary:
-        generator = database.__wrapped__(Path(temporary))
-        db = next(generator)
+    with (
+        TemporaryDirectory(prefix="hermes-trades-synthetic-") as temporary,
+        broker_database(Path(temporary)) as db,
+    ):
         setup_stock(db, second=True)
         with db.session_factory() as session:
             create_account(session, name="Synthetic empty trade account", account_type="iis")
-        try:
-            uvicorn.run(
-                create_app(db, static_dir=root / "frontend" / "dist"),
-                host="127.0.0.1",
-                port=int(os.environ.get("HERMES_TRADES_TEST_PORT", "18862")),
-            )
-        finally:
-            generator.close()
+        uvicorn.run(
+            create_app(db, static_dir=root / "frontend" / "dist"),
+            host="127.0.0.1",
+            port=int(os.environ.get("HERMES_TRADES_TEST_PORT", "18862")),
+        )
 
 
 if __name__ == "__main__":

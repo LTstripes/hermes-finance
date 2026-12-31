@@ -176,6 +176,7 @@ def default_classification(
     source_account=None,
     selected_accounts=None,
     distinguish_promo=False,
+    legacy_ao=False,
 ):
     # A settlement label alone cannot prove a verbal NKD purchase link.
     if kind in {"commission", "settlement"} and _is_verbal_nkd(f"{operation} {narrative}"):
@@ -207,8 +208,30 @@ def default_classification(
             source_account=source_account,
             selected_accounts=selected_accounts,
         )
-    if op == "перевод" and re.fullmatch(r"в АО [^\r\n]+", narrative):
-        return "external_withdrawal"
+    if legacy_ao:
+        if op == "перевод" and re.fullmatch(r"в АО [^\r\n]+", narrative):
+            return "external_withdrawal"
+    else:
+        # Resolve AO directions before the broader bank and promo rules. Use
+        # the same whitespace for detection and ambiguity, but never accept
+        # a line break hidden by normalization or a credit as a withdrawal.
+        direction = " ".join(narrative.casefold().split())
+        if re.match(r"(?:перевод )?(?:из|в) ", direction) and re.search(r"\bв ао\b", direction):
+            # A second direction is ambiguous regardless of the legal form
+            # or the presence of a bank name. Never infer the other endpoint.
+            destination = direction.removeprefix("в ао ")
+            if (
+                op != "перевод"
+                or not direction.startswith("в ао ")
+                or not re.search(r"[^\W_]", destination)
+                or re.search(r"[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]", operation + narrative)
+                or re.search(r"\b(?:из|в|во|с|со|на|внутри брокера)\b", destination)
+                or Decimal(amount) >= 0
+            ):
+                return "unknown"
+            return "external_withdrawal"
+        if re.match(r"(?:перевод )?в ао\b", " ".join(op.split())):
+            return "unknown"
     # Bank words must accompany a direction; arbitrary transfers stay unknown.
     for value in (op, narrative.casefold().strip()):
         if re.fullmatch(r"(?:перевод )?из .+банк.*", value) or value == "incoming bank transfer":
@@ -283,6 +306,7 @@ def is_promo_deposit(row):
             source_account=row["source_account"],
             selected_accounts={row["source_account"]},
             distinguish_promo=True,
+            legacy_ao=row.get("_legacy_ao", False),
         )
         == "external_gift"
     )

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 from datetime import date
 from xml.etree import ElementTree as ET
 
@@ -571,13 +572,24 @@ def fixture(
     return ET.tostring(root, encoding="utf-8")
 
 
+@contextmanager
+def broker_database(tmp_path, *, schema_factory=None):
+    """Browser servers run outside pytest and build their one schema locally."""
+    path = tmp_path / "synthetic-mybroker.db"
+    db = create_database(path) if schema_factory is None else schema_factory(path)
+    try:
+        if schema_factory is None:
+            Base.metadata.create_all(db.engine)
+        seed_broker_catalogue(db)
+        yield db
+    finally:
+        db.engine.dispose()
+
+
 @pytest.fixture
-def database(tmp_path):
-    db = create_database(tmp_path / "synthetic-mybroker.db")
-    Base.metadata.create_all(db.engine)
-    seed_broker_catalogue(db)
-    yield db
-    db.engine.dispose()
+def database(tmp_path, empty_database_factory):
+    with broker_database(tmp_path, schema_factory=empty_database_factory) as db:
+        yield db
 
 
 def seed_broker_catalogue(db):

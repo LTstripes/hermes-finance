@@ -851,6 +851,33 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse(self.runs("backend-timezone-windows", areas=frontend_only))
         self.assertTrue(self.runs("windows-production-smoke", areas=frontend_only))
 
+    def test_release_runtime_matrix_runs_every_native_file_once(self) -> None:
+        job = self.job("release-runtime-safety")
+        self.assertIn("runs-on: windows-latest", job)
+        self.assertIn("fail-fast: false", job)
+        self.assertNotIn("continue-on-error", job)
+        groups = re.findall(
+            r"^          - group: ([\w-]+)\n            files: >-\n((?:              \S+\n)+)",
+            job, re.MULTILINE,
+        )
+        self.assertCountEqual([name for name, _ in groups], ["recovery", "scratch-and-instrument"])
+        self.assertCountEqual(
+            [path for _, files in groups for path in files.split()],
+            [
+                "tests/test_recovery_rehearsal.py",
+                "tests/test_recovery_process.py",
+                "tests/test_forward_recovery.py",
+                "tests/test_settings.py",
+                "tests/test_startup.py",
+                "tests/test_scratch_preflight_runtime.py",
+                "tests/test_instrument_uat_runtime.py",
+            ],
+        )
+        self.assertIn("RUNTIME_TEST_FILES: $" + "{{ matrix.files }}", job)
+        self.assertIn(r"$testFiles = $env:RUNTIME_TEST_FILES -split '\s+'", job)
+        self.assertIn("DriveType]::Fixed -or $drive.DriveFormat -ne 'NTFS'", job)
+        self.assertIn("@testFiles --basetemp $testRoot\n          exit $LASTEXITCODE", job)
+
     def test_safety_paths_reach_windows_jobs_without_labels(self) -> None:
         for path in SAFETY_PATHS:
             selected = selected_areas([record(path)])

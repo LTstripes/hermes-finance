@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, timedelta
+from decimal import Decimal
 from enum import StrEnum
 
 from sqlalchemy import select
@@ -66,6 +67,8 @@ class MergedPayoutCalendarItem:
     gross_amount: RubleAmount | None = None
     expected_tax_amount: RubleAmount | None = None
     source_as_of_date: date | None = None
+    source_position_snapshot_id: int | None = None
+    provider_quantity: Decimal | None = None
 
     def forecast_flow(self) -> ExpectedFlow:
         return ExpectedFlow(
@@ -394,6 +397,8 @@ def _merged_payout_calendar(
                 provider_instrument_uid=payout.provider_instrument_uid,
                 provider_identity_key=payout.identity_key,
                 provider_lifecycle=payout.lifecycle,
+                source_position_snapshot_id=payout.source_position_snapshot_id,
+                provider_quantity=payout.quantity,
                 reconciliation_id=(
                     effective_reconciliation.id if effective_reconciliation is not None else None
                 ),

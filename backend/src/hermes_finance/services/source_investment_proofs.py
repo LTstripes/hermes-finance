@@ -48,7 +48,8 @@ _SETTLEMENT_REVISION = "source_investment_semantics_v37"
 _PDF_BOUNDARY_REVISION = "source_investment_semantics_v38"
 _PDF_PRICE_REVISION = "source_investment_semantics_v39"
 _REVIEWED_GIFT_REVISION = "source_investment_semantics_v40"
-SEMANTICS_REVISION = _REVIEWED_GIFT_REVISION
+_AO_TRANSFER_REVISION = "source_investment_semantics_v41"
+SEMANTICS_REVISION = _AO_TRANSFER_REVISION
 _V29_COMPAT_CODE = _ACCOUNT_ADJUSTMENTS_REVISION
 _V30_COMPAT_CODE = _PAYOUT_RECONCILIATION_REVISION
 _V28_COMPAT_CODE = "source_investment_semantics_v28"
@@ -60,6 +61,10 @@ _GIFT_COMPAT_CODES = (
     "source_investment_semantics_v2",
     "0ed93cadf12fe53bbc1a51bf7d29b7ba583b25962539412efa1802db254d7a81",
 )
+
+
+def uses_casefolded_ao() -> bool:
+    return SEMANTICS_REVISION == _AO_TRANSFER_REVISION
 
 
 def uses_statement_account_adjustments(*, preview: bool) -> bool:
@@ -78,6 +83,7 @@ def uses_statement_account_adjustments(*, preview: bool) -> bool:
         _PDF_BOUNDARY_REVISION,
         _PDF_PRICE_REVISION,
         _REVIEWED_GIFT_REVISION,
+        _AO_TRANSFER_REVISION,
     }
 
 
@@ -476,6 +482,7 @@ def _snapshot(
             _PDF_BOUNDARY_REVISION,
             _PDF_PRICE_REVISION,
             _REVIEWED_GIFT_REVISION,
+            _AO_TRANSFER_REVISION,
         }
     ):
         # V9 retains additional uncounted native Money observations and marks
@@ -585,9 +592,17 @@ def _snapshot(
         )
         # V40 adds optional, explicitly selected Money references. No older
         # receipt acquires a review by being read under a newer revision.
-        if SEMANTICS_REVISION == _REVIEWED_GIFT_REVISION:
+        # V41 seals the transfer grammar in the native evidence. All older
+        # receipts keep the exact case-sensitive rule after dependency checks.
+        if SEMANTICS_REVISION == _AO_TRANSFER_REVISION:
+            compatible_codes += (_REVIEWED_GIFT_REVISION,)
+        if SEMANTICS_REVISION in {_REVIEWED_GIFT_REVISION, _AO_TRANSFER_REVISION}:
             compatible_codes += (_PDF_PRICE_REVISION,)
-        if SEMANTICS_REVISION in {_PDF_PRICE_REVISION, _REVIEWED_GIFT_REVISION}:
+        if SEMANTICS_REVISION in {
+            _PDF_PRICE_REVISION,
+            _REVIEWED_GIFT_REVISION,
+            _AO_TRANSFER_REVISION,
+        }:
             compatible_codes += (_PDF_BOUNDARY_REVISION,)
         if unchanged_money_security_scope and legacy_id_scope:
             compatible_codes += codes + (older_codes if unchanged_scope else ())
@@ -606,7 +621,22 @@ def _bound_view(selected, sha):
     return matches[0]
 
 
-def _captured_money(session, document, view, *, reviewed_gift_refs=()):
+def _proof_money(session, view, plan):
+    """Replay the grammar sealed with this proof, including prior gift reviews."""
+    if "casefolded_ao" in plan["native"] and plan["native"]["casefolded_ao"] is not True:
+        raise ProofError("investment_proof_dependencies_changed")
+    return _captured_money(
+        session,
+        view["document"],
+        view,
+        reviewed_gift_refs=plan.get("reviewed_gift_refs", ()),
+        legacy_ao="casefolded_ao" not in plan["native"],
+    )
+
+
+def _captured_money(
+    session, document, view, *, reviewed_gift_refs=(), legacy_ao=None, uploaded=None
+):
     from hermes_finance.services.source_money_classifications import (
         is_promo_deposit,
         source_reference,
@@ -620,7 +650,19 @@ def _captured_money(session, document, view, *, reviewed_gift_refs=()):
     rows = view["money_classifications"]
     if len(rows) != len(document["money"]):
         raise ProofError("investment_proof_classification_conflict")
-    money = _money(document, None, texts=[(r["operation"], r["narrative"], None) for r in rows])
+    money = _money(
+        document,
+        None,
+        texts=[(r["operation"], r["narrative"], None) for r in rows],
+        legacy_ao=legacy_ao,
+    )
+    # A bounded saved narrative can lose a competing direction at the end.
+    # The proof must replay exactly the labels used by the original Preview,
+    # before either side applies any separately reviewed gift evidence.
+    if uploaded is not None and [r["classification"] for r in uploaded] != [
+        r["classification"] for r in money
+    ]:
+        raise ProofError("investment_proof_classification_conflict")
     money = apply_cash_gifts(session, view, money)
     pending = set(reviewed_gift_refs)
     if len(pending) != len(reviewed_gift_refs):
@@ -711,6 +753,7 @@ def prepare(
     comparison,
     from_zero,
     *,
+    uploaded_money,
     recheck_errors=None,
     reviewed_gift_refs=(),
 ):
@@ -755,11 +798,15 @@ def prepare(
                 if pending
                 else []
             )
-            captured = _captured_money(session, document, view, reviewed_gift_refs=reviewed)
+            uploaded = uploaded_money[document["document_sha256"]]
+            captured = _captured_money(
+                session,
+                document,
+                view,
+                reviewed_gift_refs=reviewed,
+                uploaded=uploaded if uses_casefolded_ao() else None,
+            )
             if reviewed:
-                from hermes_finance.services.source_report_preview import _money
-
-                uploaded = _money(document, payloads[document["document_sha256"]])
                 for saved, raw in zip(captured, uploaded, strict=True):
                     if saved.get("reviewed_promo") and (
                         raw["classification"] != "external_deposit"
@@ -783,6 +830,7 @@ def prepare(
                 "source_sha256": document["document_sha256"],
                 "report": _report(report, account),
                 "native": {
+                    **({"casefolded_ao": True} if uses_casefolded_ao() else {}),
                     **(
                         {
                             "repo_legs": [
@@ -899,7 +947,9 @@ def _derive(
         plan["source_account"],
         date.fromisoformat(plan["covered_from"]),
         date.fromisoformat(plan["covered_to"]),
-        read_dependency=plan["dependency"],
+        # A proof using the new grammar cannot claim read-only compatibility
+        # with a digest issued before that grammar existed.
+        read_dependency=plan["dependency"] if "casefolded_ao" not in plan["native"] else None,
         bound_source_sha256=plan["source_sha256"],
     )
     if (
@@ -913,9 +963,7 @@ def _derive(
         raise ProofError("investment_proof_binding_changed")
     document = view["document"]
     adjustments = _reviewed_account_adjustments(session, view, plan)
-    money = _captured_money(
-        session, document, view, reviewed_gift_refs=plan.get("reviewed_gift_refs", ())
-    )
+    money = _proof_money(session, view, plan)
     report = _restore_report(plan["report"])
     links, issues = _payout_links([document], {plan["source_sha256"]: money}, report)
     if payout_reconciliation is not None:
@@ -1469,12 +1517,7 @@ def confirm(
             if original.id != plan["intake_id"]:
                 raise ProofError("investment_proof_binding_changed")
             _reviewed_account_adjustments(session, view, plan)
-            _captured_money(
-                session,
-                view["document"],
-                view,
-                reviewed_gift_refs=plan.get("reviewed_gift_refs", ()),
-            )
+            _proof_money(session, view, plan)
             evidence = {
                 **plan,
                 "batch_id": request_id,

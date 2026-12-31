@@ -3426,6 +3426,16 @@ incarnation and the explicit investment `SEMANTICS_REVISION`. Unrelated releases
 leave that revision unchanged. Changes to parsing, money classification, payout
 linking, evidence meaning or numeric kernels require semantic review and a
 revision bump; the pinned semantic-module digest is a CI review tripwire.
+
+Version 41 seals `casefolded_ao` in new XML/PDF proofs. Classifications read
+from the original and the stored Money rows must match before applying
+separately reviewed gift evidence. A mismatch prevents confirmation with
+`investment_proof_classification_conflict`. Earlier proofs replay the grammar they were
+issued with, subject to the same dependency and evidence checks. An outstanding
+older form cannot commit under the new revision. A new explicit XML Save can
+refresh assumed classifications under C7 and retire the corresponding proof.
+Reading does not rewrite prior choices or receipts.
+
 Scoped monotonic classification tokens detect
 ABA/deletion/reinsertion; unrelated later intervals and no-change XML resaves do
 not retire the proof. Legacy unscoped dependency tokens remain conservative.
@@ -7336,6 +7346,15 @@ exclude this promo rule: `купон`, `coupon`, `дивиденд`, `dividend`,
 These exclusions are lexical safeguards, not a general reversal classifier.
 Explicit parsed commission/settlement kinds, cash directions, broker/bank transfers
 and NKD/settlement semantics retain precedence, as does the native coupon candidate.
+For new Money classification, operation «Перевод» with the single-line
+destination «в АО …» ignores case and repeated spaces. The remaining
+destination must contain a letter or digit. Standalone «из», «в», «во»,
+«с», «со», «на» or «внутри брокера» there count as a competing direction,
+regardless of the legal form of the counterparty. A line break, a competing
+direction or a non-negative amount leaves the movement unknown without
+falling back to a bank transfer or promotional gift.
+Existing manual decisions and previous proof revisions remain separate.
+
 The promo rule precedes generic НДФЛ/commission/tariff text checks, so positive
 gifts mentioning withholding or «без комиссии» remain assumed contributions.
 Zero/negative amounts never use the promo rule; ordinary negative tax/fee rows
@@ -7429,6 +7448,18 @@ contributions/withdrawals, growth and rates remain NULL with `unknown_flow`.
 Financial parser blockers (`unparsed_source_rows`, `unknown_section`, unsupported
 Transfers/UFSR and unclassified position rows) likewise mark the document’s covered
 months and containing totals as unknown, retaining each explicit blocker code.
+
+One narrow exception preserves contributions and withdrawals from a complete
+Money schedule at month, period and segment level. New intakes can record
+`zero_currency_account` in the original-bound manifest outside S1 and the row
+fingerprints. Every unclassified position must be a foreign currency row of
+the same sole native account, with explicit zero opening and closing quantities
+and no conflicting amounts or other evidence gaps. This exception supplies
+neither valuations nor rates. An overlapping clean XML can supply endpoint
+values but cannot by itself unblock growth or rates. A separately confirmed
+XML/PDF report retains its existing precedence. Other flow gaps and older
+intakes without this evidence remain blocked.
+
 Completeness checks cover the whole XML wrapper and every monetary amount leaf,
 including known tags outside supported paths. Duplicate account/ISIN position
 occurrences remain separate source evidence and block endpoint sums with
@@ -15664,6 +15695,15 @@ A structurally valid empty response records the successful check without
 retiring earlier events. A material provider or local change during confirmation
 requires another explicit refresh.
 
+The calendar page can request `include_comparisons=false`. The same counted
+rows and amounts then carry a `comparison_key` on eligible coupons and
+dividends. Expanding a row calls `GET /api/payouts/calendar/comparison` with
+`month_id`, `forecast_version`, `current`, the same optional `from_date` and
+that key. In one read snapshot the server checks the selection and recomputes
+the key from the current row before calculating its comparison. A missing or
+changed row invalidates the request (409). A missing month may return 404.
+Default reads and write confirmations retain the full calendar response.
+
 Income planning and the cash-flow ladder explicitly request the same current
 calendar. Default month reports, historical exports, Close and frozen scenarios
 use the saved month forecast. Neither forecast path creates actual cash flows.
@@ -17440,20 +17480,18 @@ only evaluate candidates with sale, redemption or REPO evidence. They use
 the full movement and empty-position checks. Account reconciliation keeps
 the full evidence set.
 
-`GET /api/returns/home-summary` returns the existing Home known subtotal,
-positive/negative/zero/unknown counts and at most three leaders on each side.
-Home requests this summary once the primary widgets settle and the returns
-section approaches the viewport.
-Direct and filtered visits to Returns request the detailed overview. When
-arriving from Home without a current overview, the unfiltered route can reuse
-the Home summary already available or in flight. Invalidated figures require a
-fresh read. Both views retain the partial-coverage marker.
-It uses the same clean amounts, account conflict and equal-period rules, but
-does not request position percentages, FIFO decomposition or purchase details.
-Unequal periods suppress ranking; partial and unknown results do not become
-complete results. Existing GET response contracts remain unchanged. Frontend
-write invalidation covers the summary and cancels inactive neighbour prefetches.
+`GET /api/returns/home-summary` remains available for compatibility. It returns
+the known securities subtotal, positive/negative/zero/unknown counts and at
+most three leaders on each side. It uses the same clean amounts, account
+conflict and equal-period rules without requesting position percentages,
+FIFO decomposition or purchase details. Unequal periods suppress ranking.
 
+Home now reads `investment-results`. The accounts tab uses one
+`GET /api/returns/overall?include_instrument_summaries=true` projection for
+both figures and rows. Direct entry, account filters and prefetch from the
+monthly tab share the same query key. A write retires cached figures and
+cancels pending reads. Refresh and retry load the detailed projection without
+a preliminary subtotal. Partial and unknown results keep their coverage.
 
 ### Сверка выписок и границы выбранного портфеля (#1431, #1432)
 

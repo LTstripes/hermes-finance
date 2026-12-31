@@ -758,8 +758,91 @@ def test_calendar_reused_only_within_same_read_snapshot(tmp_path, monkeypatch):
         database.engine.dispose()
 
 
+def test_deferred_calendar_reads_only_the_requested_unchanged_payment(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    from fastapi.testclient import TestClient
+
+    from hermes_finance.api import payouts
+    from hermes_finance.main import create_app
+
+    session, database = session_for(tmp_path)
+    try:
+        month, account, bond, snapshot = build_environment(session)
+        payout = provider_payout(
+            session, month_id=month, account_id=account, instrument_id=bond, snapshot_id=snapshot
+        )
+        provider_payout(
+            session,
+            month_id=month,
+            account_id=account,
+            instrument_id=bond,
+            snapshot_id=snapshot,
+            identity_key="n:12",
+            payment_date=date(2030, 7, 15),
+            per_unit_amount="50.00",
+        )
+        manual_flow(
+            session,
+            month_id=month,
+            account_id=account,
+            instrument_id=bond,
+            flow_type=ExpectedCashFlowType.REDEMPTION,
+        )
+        path = "/api/payouts/calendar"
+        scope = {"month_id": month, "forecast_version": "v1", "from_date": "2030-05-15"}
+        with TestClient(create_app(database)) as client:
+            full = client.get(path, params=scope).json()
+            calls = Mock(wraps=payouts.dividend_comparisons)
+            monkeypatch.setattr(payouts, "dividend_comparisons", calls)
+            light = client.get(path, params={**scope, "include_comparisons": False}).json()
+            calls.assert_not_called()
+            keys = {}
+            for bucket in light:
+                for item in bucket["items"]:
+                    if item["flow_type"] == "coupon":
+                        keys[item["source_id"]] = item.pop("comparison_key")
+                    assert item["payout_comparison"] is None
+                    assert item["dividend_comparison"] is None
+            assert len(set(keys.values())) == 2
+            details = {}
+            for bucket in full:
+                for item in bucket["items"]:
+                    if item["flow_type"] == "coupon":
+                        details[item["source_id"]] = item["payout_comparison"]
+                        item["payout_comparison"] = None
+            assert full == light
+            assert details[payout.id]["market_percent"] == "24.75"
+
+            query = {**scope, "comparison_key": keys[payout.id]}
+            for changed in (
+                {"forecast_version": "v2"},
+                {"from_date": "2030-05-16"},
+                {"current": True},
+            ):
+                assert client.get(f"{path}/comparison", params=query | changed).status_code == 409
+            calls.assert_not_called()
+            response = client.get(f"{path}/comparison", params=query)
+            assert response.status_code == 200
+            assert response.json() == {
+                "comparison_key": keys[payout.id],
+                "comparison": details[payout.id],
+            }
+            calls.assert_called_once()
+            assert [row.source_id for row in calls.call_args.args[1]] == [payout.id]
+
+            # A revision under the same ID must not be compared to the old displayed amount.
+            payout.total_amount_kopecks += 1
+            session.commit()
+            assert client.get(f"{path}/comparison", params=query).status_code == 409
+            calls.assert_called_once()
+    finally:
+        session.close()
+        database.engine.dispose()
+
+
 def test_stock_dividend_bases_keep_account_and_quantity_and_amount(tmp_path, monkeypatch):
-    from hermes_finance.api.payouts import _calendar_response
+    from hermes_finance.api.payouts import _calendar_response, calendar_comparison_endpoint
     from hermes_finance.services import dividend_comparisons as comparison
 
     session, database = session_for(tmp_path)
@@ -842,6 +925,12 @@ def test_stock_dividend_bases_keep_account_and_quantity_and_amount(tmp_path, mon
         assert inputs[account].dividend_comparison.market_date == date(2030, 5, 11)
         assert inputs[other.id].dividend_comparison.purchase_percent is None
         assert inputs[other.id].dividend_comparison.market_percent == "4.44"
+        deferred = _calendar_response(session, month, "v1", None, include_comparisons=False)
+        for item in deferred[0].items:
+            selected = calendar_comparison_endpoint(
+                month, "v1", item.comparison_key, session=session
+            )
+            assert selected.comparison == inputs[item.account_id].dividend_comparison
         lots[0]["remaining_quantity"] = "7"
         assert rows()[account].dividend_comparison.purchase_percent is None
         assert rows()[account].dividend_comparison.market_percent == "8.00"

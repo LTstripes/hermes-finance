@@ -13,11 +13,12 @@ def main():
     sys.path.insert(0, str(root / "backend/tests"))
     from hermes_finance.main import create_app
     from test_statement_import_broker_statement_what_if import incoming_source
-    from test_statement_import_mybroker import database as fixture
+    from test_statement_import_mybroker import broker_database
 
-    with TemporaryDirectory(prefix="hermes-what-if-synthetic-") as temporary:
-        seed = fixture.__wrapped__(Path(temporary))
-        database = next(seed)
+    with (
+        TemporaryDirectory(prefix="hermes-what-if-synthetic-") as temporary,
+        broker_database(Path(temporary)) as database,
+    ):
         _, raw, _ = incoming_source(database)
         app = create_app(database, static_dir=root / "frontend/dist")
 
@@ -27,7 +28,6 @@ def main():
 
         app.router.routes.insert(0, app.router.routes.pop())
         uvicorn.run(app, host="127.0.0.1", port=18789, access_log=False)
-        seed.close()
 
 
 if __name__ == "__main__":

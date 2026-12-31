@@ -16,15 +16,13 @@ def main():
     sys.path.insert(0, str(root / "backend/tests"))
     from test_instrument_what_if_service import setup_stock
     from test_scratch_preflight_runtime import files, snapshot_binding, stamp_fixture
-    from test_statement_import_mybroker import database
+    from test_statement_import_mybroker import broker_database
 
     with TemporaryDirectory(prefix="hermes-instrument-uat-synthetic-") as temporary:
-        generator = database.__wrapped__(Path(temporary))
-        writer = next(generator)
-        setup_stock(writer)
-        with writer.session_factory() as session:
-            create_account(session, name="Synthetic empty account", account_type="iis")
-        writer.engine.dispose()
+        with broker_database(Path(temporary)) as writer:
+            setup_stock(writer)
+            with writer.session_factory() as session:
+                create_account(session, name="Synthetic empty account", account_type="iis")
         stamp_fixture(writer.database_path)
         binding = snapshot_binding(writer.database_path)
         before = files(writer.database_path)
@@ -44,7 +42,6 @@ def main():
             finally:
                 reader.engine.dispose()
                 assert files(writer.database_path) == before
-                generator.close()
 
 
 if __name__ == "__main__":

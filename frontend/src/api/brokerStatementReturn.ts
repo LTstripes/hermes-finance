@@ -19,6 +19,7 @@ type StatementEndpoint = {
   positions: {
     instrument_id: number;
     isin: string;
+    short_name?: string | null;
     quantity: string | null;
     market_value_kopecks: string | null;
     source_ordinal: number;

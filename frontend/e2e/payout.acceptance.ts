@@ -66,11 +66,28 @@ test("individual Apply confirms through the real API and reload never submits", 
     .filter((entry) => entry.source_kind === "provider");
   expect(providers).toHaveLength(1);
   expect(providers[0].expected_net_amount.amount).toBe("50.00");
+  expect(providers[0].payout_comparison?.market_percent).toBe("24.75");
   expect(await (await request.get(`/api/investment-flows?month_id=${month.id}`)).json()).toEqual(
     [],
   );
+  const summary = page.waitForResponse(
+    (response) => response.url().includes("/api/payouts/calendar?") && response.ok(),
+  );
   await page.reload();
   await expect(page.getByRole("heading", { name: "Прогноз на 12 месяцев" })).toBeVisible();
+  const [bucket] = await (await summary).json();
+  const [row] = bucket.items;
+  expect(row.payout_comparison).toBeNull();
+  expect(row.comparison_key).toBeTruthy();
+  const detail = page.waitForResponse(
+    (response) => response.url().includes("/api/payouts/calendar/comparison?") && response.ok(),
+  );
+  await page.getByText("Доли купона").press("Enter");
+  await expect(page.getByText(/К рыночной оценке на/)).toContainText("24,75%");
+  expect(await (await detail).json()).toEqual({
+    comparison_key: row.comparison_key,
+    comparison: providers[0].payout_comparison,
+  });
   expect(posts).toHaveLength(1);
   await expect(page.getByRole("button", { name: /Применить выбранные \(1\)/ })).toHaveCount(0);
 });

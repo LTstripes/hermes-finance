@@ -17,11 +17,12 @@ def main():
     root = Path(__file__).resolve().parents[2]
     sys.path.insert(0, str(root / "backend" / "tests"))
     from test_instrument_eod_observations_service import add_stock_dividend, make_pair
-    from test_statement_import_mybroker import ISIN, database
+    from test_statement_import_mybroker import ISIN, broker_database
 
-    with TemporaryDirectory(prefix="hermes-instrument-eod-synthetic-") as temporary:
-        generator = database.__wrapped__(Path(temporary))
-        db = next(generator)
+    with (
+        TemporaryDirectory(prefix="hermes-instrument-eod-synthetic-") as temporary,
+        broker_database(Path(temporary)) as db,
+    ):
         _, bond, intent, originals = make_pair(db)
         add_stock_dividend(db, bond, intent, originals)
         with db.session_factory() as session:
@@ -29,14 +30,11 @@ def main():
             stock.is_active = False
             session.commit()
             create_account(session, name="Synthetic empty EOD account", account_type="iis")
-        try:
-            uvicorn.run(
-                create_app(db, static_dir=root / "frontend" / "dist"),
-                host="127.0.0.1",
-                port=int(os.environ.get("HERMES_EOD_TEST_PORT", "18860")),
-            )
-        finally:
-            generator.close()
+        uvicorn.run(
+            create_app(db, static_dir=root / "frontend" / "dist"),
+            host="127.0.0.1",
+            port=int(os.environ.get("HERMES_EOD_TEST_PORT", "18860")),
+        )
 
 
 if __name__ == "__main__":

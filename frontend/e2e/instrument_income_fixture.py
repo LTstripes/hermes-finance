@@ -23,12 +23,13 @@ def main():
         selection_from_row,
         setup,
     )
-    from test_statement_import_mybroker import ISIN, database
+    from test_statement_import_mybroker import ISIN, broker_database
     from test_statement_import_mybroker_endpoints import _money_apply, _money_decide
 
-    with TemporaryDirectory(prefix="hermes-known-payouts-synthetic-") as temporary:
-        generator = database.__wrapped__(Path(temporary))
-        db = next(generator)
+    with (
+        TemporaryDirectory(prefix="hermes-known-payouts-synthetic-") as temporary,
+        broker_database(Path(temporary)) as db,
+    ):
         _, intent, bond, _, originals = setup(db)
         with db.session_factory() as session:
             pdf = dividend_pdf()
@@ -49,12 +50,9 @@ def main():
             _money_apply(session, reviewed, originals, "synthetic-payout-final")
             create_account(session, name="Synthetic empty payout account", account_type="iis")
         app = create_app(db, static_dir=root / "frontend" / "dist")
-        try:
-            uvicorn.run(
-                app, host="127.0.0.1", port=int(os.environ.get("HERMES_INCOME_TEST_PORT", "18858"))
-            )
-        finally:
-            generator.close()
+        uvicorn.run(
+            app, host="127.0.0.1", port=int(os.environ.get("HERMES_INCOME_TEST_PORT", "18858"))
+        )
 
 
 if __name__ == "__main__":

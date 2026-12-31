@@ -116,9 +116,7 @@ def _account_cash(session, plan, interval, ref, funding):
     if original.id != plan["intake_id"]:
         return None
     document = view["document"]
-    money = proofs._captured_money(
-        session, document, view, reviewed_gift_refs=plan.get("reviewed_gift_refs", ())
-    )
+    money = proofs._proof_money(session, view, plan)
     personal = _owner_deposits(session, view, funding)
     adjustments = plan.get("account_adjustments", {})
     # A confirmed REPO can have non-numeric trade identifiers. Use the

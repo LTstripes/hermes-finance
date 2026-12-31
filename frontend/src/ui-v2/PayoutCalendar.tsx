@@ -17,7 +17,7 @@ import { EarlierPayments, PayoutDates } from "./PayoutPeriodControls";
 import { isQueryReady, UiV2WidgetState, UiV2Loading } from "./UiV2StateBlocks";
 import { moneyText } from "./valueFormat";
 import { validIsin } from "./returns/navigation";
-import type { PayoutCalendarMonth, PayoutCalendarItem } from "../api/payouts";
+import type { PayoutCalendarMonth, PayoutCalendarItem, PayoutCalendarScope } from "../api/payouts";
 import type { Instrument, MoneyValue, ReportingMonth } from "../api/types";
 import {
   formatDate,
@@ -163,10 +163,12 @@ function PaymentRows({
   items,
   instrumentById,
   label,
+  scope,
 }: {
   items: PayoutCalendarItem[];
   instrumentById: ReadonlyMap<number, Instrument>;
   label: string;
+  scope?: PayoutCalendarScope;
 }) {
   return (
     <table className={styles.payments} aria-label={label}>
@@ -213,11 +215,17 @@ function PaymentRows({
                   {item.is_approximate ? "≈ " : ""}
                   {wholeMoneyText(item.expected_net_amount)}
                 </span>
-                {item.payout_comparison && (
-                  <ComparisonDetails data={item.payout_comparison} kind="coupon" />
-                )}
-                {item.dividend_comparison && (
-                  <ComparisonDetails data={item.dividend_comparison} kind="dividend" />
+                {scope && (item.flow_type === "coupon" || item.flow_type === "dividend") && (
+                  <ComparisonDetails
+                    kind={item.flow_type}
+                    data={
+                      item.flow_type === "coupon"
+                        ? item.payout_comparison
+                        : item.dividend_comparison
+                    }
+                    scope={scope}
+                    comparisonKey={item.comparison_key}
+                  />
                 )}
               </td>
             </tr>
@@ -517,9 +525,16 @@ export function PayoutCalendar({
               )}
               {passive.length ? (
                 <PaymentRows
+                  key={revision}
                   label={`Выплаты ${label}`}
                   items={passive}
                   instrumentById={instrumentById}
+                  scope={{
+                    monthId: month.id,
+                    forecastVersion: version,
+                    current,
+                    fromDate: selection.report ? undefined : selection.from,
+                  }}
                 />
               ) : (
                 <p className="muted">Нет сохранённых выплат.</p>

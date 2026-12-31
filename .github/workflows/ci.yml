@@ -727,7 +727,7 @@ jobs:
 
 
   release-runtime-safety:
-    name: Release runtime safety
+    name: Release runtime safety (${{ matrix.group }})
     needs: docs-only-classify
     if: >-
       always() &&
@@ -741,8 +741,22 @@ jobs:
       needs.docs-only-classify.result != 'success' ||
       needs.docs-only-classify.outputs.release != 'false')))
     runs-on: windows-latest
-    # Native custody regressions require NTFS. Hosted Windows runs vary in duration;
-    # allow enough time for the complete suite without reducing recovery coverage.
+    # Keep a single required result for ci-ok and the documentation verdicts.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: recovery
+            files: >-
+              tests/test_recovery_rehearsal.py
+              tests/test_recovery_process.py
+              tests/test_forward_recovery.py
+          - group: scratch-and-instrument
+            files: >-
+              tests/test_settings.py
+              tests/test_startup.py
+              tests/test_scratch_preflight_runtime.py
+              tests/test_instrument_uat_runtime.py
     timeout-minutes: 30
 
     steps:
@@ -760,6 +774,8 @@ jobs:
       - name: Run release runtime and recovery regressions
         working-directory: backend
         shell: pwsh
+        env:
+          RUNTIME_TEST_FILES: ${{ matrix.files }}
         run: |
           # The hosted runner workspace and RUNNER_TEMP can be on ReFS.
           # Run native custody fixtures on the same filesystem required in production.
@@ -770,15 +786,7 @@ jobs:
           }
           $testRoot = Join-Path $localAppData ('hermes-recovery-pytest-' + [guid]::NewGuid().ToString('N'))
           Write-Host "Recovery fixture volume: $($drive.Name) ($($drive.DriveFormat))"
-          $testFiles = @(
-            'tests/test_recovery_rehearsal.py'
-            'tests/test_recovery_process.py'
-            'tests/test_forward_recovery.py'
-            'tests/test_settings.py'
-            'tests/test_startup.py'
-            'tests/test_scratch_preflight_runtime.py'
-            'tests/test_instrument_uat_runtime.py'
-          )
+          $testFiles = $env:RUNTIME_TEST_FILES -split '\s+'
           uv run --locked python -I -m pytest -q --durations=25 @testFiles --basetemp $testRoot
           exit $LASTEXITCODE
 

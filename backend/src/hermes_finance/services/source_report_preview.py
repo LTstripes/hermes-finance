@@ -99,7 +99,11 @@ def _classification_revision(rows):
     )
 
 
-def _money(document, payload, *, texts=None):
+def _money(document, payload, *, texts=None, legacy_ao=None):
+    from hermes_finance.services.source_investment_proofs import uses_casefolded_ao
+
+    if legacy_ao is None:
+        legacy_ao = not uses_casefolded_ao()
     texts = list(_narratives(payload)) if texts is None else texts
     if len(texts) != len(document["money"]):
         raise MyBrokerError("source_return_original_money_mismatch")
@@ -112,6 +116,7 @@ def _money(document, payload, *, texts=None):
             raw["amount"],
             source_account=raw["source_account"],
             selected_accounts={raw["source_account"]},
+            legacy_ao=legacy_ao,
         )
         security = parse_investment_money_security(narrative)
         redemption = None
@@ -125,6 +130,7 @@ def _money(document, payload, *, texts=None):
                 "operation": operation,
                 "narrative": narrative,
                 "classification": kind,
+                **({"_legacy_ao": True} if legacy_ao else {}),
                 "security": security,
                 "redemption": redemption,
                 "minor": _minor(raw["amount"]),
@@ -1541,7 +1547,11 @@ def preview_source_reports(
     import hashlib
 
     payloads = {hashlib.sha256(raw).hexdigest(): raw for _, raw in originals}
-    money = {d["document_sha256"]: _money(d, payloads[d["document_sha256"]]) for d in documents}
+    uploaded_money = {
+        d["document_sha256"]: _money(d, payloads[d["document_sha256"]]) for d in documents
+    }
+    # Keep the original classifications before applying independent gift evidence.
+    money = uploaded_money.copy()
     from hermes_finance.services.source_investment_proofs import (
         bond_recheck_scope,
         prepare,
@@ -1690,6 +1700,7 @@ def preview_source_reports(
         intervals,
         comparison,
         history_from_zero,
+        uploaded_money=uploaded_money,
         recheck_errors=recheck_errors if bond_price_recheck else None,
         reviewed_gift_refs=reviewed_gift_refs,
     )

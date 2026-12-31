@@ -19,6 +19,8 @@ from hermes_finance.services.clean_purchase_returns import purchase_cost_nkd_bas
 from hermes_finance.services.returns_view import _accounts
 from hermes_finance.services.source_monthly_returns import _source_read_inputs, source_read_snapshot
 
+COMPARISON_KINDS = {"dividend": "stock", "coupon": "bond"}
+
 
 def _remaining_cost(lots, quantity):
     if not lots or any(lot["remaining_quantity"] is None for lot in lots):
@@ -149,9 +151,8 @@ def _details(amount, bases=None):
     }
 
 
-def dividend_comparisons(session, months, month_id):
-    kinds = {"dividend": "stock", "coupon": "bond"}
-    items = [item for month in months for item in month.items if item.flow_type in kinds]
+def dividend_comparisons(session, items, month_id):
+    items = [item for item in items if item.flow_type in COMPARISON_KINDS]
     if not items:
         return {}
     day = session.get(ReportingMonth, month_id).snapshot_date
@@ -159,7 +160,7 @@ def dividend_comparisons(session, months, month_id):
     with source_read_snapshot(session):
         scopes = _scopes(session)
         for item in items:
-            kind = kinds[item.flow_type]
+            kind = COMPARISON_KINDS[item.flow_type]
             inst = session.get(Instrument, item.instrument_id)
             if not inst or inst.instrument_type != kind:
                 continue
@@ -195,7 +196,7 @@ def actual_comparison(session, month_id, flow_id):
         flow = session.get(InvestmentCashFlow, flow_id)
         if not flow or flow.reporting_month_id != month_id:
             raise LookupError("cash_flow_not_found")
-        kind = {"dividend": "stock", "coupon": "bond"}.get(flow.flow_type)
+        kind = COMPARISON_KINDS.get(flow.flow_type)
         inst = session.get(Instrument, flow.instrument_id) if flow.instrument_id else None
         month = session.get(ReportingMonth, month_id)
         if (

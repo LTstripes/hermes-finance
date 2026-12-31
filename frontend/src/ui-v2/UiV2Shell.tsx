@@ -12,7 +12,7 @@ import { investmentResultsKey } from "../api/investmentResults";
 import { UiV2Tabs } from "./UiV2Tabs";
 import { ThemeButton } from "./ThemeButton";
 import { queryKeys } from "../queryClient";
-import { headlineKey, isUnfilteredOverviewParams, overviewQuery } from "./returns/overall";
+import { overviewQuery } from "./returns/overall";
 
 import { screenTitle } from "./screenTitle";
 import { isSectionEntry, sectionEntry } from "./sectionEntry";
@@ -178,7 +178,6 @@ export function UiV2Shell({
     () =>
       subscribeApiWrites(({ pathname, method }) => {
         const returnsKeys = [
-          headlineKey,
           overviewQuery.queryKey,
           ...queryClient
             .getQueryCache()
@@ -238,11 +237,9 @@ export function UiV2Shell({
         void queryClient.invalidateQueries({ refetchType: "none", predicate });
         // Restore owns its full refresh, including the working month plate.
         if (pathname.startsWith("/api/backups")) return;
-        // A filtered overview has no subtotal to re-enable its settled table
-        // after a batch write. Restart only the mounted read, never the POST.
+        // A batch write has no table readback of its own. Restart only the mounted GET.
         if (
           pathname === "/api/instruments/reference/batch" &&
-          !isUnfilteredOverviewParams(new URLSearchParams(search)) &&
           !returnsToRestart.includes(overviewQuery.queryKey)
         )
           returnsToRestart.push(overviewQuery.queryKey);
@@ -254,7 +251,7 @@ export function UiV2Shell({
           type: "active",
         });
       }),
-    [queryClient, search],
+    [queryClient],
   );
   const current = primarySection(pathname, active);
   const portfolio = current === "capital" && !pathname.startsWith("/v2/returns/instrument/");

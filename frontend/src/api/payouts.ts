@@ -219,6 +219,7 @@ export function bookedPayoutComparison(month: number, flow: number, signal: Abor
 }
 
 export type PayoutCalendarItem = {
+  comparison_key?: string;
   expected_tax_amount?: MoneyValue | null;
   source_as_of_date?: string | null;
   dividend_comparison?: DividendComparison | null;
@@ -374,19 +375,46 @@ export function applyPayouts(
   });
 }
 
-export function listPayoutCalendar(
-  monthId: number,
-  forecastVersion: string,
-  signal?: AbortSignal,
-  current = false,
-  fromDate?: string,
-): Promise<PayoutCalendarMonth[]> {
+export type PayoutCalendarScope = {
+  monthId: number;
+  forecastVersion: string;
+  current: boolean;
+  fromDate?: string;
+};
+
+function calendarQuery({ monthId, forecastVersion, current, fromDate }: PayoutCalendarScope) {
   const query = new URLSearchParams({
     month_id: String(monthId),
     forecast_version: forecastVersion,
   });
   if (current) query.set("current", "true");
   if (fromDate) query.set("from_date", fromDate);
+  return query;
+}
+
+export function getCalendarComparison(
+  scope: PayoutCalendarScope,
+  comparisonKey: string,
+  signal: AbortSignal,
+) {
+  const query = calendarQuery(scope);
+  query.set("comparison_key", comparisonKey);
+  return apiRequest<{ comparison_key: string; comparison: DividendComparison }>(
+    `/api/payouts/calendar/comparison?${query}`,
+    { signal },
+  );
+}
+
+export function listPayoutCalendar(
+  monthId: number,
+  forecastVersion: string,
+  signal?: AbortSignal,
+  current = false,
+  fromDate?: string,
+  comparisons: "inline" | "deferred" = "inline",
+): Promise<PayoutCalendarMonth[]> {
+  const query = calendarQuery({ monthId, forecastVersion, current, fromDate });
+  if (comparisons === "deferred") query.set("include_comparisons", "false");
   return apiRequest<PayoutCalendarMonth[]>(`/api/payouts/calendar?${query.toString()}`, {
     method: "GET",
     signal,

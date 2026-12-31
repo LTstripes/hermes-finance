@@ -10,6 +10,7 @@ import {
   type WhatIfAssumptions,
   type WhatIfContext,
   type WhatIfResult,
+  resultMatches,
   whatIfRequest,
 } from "../api/brokerStatementWhatIf";
 import { BrokerStatementWhatIfPanel } from "./BrokerStatementWhatIfPanel";
@@ -140,6 +141,33 @@ function result(assumptions: WhatIfAssumptions): WhatIfResult {
     result_fingerprint: "1".repeat(64),
   };
 }
+it("matches the named statement GET to scenario evidence without ignoring financial differences", () => {
+  const position = {
+    instrument_id: 1,
+    isin: "RU000A000000",
+    quantity: "10",
+    market_value_kopecks: "1000000",
+    source_ordinal: 0,
+  };
+  const facts = { ...actual, opening: { ...actual.opening, positions: [position] } };
+  const displayed = {
+    ...facts,
+    opening: { ...facts.opening, positions: [{ ...position, short_name: "Учебная бумага" }] },
+  };
+  const evaluated = result({
+    version: "account_native_what_if_v1",
+    selections: [],
+    schedule_mode: null,
+  });
+  evaluated.actual_result = facts;
+  evaluated.context = { ...context, actual_result: facts };
+  const matches = () =>
+    resultMatches(evaluated, evaluated.context, displayed, evaluated.assumptions);
+  expect(matches()).toBe(true);
+  displayed.opening.positions[0].quantity = "11";
+  expect(matches()).toBe(false);
+});
+
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(whatIfRequest).mockImplementation(
