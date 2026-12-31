@@ -3426,6 +3426,15 @@ incarnation and the explicit investment `SEMANTICS_REVISION`. Unrelated releases
 leave that revision unchanged. Changes to parsing, money classification, payout
 linking, evidence meaning or numeric kernels require semantic review and a
 revision bump; the pinned semantic-module digest is a CI review tripwire.
+
+Version 41 seals `casefolded_ao` in new XML/PDF proofs. For a transfer with
+an unambiguous «в АО …» destination, case no longer changes the direction.
+The posting must be a debit. Earlier proofs replay the grammar they were
+issued with, subject to the same dependency and evidence checks. An outstanding
+older form cannot commit under the new revision. A new explicit XML Save can
+refresh assumed classifications under C7 and retire the corresponding proof.
+Reading does not rewrite prior choices or receipts.
+
 Scoped monotonic classification tokens detect
 ABA/deletion/reinsertion; unrelated later intervals and no-change XML resaves do
 not retire the proof. Legacy unscoped dependency tokens remain conservative.
@@ -7336,6 +7345,11 @@ exclude this promo rule: `купон`, `coupon`, `дивиденд`, `dividend`,
 These exclusions are lexical safeguards, not a general reversal classifier.
 Explicit parsed commission/settlement kinds, cash directions, broker/bank transfers
 and NKD/settlement semantics retain precedence, as does the native coupon candidate.
+For new Money classification, operation «Перевод» with the single-line
+destination «в АО …» ignores case. A non-empty destination with a single
+direction is required. An outgoing movement needs a negative amount.
+Existing manual decisions and previous proof revisions remain separate.
+
 The promo rule precedes generic НДФЛ/commission/tariff text checks, so positive
 gifts mentioning withholding or «без комиссии» remain assumed contributions.
 Zero/negative amounts never use the promo rule; ordinary negative tax/fee rows
@@ -7429,6 +7443,16 @@ contributions/withdrawals, growth and rates remain NULL with `unknown_flow`.
 Financial parser blockers (`unparsed_source_rows`, `unknown_section`, unsupported
 Transfers/UFSR and unclassified position rows) likewise mark the document’s covered
 months and containing totals as unknown, retaining each explicit blocker code.
+
+One narrow exception preserves contributions and withdrawals from a complete
+Money schedule at month, period and segment level. New intakes can record
+`zero_currency_account` in the original-bound manifest outside S1 and the row
+fingerprints. Every unclassified position must be a foreign currency row of
+the same sole native account, with explicit zero opening and closing quantities
+and no conflicting amounts or other evidence gaps. The position blocker still
+prevents valuation, growth and rates, even with overlapping statements. Other
+flow gaps and older intakes without this evidence remain blocked.
+
 Completeness checks cover the whole XML wrapper and every monetary amount leaf,
 including known tags outside supported paths. Duplicate account/ISIN position
 occurrences remain separate source evidence and block endpoint sums with
@@ -15663,6 +15687,15 @@ duplicate rules and known or possible actual attribution still control counting.
 A structurally valid empty response records the successful check without
 retiring earlier events. A material provider or local change during confirmation
 requires another explicit refresh.
+
+The calendar page can request `include_comparisons=false`. The same counted
+rows and amounts then carry a `comparison_key` on eligible coupons and
+dividends. Expanding a row calls `GET /api/payouts/calendar/comparison` with
+`month_id`, `forecast_version`, `current`, the same optional `from_date` and
+that key. In one read snapshot the server checks the selection and recomputes
+the key from the current row before calculating its comparison. A missing or
+changed row invalidates the request (409). A missing month may return 404.
+Default reads and write confirmations retain the full calendar response.
 
 Income planning and the cash-flow ladder explicitly request the same current
 calendar. Default month reports, historical exports, Close and frozen scenarios

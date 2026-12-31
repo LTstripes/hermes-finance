@@ -92,7 +92,8 @@ Finance is desktop/laptop only (Windows, typically 1280–1440 px). Phone layout
 
 Executable workflow definitions in [.github/workflows/ci.yml](../.github/workflows/ci.yml), [scripts/ci_paths.py](../scripts/ci_paths.py), and [backend/tests/_test_taxonomy.py](../backend/tests/_test_taxonomy.py) are the single source of truth for CI jobs, shards, and path filters. Do not duplicate shard lists or timeout tables in documentation.
 
-- Add regressions to existing semantic test files where possible instead of creating `test_rXX_*` files for every issue.
+- Add regressions to existing semantic test files where possible instead of creating `test_rXX_*` files for every issue. Replace obsolete scenarios when the supported journey changes. Keep coverage of previous data formats, closed months, failed writes and recovery.
+- Tests that only need the current empty SQLAlchemy schema can use `empty_database_factory` from `backend/tests/conftest.py`. Each test owns its SQLite file, connection pool and seed data. Exercise schema creation, upgrades and migrations through their actual paths.
 - On CI failure, diagnose the failed node/job and rerun targeted tests first; do not re-run the entire suite blindly after every edit.
 - For month UI changes before push, run `.\scripts\ui_check.ps1` from the repository root. It runs month-related component tests, a CLOSED-month deep link at 1920 px, four desktop month-editor regressions at 1440 px, then builds once before the real-backend Monthly Close edit/reopen flow and two representative broker-source scenarios. The fixtures use synthetic data and project-specific loopback ports; this focused group took about 2 minutes in the Windows checkout used for issue #1347.
 - Select a smaller group when iterating: `.\scripts\ui_check.ps1 -Group unit` runs the related Vitest files; `.\scripts\ui_check.ps1 -Group visual` runs the two targeted desktop visual checks; `.\scripts\ui_check.ps1 -Group broker` builds and runs the two broker-source E2E scenarios; the default `-Group month` runs all focused monthly checks. The runner prints each result, returns nonzero if a check fails, and skips browser E2E when the build fails.
@@ -114,7 +115,7 @@ A separate `Test` environment (`scripts/prepare-preview.ps1`, `scripts/start-loc
 - Fix release/task scope upfront; keep independent tasks parallel on separate branches/worktrees and merge related fixes cleanly.
 - Agree who publishes the candidate. By default the Worker commits and pushes only its assigned task branch and opens a PR to `main` (or an `integration/<package>` staging branch only for interdependent slices that need joint testing). If the Integrator reserves any of these steps, hand off at that boundary. Avoid duplicate PRs.
 - Integrator verifies diff, privacy, contracts, applicable independent review, and required PR checks, then merges to `main`.
-- Only `main` is canonical and releasable. Release publication uses `scripts/prepare_release_version.py X.Y.Z`, requires a green full canonical `main` push CI on the exact release SHA, and follows [OWNER_RUNTIME_OPERATIONS.md](OWNER_RUNTIME_OPERATIONS.md#o3).
+- Only `main` is canonical and releasable. Release publication uses `scripts/prepare_release_version.py X.Y.Z`, requires a green full canonical `main` push CI on the exact release SHA, and follows [OWNER_RUNTIME_OPERATIONS.md](OWNER_RUNTIME_OPERATIONS.md#o3). Link the version notes in [CHANGELOG](../CHANGELOG.md). Keep the update date inside S1 for a release-status-only change.
 - Force-push, destructive reset/rebase, branch/tag deletion, repo settings, and release publication remain Owner/Integrator-controlled.
 
 ### One canonical home per rule
