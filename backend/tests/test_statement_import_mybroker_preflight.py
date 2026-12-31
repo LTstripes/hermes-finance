@@ -1980,6 +1980,10 @@ def test_ao_direction_lost_to_truncation_cannot_issue_a_confirmation(database, m
     "narrative,amount",
     [
         ("В аО Synthetic из  АО Other", "-10.00"),
+        ("В аО Synthetic из ООО Other", "-10.00"),
+        ("В ао Synthetic из Синтетического банка", "-10.00"),
+        ("В АО Synthetic в ПАО Other", "-10.00"),
+        ("В АО Synthetic со счёта 1234567", "-10.00"),
         (" В АО Синтетический банк", "10.00"),
         ("В\u00a0АО Synthetic банк\r\nOther", "-10.00"),
     ],

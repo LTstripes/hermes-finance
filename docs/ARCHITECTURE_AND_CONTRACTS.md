@@ -7347,8 +7347,10 @@ These exclusions are lexical safeguards, not a general reversal classifier.
 Explicit parsed commission/settlement kinds, cash directions, broker/bank transfers
 and NKD/settlement semantics retain precedence, as does the native coupon candidate.
 For new Money classification, operation «Перевод» with the single-line
-destination «в АО …» ignores case and repeated spaces. A non-empty
-destination with a single direction is required. A line break, a competing
+destination «в АО …» ignores case and repeated spaces. The remaining
+destination must contain a letter or digit. Standalone «из», «в», «во»,
+«с», «со», «на» or «внутри брокера» there count as a competing direction,
+regardless of the legal form of the counterparty. A line break, a competing
 direction or a non-negative amount leaves the movement unknown without
 falling back to a bank transfer or promotional gift.
 Existing manual decisions and previous proof revisions remain separate.

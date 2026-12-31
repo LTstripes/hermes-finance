@@ -217,11 +217,15 @@ def default_classification(
         # a line break hidden by normalization or a credit as a withdrawal.
         direction = " ".join(narrative.casefold().split())
         if re.match(r"(?:перевод )?(?:из|в) ", direction) and re.search(r"\bв ао\b", direction):
+            # A second direction is ambiguous regardless of the legal form
+            # or the presence of a bank name. Never infer the other endpoint.
+            destination = direction.removeprefix("в ао ")
             if (
                 op != "перевод"
                 or not direction.startswith("в ао ")
+                or not re.search(r"[^\W_]", destination)
                 or re.search(r"[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]", operation + narrative)
-                or re.search(r"\b(?:(?:из|в) ао|внутри брокера)\b", direction.removeprefix("в ао "))
+                or re.search(r"\b(?:из|в|во|с|со|на|внутри брокера)\b", destination)
                 or Decimal(amount) >= 0
             ):
                 return "unknown"

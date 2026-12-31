@@ -214,7 +214,7 @@ SEMANTIC_MODULES = (
 # A partial investment report must keep the position blocker on period totals.
 SEMANTICS_PIN = (
     "source_investment_semantics_v41",
-    "7849dd6ad0955360ae6a10d1099e036318aebdd2cf3f554ec93edd67fb6cf045",
+    "ecf1165d035930c05cb1316fa94440506bc426eba2009b2ad0fb2f92212ea9a8",
 )
 
 
