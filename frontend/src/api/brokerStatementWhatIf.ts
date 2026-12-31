@@ -115,6 +115,16 @@ export function contextMatches(context: WhatIfContext, actual: BrokerStatementRe
   );
 }
 
+// The statement GET decorates positions with catalogue labels after calculating
+// the evidence fingerprint. The scenario echoes the original, undecorated facts.
+function statementFacts(actual: BrokerStatementReturn) {
+  const endpoint = (value: BrokerStatementReturn["opening"]) => ({
+    ...value,
+    positions: value.positions.map(({ short_name: _label, ...facts }) => facts),
+  });
+  return { ...actual, opening: endpoint(actual.opening), closing: endpoint(actual.closing) };
+}
+
 export function resultMatches(
   result: WhatIfResult,
   context: WhatIfContext,
@@ -133,7 +143,7 @@ export function resultMatches(
     result.t0 === context.t0 &&
     result.t1 === context.t1 &&
     result.actual_result.material_fingerprint === actual.material_fingerprint &&
-    JSON.stringify(result.actual_result) === JSON.stringify(actual) &&
+    JSON.stringify(result.actual_result) === JSON.stringify(statementFacts(actual)) &&
     result.context_fingerprint === context.context_fingerprint &&
     result.context.context_fingerprint === context.context_fingerprint &&
     contextMatches(result.context, actual) &&

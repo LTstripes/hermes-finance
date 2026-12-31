@@ -387,6 +387,14 @@ export default function UiV2ReturnsPage() {
           ]}
         />
         {query.isFetching && !data && <UiV2Skeleton label="Загружаем доходность…" expectedTime />}
+        {invalidated && !query.isFetching && !query.isError && (
+          <p role="status">
+            Данные изменились.{" "}
+            <button type="button" onClick={() => void query.refetch()}>
+              Обновить показатели
+            </button>
+          </p>
+        )}
         {query.isError && (
           <p role="alert">
             Не удалось загрузить доходность.{" "}

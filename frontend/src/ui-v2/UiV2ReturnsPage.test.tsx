@@ -1081,12 +1081,16 @@ test("uninvalidated cached overview stays visible during a read and disappears o
   expect(screen.queryByRole("table")).toBeNull();
 });
 
-test("a notified saved write retires the cached overview before another navigation", async () => {
-  install();
+test("a saved write retires the table and offers a fresh read when the writer has no readback", async () => {
+  const calls = install();
   setup();
   await screen.findByRole("table");
   act(() => notifyApiWrite("/api/accounts/1", "PATCH"));
-  await waitFor(() => expect(screen.queryByRole("table")).toBeNull());
+  const refresh = await screen.findByRole("button", { name: "Обновить показатели" });
+  expect(screen.queryByRole("table")).toBeNull();
+  fireEvent.click(refresh);
+  await screen.findByRole("table");
+  expect(calls.filter((path) => path.startsWith("/api/returns/overall"))).toHaveLength(2);
 });
 
 test("clicking table headings keeps account rows with their instrument and preserves back context", async () => {
