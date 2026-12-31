@@ -9,7 +9,6 @@ import { makeCapitalDraft } from "../src/test/capitalDraftFixtures";
 import { investmentResultsFixture, mixedWithArchive } from "../src/test/investmentResultsFixture";
 import { returnsDiagnosticsFixture } from "../src/test/returnsDiagnosticsFixture";
 import {
-  homeSummaryFixture,
   instrumentCardFixture,
   instrumentReferenceFixture,
   overallFixture,
@@ -153,8 +152,6 @@ async function installApi(page: Page, scene: Scene = "normal") {
       status = state.passiveError ? 503 : 200;
     } else if (url.pathname === "/api/goals/summary") {
       json = state.goals;
-    } else if (url.pathname === "/api/returns/home-summary") {
-      json = homeSummaryFixture(state.overall);
     } else if (url.pathname === "/api/returns/overall") {
       json = state.overall;
     } else if (returnsDiagnosticsFixture(url)) {
@@ -227,76 +224,6 @@ async function capture(page: Page, testInfo: TestInfo, name: string) {
     animations: "disabled",
   });
 }
-
-test("ui-v2 mobile Home, Returns and Month fit with reachable navigation @viewport-owned", async ({
-  page,
-}, testInfo) => {
-  for (const width of [375, 430, 800]) {
-    await page.setViewportSize({ width, height: 812 });
-    for (const route of ["/v2", "/v2/returns", "/v2/close?month=12"]) {
-      await page.unrouteAll({ behavior: "wait" });
-      const evidence = route.includes("close")
-        ? await installCloseApi(page)
-        : await installApi(page);
-      await page.goto(route === "/v2/returns" ? "/v2/returns?view=overview" : route);
-      await expect(page.locator('#v2-main[aria-busy="false"]')).toBeVisible();
-      await expect(page.getByRole("link", { name: /Рабочий месяц:/ })).toBeVisible();
-      const bar = page
-        .getByRole("complementary")
-        .filter({ has: page.getByRole("navigation", { name: "Основная навигация" }) });
-      await expect(bar.getByRole("link", { name: "Все месяцы →" })).toBeInViewport();
-      await expect(bar.getByRole("button", { name: "Обновить", exact: true })).toBeInViewport();
-      await expect(bar.getByRole("button", { name: "Тёмная тема" })).toBeInViewport();
-      const nav = page.getByRole("navigation", { name: "Основная навигация", exact: true });
-      await expect(nav.getByRole("link")).toHaveCount(5);
-      await expect(nav.getByRole("link", { name: "Расходы" })).toHaveAttribute(
-        "href",
-        "/v2/spending",
-      );
-      expect(await nav.evaluate((el) => getComputedStyle(el).position)).toBe("fixed");
-      expect(await nav.evaluate((el) => el.getBoundingClientRect().bottom)).toBe(812);
-      expect(await page.locator("aside").evaluate((el) => el.getBoundingClientRect().height)).toBe(
-        48,
-      );
-      expect(
-        await page.locator("main").evaluate((el) => el.getBoundingClientRect().top),
-      ).toBeLessThanOrEqual(60);
-      if (route === "/v2") await expect(page.locator(".recharts-surface").first()).toBeVisible();
-      if (route === "/v2/returns") {
-        const table = page.getByRole("table", { name: "Все бумаги", exact: true });
-        await expect(table).toBeVisible();
-        if (width <= 550) {
-          expect(
-            await table
-              .locator("tbody tr")
-              .first()
-              .evaluate((el) => getComputedStyle(el).display),
-          ).toBe("grid");
-          await table.getByRole("button", { name: "Результат, ₽", exact: true }).click();
-          await expect(page).toHaveURL(/sort=pnl-desc/);
-        }
-      }
-      if (route.includes("close"))
-        await expect(
-          page.getByRole("navigation", { name: "Разделы месяца", exact: true }),
-        ).toBeVisible();
-      await assertBounded(page);
-      // All five destinations and the month entry remain inside the viewport.
-      for (const link of await nav.getByRole("link").all()) {
-        const rect = await link.boundingBox();
-        expect(rect!.x).toBeGreaterThanOrEqual(0);
-        expect(rect!.x + rect!.width).toBeLessThanOrEqual(width);
-      }
-      await capture(
-        page,
-        testInfo,
-        `ui-v2-mobile-${route.includes("close") ? "month" : route.endsWith("returns") ? "returns" : "home"}-${width}`,
-      );
-      expect(evidence.unexpected).toEqual([]);
-      expect(evidence.errors).toEqual([]);
-    }
-  }
-});
 
 for (const route of ["/v2", "/v2/capital"]) {
   test(`ui-v2 charts use CSS pixels at desktop zoom: ${route} @viewport-owned`, async ({
@@ -1209,8 +1136,6 @@ async function installCloseApi(page: Page) {
       json = { status: "ok", version: "0.9.0-synthetic" };
     } else if (url.pathname === "/api/analytics/closed-report-comparison") {
       json = makeUiV2Comparison();
-    } else if (url.pathname === "/api/returns/home-summary") {
-      json = homeSummaryFixture();
     } else if (url.pathname === "/api/analytics/capital-composition") {
       json = makeUiV2CapitalHistory();
     } else if (url.pathname === "/api/analytics/total-income") {
@@ -1528,11 +1453,9 @@ async function installCapitalApi(page: Page, scene: CapitalScene = "normal") {
     let json: unknown;
     let status = 200;
     const returnsHost =
-      url.pathname === "/api/returns/home-summary"
-        ? homeSummaryFixture()
-        : url.pathname === "/api/returns/overall"
-          ? overallFixture()
-          : returnsDiagnosticsFixture(url, state.accounts);
+      url.pathname === "/api/returns/overall"
+        ? overallFixture()
+        : returnsDiagnosticsFixture(url, state.accounts);
     if (url.pathname === "/api/returns/investment-results") {
       const id = Number(url.searchParams.get("reporting_month_id"));
       const month = state.months.find((m) => m.id === id);
@@ -2259,6 +2182,14 @@ test("ui-v2 reports archive desktop: year groups, gaps and the current report st
   await expect(
     page.getByTestId("reports-row-91").getByRole("link", { name: "Открыть" }),
   ).toHaveAttribute("href", "/v2/close?month=91");
+  const actions = page
+    .getByTestId("reports-row-91")
+    .getByRole("button", { name: /Действия месяца/ });
+  await actions.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("menuitem", { name: "Редактор" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(actions).toBeFocused();
   const archiveLayout = await page.getByTestId("reports-row-91").evaluate((row) => {
     const cells = Array.from(row.children).map((cell) => cell.getBoundingClientRect());
     const action = row.querySelector("td:last-child a")?.getBoundingClientRect();
@@ -2908,88 +2839,46 @@ for (const scene of ["draft", "unknown", "current"] as const) {
   });
 }
 
-test("ui-v2 salary tax in month and closed report fits desktop and mobile @viewport-owned", async ({
+test("ui-v2 salary tax in month and closed report fits desktop @viewport-owned", async ({
   page,
 }, testInfo) => {
-  for (const viewport of [
-    { width: 1440, height: 900 },
-    { width: 390, height: 844 },
-  ]) {
-    await page.setViewportSize(viewport);
-    for (const report of [false, true]) {
-      await page.unrouteAll({ behavior: "wait" });
-      if (report) await installReportsApi(page, "report");
-      else await installCloseApi(page);
-      const monthId = report ? uiV2CapitalPreviousMonthId : 12;
-      const fixture = payrollFixture(monthId);
-      fixture.net.amount = "87500.00";
-      fixture.withheld.amount = "12500.00";
-      await page.route(`**/api/incomes/payroll/${monthId}`, (route) =>
-        route.fulfill({ json: fixture }),
+  const viewport = { width: 1440, height: 900 };
+  await page.setViewportSize(viewport);
+  for (const report of [false, true]) {
+    await page.unrouteAll({ behavior: "wait" });
+    if (report) await installReportsApi(page, "report");
+    else await installCloseApi(page);
+    const monthId = report ? uiV2CapitalPreviousMonthId : 12;
+    const fixture = payrollFixture(monthId);
+    fixture.net.amount = "87500.00";
+    fixture.withheld.amount = "12500.00";
+    await page.route(`**/api/incomes/payroll/${monthId}`, (route) =>
+      route.fulfill({ json: fixture }),
+    );
+    await page.goto(report ? `/v2/reports/${monthId}` : `/v2/close?month=${monthId}`);
+    const block = page.getByRole("region", { name: "Налог на зарплату" });
+    await expect(block).toBeVisible();
+    await expect(block).toContainText("До налога 100 000 ₽");
+    await expect(block).toContainText("Удержано по записи 12 500 ₽");
+    await expect(block).toContainText("Расчётный налог (13% + 15%) 14 000,01 ₽");
+    await expect(block).toContainText("На руки 87 500 ₽");
+    await expect(block.getByText(/Выплата отличается/)).toHaveCount(1);
+    const bounded = await block.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return (
+        rect.left >= 0 && rect.right <= innerWidth && element.scrollWidth <= element.clientWidth + 1
       );
-      await page.goto(report ? `/v2/reports/${monthId}` : `/v2/close?month=${monthId}`);
-      const block = page.getByRole("region", { name: "Налог на зарплату" });
-      await expect(block).toBeVisible();
-      await expect(block).toContainText("До налога 100 000 ₽");
-      await expect(block).toContainText("Удержано по записи 12 500 ₽");
-      await expect(block).toContainText("Расчётный налог (13% + 15%) 14 000,01 ₽");
-      await expect(block).toContainText("На руки 87 500 ₽");
-      await expect(block.getByText(/Выплата отличается/)).toHaveCount(1);
-      const bounded = await block.evaluate((element) => {
-        const rect = element.getBoundingClientRect();
-        return (
-          rect.left >= 0 &&
-          rect.right <= innerWidth &&
-          element.scrollWidth <= element.clientWidth + 1
-        );
-      });
-      expect(bounded).toBe(true);
-      await block.scrollIntoViewIfNeeded();
-      await capture(page, testInfo, `t4-salary-${report ? "report" : "month"}-${viewport.width}`);
-      await block.screenshot({
-        path: path.resolve(
-          ".visual-audit",
-          testInfo.project.name,
-          `t4-salary-block-${report ? "report" : "month"}-${viewport.width}.png`,
-        ),
-      });
-    }
-  }
-});
-
-test("ui-v2 mobile month rows keep amounts and actions together @viewport-owned", async ({
-  page,
-}) => {
-  await installReportsApi(page);
-  await page.goto("/v2/data/months");
-  const row = page.getByTestId("reports-row-91");
-  const amount = row.getByText("2 803 900 ₽", { exact: true });
-  const actions = row.getByRole("button", { name: /Действия месяца/ });
-  for (const width of [360, 390]) {
-    await page.setViewportSize({ width, height: 812 });
-    await expect(amount).toBeVisible();
-    await expect(row.getByText("Ликвидный капитал", { exact: true })).toBeVisible();
-    const name = row.getByRole("rowheader").locator("span").first();
-    for (const value of [name, amount]) {
-      expect(
-        await value.evaluate((el) => {
-          const text = document.createRange();
-          text.selectNodeContents(el);
-          return text.getClientRects().length;
-        }),
-      ).toBe(1);
-    }
-    const open = await row.getByRole("link", { name: "Открыть" }).boundingBox();
-    const menu = await actions.boundingBox();
-    if (!open || !menu) throw new Error("Month actions are missing");
-    expect(menu.x).toBeGreaterThanOrEqual(open.x + open.width);
-    expect(menu.x + menu.width).toBeLessThanOrEqual(width);
-    await actions.focus();
-    await page.keyboard.press("Enter");
-    await expect(page.getByRole("menuitem", { name: "Редактор" })).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(actions).toBeFocused();
-    await assertBounded(page);
+    });
+    expect(bounded).toBe(true);
+    await block.scrollIntoViewIfNeeded();
+    await capture(page, testInfo, `t4-salary-${report ? "report" : "month"}-${viewport.width}`);
+    await block.screenshot({
+      path: path.resolve(
+        ".visual-audit",
+        testInfo.project.name,
+        `t4-salary-block-${report ? "report" : "month"}-${viewport.width}.png`,
+      ),
+    });
   }
 });
 

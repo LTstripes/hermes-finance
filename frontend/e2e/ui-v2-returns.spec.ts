@@ -13,26 +13,15 @@ import {
   may,
   overviewFixture,
 } from "../src/ui-v2/returns/fixtures";
-import { displayWhole } from "../src/ui-v2/returns/model";
 import {
-  homeSummaryFixture,
   instrumentCardFixture,
   instrumentReferenceFixture,
   overallFixture,
 } from "../src/ui-v2/returns/overallFixtures";
 import { fulfillMonthPlate, syntheticApiResponse } from "./visual-fixtures";
 
-async function fulfillReturnsNeighbour(
-  route: Route,
-  overall = overallFixture(),
-  homeSummary = homeSummaryFixture(overall),
-) {
+async function fulfillReturnsNeighbour(route: Route) {
   const url = new URL(route.request().url());
-  if (url.pathname === "/api/returns/home-summary") {
-    expect(route.request().method()).toBe("GET");
-    await route.fulfill({ json: homeSummary });
-    return true;
-  }
   if (url.pathname === "/api/returns/context") {
     expect(route.request().method()).toBe("GET");
     await route.fulfill({ json: contextFixture });
@@ -631,9 +620,12 @@ test("ui-v2 returns leaders: long names and exact amounts stay aligned @viewport
     name,
     accounts: [{ ...original.accounts[0], pnl: { ...original.accounts[0].pnl, value } }],
   }));
-  const earlySummary = homeSummaryFixture(body);
-  earlySummary.result.amount = { ...earlySummary.result.amount, value: "5000" };
   const calls: string[] = [];
+  // The development StrictMode mount can abort a GET before its response.
+  let completedOverviews = 0;
+  page.on("requestfinished", (request) => {
+    if (new URL(request.url()).pathname === "/api/returns/overall") completedOverviews++;
+  });
   let releaseOverview!: () => void;
   let overviewReleased = false;
   const overviewGate = new Promise<void>((resolve) => {
@@ -649,7 +641,7 @@ test("ui-v2 returns leaders: long names and exact amounts stay aligned @viewport
       const request = route.request();
       calls.push(`${request.method()} ${new URL(request.url()).pathname}`);
       expect(request.method()).toBe("GET");
-      if (await fulfillReturnsNeighbour(route, body, earlySummary)) return;
+      if (await fulfillReturnsNeighbour(route)) return;
       expect(new URL(request.url()).pathname).toBe("/api/returns/overall");
       if (!overviewReleased) await overviewGate;
       await route.fulfill({ json: body });
@@ -659,10 +651,8 @@ test("ui-v2 returns leaders: long names and exact amounts stay aligned @viewport
     await page.setViewportSize({ width, height: 1000 });
     await page.goto("/v2/returns?view=overview");
     if (width === 1440) {
-      const result = page.getByRole("region", { name: "Результат" });
-      await expect(result.locator("strong")).toHaveText(
-        displayWhole(earlySummary.result.amount, true),
-      );
+      await expect(page.getByRole("status", { name: "Загружаем доходность…" })).toBeVisible();
+      await expect(page.getByRole("region", { name: "Результат" })).toHaveCount(0);
       await expect(page.getByRole("table")).toHaveCount(0);
       releaseOverview();
     }
@@ -719,11 +709,10 @@ test("ui-v2 returns leaders: long names and exact amounts stay aligned @viewport
   }));
   expect(widths.list).toBeGreaterThan(widths.panel * 0.9);
   await single.screenshot({ path: testInfo.outputPath("returns-leaders-single-1440.png") });
-  expect(calls.length).toBeGreaterThanOrEqual(3);
+  expect(completedOverviews).toBe(3);
   expect(
     calls.every((call) =>
       [
-        "GET /api/returns/home-summary",
         "GET /api/returns/overall",
         "GET /api/returns/context",
         "GET /api/returns/overview",

@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { getContext, getOverview } from "./model";
-import { getOverall } from "./overall";
+import { overviewQuery } from "./overall";
 
 /** Warm the neighbouring tab only after the current screen has useful data. */
 export function useReturnsPrefetch(current: "overall" | "account", ready: boolean) {
@@ -12,11 +12,7 @@ export function useReturnsPrefetch(current: "overall" | "account", ready: boolea
     const warm = async () => {
       if (stopped || client.isFetching() || client.isMutating()) return;
       if (current === "account") {
-        await client.prefetchQuery({
-          queryKey: ["returns", "overall", "summaries"],
-          queryFn: ({ signal }) => getOverall(signal, true),
-          staleTime: 5 * 60 * 1000,
-        });
+        await client.prefetchQuery(overviewQuery);
         return;
       }
       const context = await client.fetchQuery({

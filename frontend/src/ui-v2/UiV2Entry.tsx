@@ -1,5 +1,5 @@
-import { Component, lazy, type ReactNode, Suspense, useLayoutEffect } from "react";
-import { QueryObserver, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Component, lazy, type ReactNode, Suspense } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { incomeMonths, incomeOverview, incomeTotal } from "./incomeQueries";
 import { payoutSelection } from "./payoutPeriod";
 import { latestClosedMonth } from "./monthSelection";
@@ -10,9 +10,6 @@ import { readDisplayNames } from "./returns/dashboard";
 import { instrumentCardQuery } from "./returns/cards";
 import { usePortfolioRead } from "./portfolio/usePortfolioRead";
 import { useAnalysisRead } from "./spending/useAnalysisRead";
-import { getHomeSummary } from "./returns/homeSummary";
-import { headlineKey, isUnfilteredOverviewParams, overviewQuery } from "./returns/overall";
-import { useReturnsInvalidated } from "./returns/useReturnsInvalidated";
 
 import { UiV2Shell } from "./UiV2Shell";
 import { UiV2Skeleton } from "./UiV2StateBlocks";
@@ -171,46 +168,6 @@ export function UiV2ReturnsEntry() {
       next.set("back", params.has("capital_account") ? "/v2/capital" : "/v2/returns");
     return <Navigate replace to={`/v2/returns/instrument/${isin}?${next}${location.hash}`} />;
   }
-  return <ReturnsOverviewEntry unfiltered={isUnfilteredOverviewParams(params)} />;
-}
-
-function ReturnsOverviewEntry({ unfiltered }: { unfiltered: boolean }) {
-  const client = useQueryClient();
-  const invalidated = useReturnsInvalidated(headlineKey);
-  const overviewInvalidated = useReturnsInvalidated(overviewQuery.queryKey);
-  const needsHeadline =
-    unfiltered &&
-    (overviewInvalidated || !client.getQueryData(overviewQuery.queryKey)) &&
-    (!client.getQueryData(headlineKey) || invalidated);
-  // Subscribe before Home's passive cleanup can abort the same pending GET.
-  // The page consumes the result when its chunk loads. Leaving still cancels it.
-  useLayoutEffect(() => {
-    if (!needsHeadline) return;
-    const observer = new QueryObserver(client, {
-      queryKey: headlineKey,
-      queryFn: ({ signal }) => getHomeSummary(signal),
-      staleTime: 5 * 60 * 1000,
-    });
-    const unsubscribe = observer.subscribe(() => {});
-    // Direct invalidation may have no refetch. Retire only a read that was
-    // already pending at invalidation, before Refresh can start a new GET.
-    const stopInvalidation = client.getQueryCache().subscribe((event) => {
-      if (
-        event.type !== "updated" ||
-        event.action.type !== "invalidate" ||
-        event.query !== observer.getCurrentQuery() ||
-        event.query.state.fetchStatus === "idle"
-      )
-        return;
-      const selection = { queryKey: headlineKey, exact: true };
-      void client.cancelQueries(selection);
-      void client.invalidateQueries(selection);
-    });
-    return () => {
-      stopInvalidation();
-      unsubscribe();
-    };
-  }, [client, needsHeadline]);
   return (
     <SuspenseFrame>
       <UiV2ReturnsPage />

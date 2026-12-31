@@ -4,7 +4,7 @@ import type { InvestmentAssetClass, InvestmentMonths } from "../src/api/investme
 import { investmentResultsFixture } from "../src/test/investmentResultsFixture";
 import { totalIncomeFixture } from "../src/test/totalIncomeFixture";
 import type { Route } from "@playwright/test";
-import { homeSummaryFixture, overallFixture } from "../src/ui-v2/returns/overallFixtures";
+import { overallFixture } from "../src/ui-v2/returns/overallFixtures";
 
 import { makeUiV2ProviderCapabilities } from "../src/test/uiV2DataFixtures";
 import { makeUiV2Comparison, makeUiV2PassiveHistory } from "../src/test/uiV2Fixtures";
@@ -625,8 +625,6 @@ export function syntheticApiResponse(
       }),
     };
   }
-  if (path === "/api/returns/home-summary" && method === "GET")
-    return { json: homeSummaryFixture() };
   if (path === "/api/returns/overall" && method === "GET") return { json: overallFixture() };
   if (path === "/api/health") return { json: { status: "ok", version: "0.7.0-synthetic" } };
 

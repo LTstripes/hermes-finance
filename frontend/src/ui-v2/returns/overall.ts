@@ -189,11 +189,6 @@ export const overviewQuery = queryOptions({
   staleTime: 5 * 60 * 1000,
 });
 
-export const headlineKey = ["returns", "home-summary"];
-
-export function isUnfilteredOverviewParams(params: URLSearchParams) {
-  return params.size === 0 || (params.size === 1 && params.get("view") === "overview");
-}
 export function accountHref(scope: string, period: Period | null) {
   const params = new URLSearchParams({ scope });
   if (period) {

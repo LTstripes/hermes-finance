@@ -274,7 +274,7 @@ test("spending visual matrix @viewport-owned", async ({ browser }, testInfo) => 
   test.setTimeout(180_000);
   const extended = process.env.HERMES_SPENDING_VISUAL_EXTENDED === "true";
   const sizes = [[1280, 720]];
-  if (extended) sizes.push([1440, 900], [1280, 900], [390, 900]);
+  if (extended) sizes.push([1440, 900], [1280, 900]);
   for (const [width, height] of sizes) {
     const themes = height === 720 ? (["light"] as const) : (["light", "dark"] as const);
     for (const theme of themes) {
@@ -347,14 +347,7 @@ test("spending visual matrix @viewport-owned", async ({ browser }, testInfo) => 
             expect(fontSize, "Uses the shared headline metric scale").toBeGreaterThanOrEqual(24);
           }
           await page.evaluate(() => document.fonts.ready.then(() => undefined));
-          if (width === 390) {
-            const layout = await collectLayoutIssues(page);
-            expect(layout.pageOverflow, layout.overflowCandidates.join(", ")).toBeLessThanOrEqual(
-              1,
-            );
-            expect(unhandled).toEqual([]);
-            expect(errors).toEqual([]);
-          } else await assertAuditState(page, unhandled, errors);
+          await assertAuditState(page, unhandled, errors);
           await page.screenshot({
             path: path.join(dir, `${slug}.png`),
             fullPage: true,

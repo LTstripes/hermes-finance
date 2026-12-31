@@ -1592,12 +1592,11 @@ it("keeps manual acceptance unconfirmed after a failed source GET and retries wi
   expect(screen.getAllByText(/Данные не обновлены/).length).toBeGreaterThan(0);
   fireEvent.click(within(files).getByRole("button", { name: "Повторить" }));
 
-  // The GET starts before React renders the missing-source result.
-  await waitFor(() => {
-    expect(api.read).toHaveBeenCalledTimes(3);
-    expect(screen.getAllByText(/Данные не обновлены/).length).toBeGreaterThan(0);
-    expect(within(files).getByRole("button", { name: "Повторить" })).toBeEnabled();
-  });
+  // The previous error already has a Retry button. Wait for the new, empty
+  // snapshot before retrying so a click cannot join the still-pending GET.
+  expect(await screen.findByText(/отсутствует в повторном чтении источников/)).toBeVisible();
+  expect(api.read).toHaveBeenCalledTimes(3);
+  expect(within(files).getByText(/Данные не обновлены/)).toBeVisible();
   fireEvent.click(within(files).getByRole("button", { name: "Повторить" }));
 
   await waitFor(() => expect(api.read).toHaveBeenCalledTimes(4));
