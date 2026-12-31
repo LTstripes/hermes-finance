@@ -415,7 +415,10 @@ def test_confirmed_gift_and_separate_charges_use_only_bound_postings(database):
     _accept_money(client, source, raw, confirmed=True)
     before = snapshot(database)
     plan = dict(
-        source_account=NAMES[0], source_sha256=view["document_sha256"], intake_id=view["id"]
+        source_account=NAMES[0],
+        source_sha256=view["document_sha256"],
+        intake_id=view["id"],
+        native={"casefolded_ao": True},
     )
     interval = _proof(0, 100000, 103000, (23, 3000))["interval"]
     with database.session_factory() as session, source_read_snapshot(session):

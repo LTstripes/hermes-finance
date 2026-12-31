@@ -3427,9 +3427,10 @@ leave that revision unchanged. Changes to parsing, money classification, payout
 linking, evidence meaning or numeric kernels require semantic review and a
 revision bump; the pinned semantic-module digest is a CI review tripwire.
 
-Version 41 seals `casefolded_ao` in new XML/PDF proofs. For a transfer with
-an unambiguous «в АО …» destination, case no longer changes the direction.
-The posting must be a debit. Earlier proofs replay the grammar they were
+Version 41 seals `casefolded_ao` in new XML/PDF proofs. Classifications read
+from the original and the stored Money rows must match before applying
+separately reviewed gift evidence. A mismatch prevents confirmation with
+`investment_proof_classification_conflict`. Earlier proofs replay the grammar they were
 issued with, subject to the same dependency and evidence checks. An outstanding
 older form cannot commit under the new revision. A new explicit XML Save can
 refresh assumed classifications under C7 and retire the corresponding proof.
@@ -7346,8 +7347,10 @@ These exclusions are lexical safeguards, not a general reversal classifier.
 Explicit parsed commission/settlement kinds, cash directions, broker/bank transfers
 and NKD/settlement semantics retain precedence, as does the native coupon candidate.
 For new Money classification, operation «Перевод» with the single-line
-destination «в АО …» ignores case. A non-empty destination with a single
-direction is required. An outgoing movement needs a negative amount.
+destination «в АО …» ignores case and repeated spaces. A non-empty
+destination with a single direction is required. A line break, a competing
+direction or a non-negative amount leaves the movement unknown without
+falling back to a bank transfer or promotional gift.
 Existing manual decisions and previous proof revisions remain separate.
 
 The promo rule precedes generic НДФЛ/commission/tariff text checks, so positive

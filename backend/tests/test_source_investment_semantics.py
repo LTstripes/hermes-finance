@@ -211,9 +211,10 @@ SEMANTIC_MODULES = (
 # New confirmations require identical Money labels before and after text bounding.
 # Exact older proofs use their former grammar. The intake-only zero currency
 # fact preserves external Money totals without changing custody or S1 facts.
+# A partial investment report must keep the position blocker on period totals.
 SEMANTICS_PIN = (
     "source_investment_semantics_v41",
-    "c9cbb083499466e68d9d06dc1ef08a558d2a717fee8f506797a70b604701e5c8",
+    "7849dd6ad0955360ae6a10d1099e036318aebdd2cf3f554ec93edd67fb6cf045",
 )
 
 
