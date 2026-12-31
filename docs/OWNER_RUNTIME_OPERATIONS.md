@@ -506,9 +506,12 @@ Use the prepared checkout's Windows PowerShell launcher:
 
 ```powershell
 powershell.exe -NoProfile -File scripts/start-instrument-uat.ps1 -Manifest <absolute-local-manifest>
+```
 
 <a id="o2-instrument_uat_runtime-1-bounded-readiness--cleanup-probe-instead-of-an-interactive-session"></a>
-#### Bounded readiness + cleanup probe instead of an interactive session:
+#### Bounded readiness and cleanup probe
+
+```powershell
 powershell.exe -NoProfile -File scripts/start-instrument-uat.ps1 -Manifest <absolute-local-manifest> -ExitAfterReady
 ```
 

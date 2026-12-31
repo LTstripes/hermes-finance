@@ -17440,20 +17440,18 @@ only evaluate candidates with sale, redemption or REPO evidence. They use
 the full movement and empty-position checks. Account reconciliation keeps
 the full evidence set.
 
-`GET /api/returns/home-summary` returns the existing Home known subtotal,
-positive/negative/zero/unknown counts and at most three leaders on each side.
-Home requests this summary once the primary widgets settle and the returns
-section approaches the viewport.
-Direct and filtered visits to Returns request the detailed overview. When
-arriving from Home without a current overview, the unfiltered route can reuse
-the Home summary already available or in flight. Invalidated figures require a
-fresh read. Both views retain the partial-coverage marker.
-It uses the same clean amounts, account conflict and equal-period rules, but
-does not request position percentages, FIFO decomposition or purchase details.
-Unequal periods suppress ranking; partial and unknown results do not become
-complete results. Existing GET response contracts remain unchanged. Frontend
-write invalidation covers the summary and cancels inactive neighbour prefetches.
+`GET /api/returns/home-summary` remains available for compatibility. It returns
+the known securities subtotal, positive/negative/zero/unknown counts and at
+most three leaders on each side. It uses the same clean amounts, account
+conflict and equal-period rules without requesting position percentages,
+FIFO decomposition or purchase details. Unequal periods suppress ranking.
 
+Home now reads `investment-results`. The accounts tab uses one
+`GET /api/returns/overall?include_instrument_summaries=true` projection for
+both figures and rows. Direct entry, account filters and prefetch from the
+monthly tab share the same query key. A write retires cached figures and
+cancels pending reads. Refresh and retry load the detailed projection without
+a preliminary subtotal. Partial and unknown results keep their coverage.
 
 ### Сверка выписок и границы выбранного портфеля (#1431, #1432)
 

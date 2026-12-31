@@ -12,9 +12,9 @@ manual actions and little maintenance. This is research, not feature acceptance,
 a new task queue or a report of local/Owner UAT.
 
 **Placement and reuse boundary.** This dated research moved here from
-[D3](../DEVELOPMENT.md#reference-projects-and-reuse), which keeps the current reuse
-rule; P and C retain all product and financial
-contracts, and S remains the changing status book. No sixth book, dependency,
+[the earlier D3 section](https://github.com/LTstripes/hermes-finance/blob/b343b52cf56e0bad5d296c665ff76122ac73d2c8/docs/DEVELOPMENT.md#reference-projects-and-reuse).
+P and C retain all product and financial contracts, and S remains the changing
+status book. No sixth book, dependency,
 copied code, financial formula change or new authority is introduced. For every
 reference here the present disposition is **concepts, interface observations and
 independently authored synthetic cases only**. Even MIT code would need a later
