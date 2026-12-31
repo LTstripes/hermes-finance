@@ -1137,6 +1137,13 @@ def _read_monthly_returns(
         )
         if interval is not None and interval["modified_dietz"]["value"] is None:
             reasons = tuple(dict.fromkeys((*reasons, *interval["modified_dietz"]["reason_codes"])))
+        # A partial XML/PDF proof can supply both endpoints while still
+        # withholding P&L. Preserve the position blocker for period and
+        # segment calculations until the proof establishes the result.
+        if row.result.closing_date.replace(day=1) in unclassified_position_months and (
+            interval is None or interval["pnl"]["value"] is None
+        ):
+            reasons = tuple(dict.fromkeys((*reasons, "position_row_unclassified")))
         changed = replace(
             row.result,
             opening_kopecks=amount("opening_kopecks"),

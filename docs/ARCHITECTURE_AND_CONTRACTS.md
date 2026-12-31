@@ -7449,9 +7449,11 @@ Money schedule at month, period and segment level. New intakes can record
 `zero_currency_account` in the original-bound manifest outside S1 and the row
 fingerprints. Every unclassified position must be a foreign currency row of
 the same sole native account, with explicit zero opening and closing quantities
-and no conflicting amounts or other evidence gaps. The position blocker still
-prevents valuation, growth and rates, even with overlapping statements. Other
-flow gaps and older intakes without this evidence remain blocked.
+and no conflicting amounts or other evidence gaps. This exception supplies
+neither valuations nor rates. An overlapping clean XML can supply endpoint
+values but cannot by itself unblock growth or rates. A separately confirmed
+XML/PDF report retains its existing precedence. Other flow gaps and older
+intakes without this evidence remain blocked.
 
 Completeness checks cover the whole XML wrapper and every monetary amount leaf,
 including known tags outside supported paths. Duplicate account/ISIN position

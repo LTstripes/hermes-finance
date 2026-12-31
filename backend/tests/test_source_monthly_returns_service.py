@@ -2012,6 +2012,48 @@ def test_bank_outgoing_and_coupon_are_not_double_counted(db):
     }
 
 
+@pytest.mark.parametrize("unresolved", [True, False])
+def test_zero_currency_does_not_upgrade_an_incomplete_investment_report(
+    db, monkeypatch, unresolved
+):
+    from test_statement_import_mybroker_preflight import investment_original, save_semantics_proof
+
+    root = ET.fromstring(investment_original())
+    ET.SubElement(
+        root.find(".//{MyBroker}Details_Collection"),
+        "{MyBroker}Details",
+        acc_code=ACCOUNT,
+        active_type="Валюта",
+        active_name="USD",
+        income_rest="0",
+        real_rest="0",
+    )
+    if unresolved:
+        root.find("{MyBroker}Trades3").text = "unresolved"
+    reports = save_semantics_proof(
+        db,
+        monkeypatch,
+        source_investment_proofs.SEMANTICS_REVISION,
+        "zero-currency-investment",
+        raw=ET.tostring(root, encoding="utf-8"),
+    )
+    interval = reports[0]["interval"]
+    result = read(db)
+    assert len(result.segments) == 1
+    assert len(result.months) == 1
+    if unresolved:
+        assert interval["pnl"]["value"] is None
+        assert result.months[0].result.growth_kopecks is None
+        for period in (result.period, *result.segments):
+            assert period.growth_kopecks is period.chained_return is None
+            assert period.xirr_period_return is period.xirr_annualized_return is None
+            assert "position_row_unclassified" in period.growth_reason_codes
+    else:
+        assert interval["pnl"]["value"] == "9000"
+        assert result.months[0].result.growth_kopecks == 9000
+        assert result.period.growth_kopecks == result.segments[0].growth_kopecks == 9000
+
+
 def _currency_xml(*rows, **kwargs):
     root = ET.fromstring(provisional_xml(**kwargs))
     positions = root.find(".//{MyBroker}Details_Collection")
