@@ -15,11 +15,10 @@ from sqlalchemy import select
 from test_spending_diary import MONTH, bank_row, csv_file, md_file, named_upload, upload
 
 from hermes_finance.api.analytics import _delta_pct
-from hermes_finance.database import create_database
 from hermes_finance.domain.portfolio_source_coverage import PortfolioSourceCoverage
 from hermes_finance.domain.values import RubleAmount
 from hermes_finance.main import create_app
-from hermes_finance.persistence import Base, CashBalance, PositionSnapshot
+from hermes_finance.persistence import CashBalance, PositionSnapshot
 from hermes_finance.services import capital_composition as capital_composition_service
 from hermes_finance.services import spending_diary as diary
 from hermes_finance.services.expenses import create_expense_entry
@@ -28,9 +27,8 @@ from hermes_finance.services.reporting_months import reopen_reporting_month
 
 
 @pytest.fixture
-def client(tmp_path: Path) -> Generator[TestClient, None, None]:
-    database = create_database(tmp_path / "capital_composition.db")
-    Base.metadata.create_all(database.engine)
+def client(tmp_path: Path, empty_database_factory) -> Generator[TestClient, None, None]:
+    database = empty_database_factory(tmp_path / "capital_composition.db")
     try:
         with TestClient(create_app(database)) as test_client:
             yield test_client

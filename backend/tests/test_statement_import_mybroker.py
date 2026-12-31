@@ -10,10 +10,8 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
-from hermes_finance.database import create_database
 from hermes_finance.main import create_app
 from hermes_finance.persistence import (
-    Base,
     ClassNoCrossingCoverage,
     InvestmentCashFlow,
     MyBrokerImport,
@@ -572,12 +570,13 @@ def fixture(
 
 
 @pytest.fixture
-def database(tmp_path):
-    db = create_database(tmp_path / "synthetic-mybroker.db")
-    Base.metadata.create_all(db.engine)
-    seed_broker_catalogue(db)
-    yield db
-    db.engine.dispose()
+def database(tmp_path, empty_database_factory):
+    db = empty_database_factory(tmp_path / "synthetic-mybroker.db")
+    try:
+        seed_broker_catalogue(db)
+        yield db
+    finally:
+        db.engine.dispose()
 
 
 def seed_broker_catalogue(db):

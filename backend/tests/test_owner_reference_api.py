@@ -7,11 +7,9 @@ import pytest
 from fastapi.testclient import TestClient
 from test_statement_import_mybroker import database as database
 
-from hermes_finance.database import create_database
 from hermes_finance.main import create_app
 from hermes_finance.persistence import (
     Account,
-    Base,
     DepositSnapshot,
     Instrument,
     PositionSnapshot,
@@ -26,9 +24,8 @@ ISIN = "RU000SYN0012"
 
 
 @pytest.fixture
-def client(tmp_path):
-    db = create_database(tmp_path / "owner.db")
-    Base.metadata.create_all(db.engine)
+def client(tmp_path, empty_database_factory):
+    db = empty_database_factory(tmp_path / "owner.db")
     try:
         with db.session_factory() as s:
             s.add(

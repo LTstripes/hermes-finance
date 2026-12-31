@@ -14,22 +14,29 @@ if str(_TESTS_DIR) not in sys.path:
 
 
 @pytest.fixture(scope="session")
-def source_returns_database_factory(tmp_path_factory):
-    """Build the source-reader schema once; keep real commits isolated per case."""
+def empty_database_factory(tmp_path_factory):
+    """Share only the empty schema. Each copy has its own file, engine and commits."""
     from hermes_finance.database import create_database
     from hermes_finance.persistence import Base
 
-    template = create_database(tmp_path_factory.mktemp("source-returns-schema") / "empty.db")
+    template = create_database(tmp_path_factory.mktemp("schema") / "empty.db")
     try:
         Base.metadata.create_all(template.engine)
     finally:
         # Close every SQLite handle before copying the pristine, committed schema.
         template.engine.dispose()
 
-    def factory(directory):
-        database_path = directory / "unbound-provisional.db"
+    def factory(database_path: Path):
         copyfile(template.database_path, database_path)
         return create_database(database_path)
+
+    return factory
+
+
+@pytest.fixture(scope="session")
+def source_returns_database_factory(empty_database_factory):
+    def factory(directory):
+        return empty_database_factory(directory / "unbound-provisional.db")
 
     return factory
 

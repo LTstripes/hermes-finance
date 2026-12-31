@@ -24,7 +24,6 @@ from test_statement_import_mybroker_preflight import original
 
 from hermes_finance import cli
 from hermes_finance import scratch_preflight as scratch
-from hermes_finance.persistence import Base
 from hermes_finance.services.recovery_process import file_identity_token
 
 REPO = Path(__file__).resolve().parents[2]
@@ -52,12 +51,9 @@ def stamp_fixture(path):
 
 
 @pytest.fixture
-def snapshot(tmp_path):
-    from hermes_finance.database import create_database
-
+def snapshot(tmp_path, empty_database_factory):
     path = tmp_path / "synthetic.db"
-    db = create_database(path)
-    Base.metadata.create_all(db.engine)
+    db = empty_database_factory(path)
     db.engine.dispose()
     stamp_fixture(path)
     return path

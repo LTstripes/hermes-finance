@@ -13,7 +13,6 @@ from fastapi.testclient import TestClient
 from sqlalchemy import event, select
 
 from hermes_finance.alfa_csv import COLUMNS, parse_alfa_csv
-from hermes_finance.database import create_database
 from hermes_finance.main import create_app
 from hermes_finance.persistence import (
     Base,
@@ -71,11 +70,12 @@ def md_file(*rows, month=MONTH):
 
 
 @pytest.fixture
-def db(tmp_path):
-    database = create_database(tmp_path / "synthetic-diary.db")
-    Base.metadata.create_all(database.engine)
-    yield database
-    database.engine.dispose()
+def db(tmp_path, empty_database_factory):
+    database = empty_database_factory(tmp_path / "synthetic-diary.db")
+    try:
+        yield database
+    finally:
+        database.engine.dispose()
 
 
 @pytest.fixture
