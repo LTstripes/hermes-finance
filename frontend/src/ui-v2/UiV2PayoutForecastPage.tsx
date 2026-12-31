@@ -422,11 +422,13 @@ function PayoutForecastTool({
               staleTime: 0,
             }),
             listPositions(target),
-            (fromDate
-              ? listPayoutCalendar(target, targetVersion, undefined, currentForecast, fromDate)
-              : currentForecast && targetVersion === "v1"
-                ? listPayoutCalendar(target, targetVersion, undefined, true)
-                : listPayoutCalendar(target, targetVersion)
+            listPayoutCalendar(
+              target,
+              targetVersion,
+              undefined,
+              currentForecast,
+              fromDate,
+              "deferred",
             ).catch(() => null),
             listExpectedFlows(target, targetVersion),
           ]);

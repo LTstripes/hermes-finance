@@ -1139,7 +1139,14 @@ def test_current_forecast_empty_without_mapping_and_actual_exclusion(database):
     assert client.get(route).json()["forecast_as_of"]
     provider.events = None
     assert update()["summary"]["updated"] == 1
-    assert len(client.get(url).json()[0]["items"]) == 1
+    (full,) = client.get(url).json()[0]["items"]
+    (row,) = client.get(f"{url}&include_comparisons=false").json()[0]["items"]
+    assert row["source_id"] == full["source_id"] < 0
+    comparison = (
+        f"/api/payouts/calendar/comparison?month_id={month}&forecast_version=v1"
+        f"&current=true&comparison_key={row['comparison_key']}"
+    )
+    assert client.get(comparison).json()["comparison"] == full["dividend_comparison"]
     with database.session_factory() as session:
         next_month = create_reporting_month(
             session, year=2030, month=2, snapshot_date=date(2030, 2, 28)
@@ -1157,6 +1164,7 @@ def test_current_forecast_empty_without_mapping_and_actual_exclusion(database):
         )
     (bucket,) = client.get(url).json()
     assert bucket["actual_attribution_coverage"] == "unknown" and bucket["items"] == []
+    assert client.get(comparison).status_code == 409
     ladder_url = f"/api/months/{month}/cash-flow-ladder?current=true&from_date="
     for day, active, prior in [
         ("2030-02-01", ["2030-02-15"], []),
@@ -1178,6 +1186,7 @@ def test_current_forecast_empty_without_mapping_and_actual_exclusion(database):
         assert session.scalar(select(InstrumentMarketMapping)) is None
         close_reporting_month(session, next_month.id)
     assert client.get(url).status_code == 409
+    assert client.get(comparison).status_code == 409
     context = client.get(route).json()
     assert context["eligible_positions"] == 0
     assert (

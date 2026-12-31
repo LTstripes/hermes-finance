@@ -6,12 +6,14 @@ import { beforeEach, expect, it, vi } from "vitest";
 
 import { listAccounts } from "../api/accounts";
 import { getCashFlowLadder } from "../api/cashFlowLadder";
+import { ApiClientError } from "../api/client";
 import { listExpectedFlows } from "../api/expectedFlows";
 import { getInstrumentMapping } from "../api/instrumentMappings";
 import { listInstruments } from "../api/instruments";
 import { getCloseReadiness, getMonth, listMonths } from "../api/months";
 import {
   applyPayouts,
+  getCalendarComparison,
   getDraftPayoutContext,
   getPayoutRefreshStatus,
   listPayoutCalendar,
@@ -40,6 +42,7 @@ vi.mock("../api/months", () => ({
 vi.mock("../api/positions", () => ({ listPositions: vi.fn() }));
 vi.mock("../api/expectedFlows", () => ({ listExpectedFlows: vi.fn() }));
 vi.mock("../api/payouts", () => ({
+  getCalendarComparison: vi.fn(),
   getDraftPayoutContext: vi.fn(),
   previewPayouts: vi.fn(),
   previewPayoutsBatch: vi.fn(),
@@ -103,12 +106,12 @@ const calendarFixture = [
         source_kind: "manual",
         source_id: 1,
         expected_date: "2026-09-10",
-        flow_type: "coupon",
+        flow_type: "dividend",
         account_id: 1,
         account_name: "Synthetic",
-        instrument_id: 10,
-        instrument_name: "Bond",
-        expected_net_amount: money("100.00"),
+        instrument_id: 20,
+        instrument_name: "Stock",
+        expected_net_amount: money("200.00"),
         is_confirmed: false,
         is_approximate: false,
         manual_source: "manual",
@@ -150,6 +153,8 @@ calendarFixture[0].items.push({
   ...calendarFixture[0].items[0],
   source_id: 3,
   flow_type: "redemption",
+  instrument_id: 10,
+  instrument_name: "Bond",
   expected_date: "2026-09-15",
   expected_net_amount: money("1000.00"),
 });
@@ -293,6 +298,10 @@ async function openDetails() {
   if (button.getAttribute("aria-expanded") === "false") fireEvent.click(button);
 }
 
+function deferredRead(month: number, version: string, current = false, from?: string) {
+  return [month, version, undefined, current, from, "deferred"] as const;
+}
+
 function show(query: string) {
   return render(
     <QueryClientProvider client={createQueryClient()}>
@@ -361,7 +370,7 @@ it.each(["", "#statement-import", "?from=monthly-close-v2&monthId=7&step=future_
 it("does not call the provider on mount; local calendar loads without preview", async () => {
   show("?month=7");
   await openDetails();
-  await waitFor(() => expect(listPayoutCalendar).toHaveBeenCalledWith(7, "v1"));
+  await waitFor(() => expect(listPayoutCalendar).toHaveBeenCalledWith(...deferredRead(7, "v1")));
   expect(getPayoutRefreshStatus).toHaveBeenCalledWith(7);
   expect(previewPayouts).not.toHaveBeenCalled();
   expect(previewPayoutsBatch).not.toHaveBeenCalled();
@@ -386,7 +395,7 @@ it.each([14, 30])(
       );
     let amount = "100.00";
     const item = () => ({
-      ...calendarFixture[0].items[0],
+      ...calendarFixture[0].items[1],
       expected_date: "2026-08-02",
       expected_net_amount: money(amount),
     });
@@ -397,6 +406,9 @@ it.each([14, 30])(
             ...calendarFixture[0],
             month: 8,
             coupon: money(amount),
+            dividend: money("0.00"),
+            redemption: money("0.00"),
+            total_net: money(amount),
             passive_net: money(amount),
             items: [item()],
           },
@@ -455,7 +467,7 @@ it.each(["principal", "zero", "outside", "later"] as const)(
   async (mode) => {
     const hasCoupon = mode === "zero";
     const item = {
-      ...calendarFixture[0].items[hasCoupon ? 0 : 2],
+      ...calendarFixture[0].items[hasCoupon ? 1 : 2],
       expected_date: "2026-08-02",
       expected_net_amount: money(hasCoupon ? "0.00" : "1000.00"),
     };
@@ -474,6 +486,9 @@ it.each(["principal", "zero", "outside", "later"] as const)(
         month: 8,
         items: [item],
         actual_attribution_coverage: disputed.length ? "unknown" : "complete",
+        coupon: money("0.00"),
+        dividend: money("0.00"),
+        total_net: principal,
         passive_net: money("0.00"),
         redemption: principal,
       },
@@ -512,7 +527,9 @@ it("opens another saved version without changing origin or range and carries it 
   await openDetails();
   fireEvent.change(screen.getByLabelText("Версия прогноза"), { target: { value: "v2" } });
   await waitFor(() =>
-    expect(listPayoutCalendar).toHaveBeenLastCalledWith(8, "v2", undefined, false, localDay()),
+    expect(listPayoutCalendar).toHaveBeenLastCalledWith(
+      ...deferredRead(8, "v2", false, localDay()),
+    ),
   );
   await waitFor(() =>
     expect(getCashFlowLadder).toHaveBeenLastCalledWith(
@@ -547,7 +564,9 @@ it("keeps the selected range but starts another saved report on its own date", a
   show("?month=8&payoutRange=14&payoutStart=today");
   await screen.findByRole("region", { name: "Основной прогноз" });
   fireEvent.change(screen.getByLabelText("Отчётный месяц"), { target: { value: "7" } });
-  await waitFor(() => expect(listPayoutCalendar).toHaveBeenLastCalledWith(7, "v1"));
+  await waitFor(() =>
+    expect(listPayoutCalendar).toHaveBeenLastCalledWith(...deferredRead(7, "v1")),
+  );
   expect(await screen.findByRole("button", { name: "14 дней" })).toHaveAttribute(
     "aria-pressed",
     "true",
@@ -576,12 +595,12 @@ it("ignores a late report-date calendar after returning to today", async () => {
     .mockResolvedValueOnce([]);
   fireEvent.click(screen.getByRole("button", { name: "От даты отчёта" }));
   await waitFor(() =>
-    expect(listPayoutCalendar).toHaveBeenLastCalledWith(8, "v1", undefined, true),
+    expect(listPayoutCalendar).toHaveBeenLastCalledWith(...deferredRead(8, "v1", true)),
   );
   expect(screen.queryByRole("table", { name: /^Выплаты/ })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "От сегодня" }));
   await waitFor(() => expect(listPayoutCalendar).toHaveBeenCalledTimes(3));
-  expect(listPayoutCalendar).toHaveBeenLastCalledWith(8, "v1", undefined, true, localDay());
+  expect(listPayoutCalendar).toHaveBeenLastCalledWith(...deferredRead(8, "v1", true, localDay()));
   await act(async () => finish(structuredClone(calendarFixture) as never));
   expect(screen.getByRole("button", { name: "От сегодня" })).toHaveAttribute(
     "aria-pressed",
@@ -655,7 +674,7 @@ it("treats version change as stale preview that cannot apply", async () => {
 
   const versionInput = screen.getByLabelText("Версия прогноза");
   fireEvent.change(versionInput, { target: { value: "v2" } });
-  await waitFor(() => expect(listPayoutCalendar).toHaveBeenCalledWith(7, "v2"));
+  await waitFor(() => expect(listPayoutCalendar).toHaveBeenCalledWith(...deferredRead(7, "v2")));
   expect(screen.queryByText("Новая")).not.toBeInTheDocument();
   expect(applyPayouts).not.toHaveBeenCalled();
 });
@@ -1062,7 +1081,7 @@ it("retires an in-flight completion when the version changes before publish", as
     error_code: null,
     message: null,
   });
-  await waitFor(() => expect(listPayoutCalendar).toHaveBeenCalledWith(7, "v9"));
+  await waitFor(() => expect(listPayoutCalendar).toHaveBeenCalledWith(...deferredRead(7, "v9")));
   expect(screen.queryByText(/Применено выплат: 1/)).not.toBeInTheDocument();
   expect(screen.queryByText("Новая")).not.toBeInTheDocument();
 });
@@ -1184,6 +1203,7 @@ it("confirms provider-visible success through the provider calendar row", async 
   await user.click(screen.getByRole("button", { name: /Применить \(1\)/ }));
   // Default fixtures: payout_id 2 is a visible provider row (source_id 2).
   expect(await screen.findByText(/Применено выплат: 1/)).toBeInTheDocument();
+  expect(listPayoutCalendar).toHaveBeenLastCalledWith(7, "v1");
 });
 
 it.each(["date", "reconciliation", "counting", "manual_link"])(
@@ -1667,14 +1687,10 @@ it.each(["?month=8", "?month=8&from=monthly-close-v2&monthId=8&step=future_payou
     expect(calendar).not.toHaveTextContent("≈ 0 ₽");
     expect(calendar).not.toHaveTextContent("999");
     if (query.includes("from="))
-      expect(listPayoutCalendar).toHaveBeenCalledWith(closedMonth.id, "v1");
+      expect(listPayoutCalendar).toHaveBeenCalledWith(...deferredRead(closedMonth.id, "v1"));
     else
       expect(listPayoutCalendar).toHaveBeenCalledWith(
-        closedMonth.id,
-        "v1",
-        undefined,
-        true,
-        localDay(),
+        ...deferredRead(closedMonth.id, "v1", true, localDay()),
       );
     expect(screen.getByRole("button", { name: "Подробности" })).toHaveAttribute(
       "aria-expanded",
@@ -1922,10 +1938,17 @@ it("shows dated dividend comparison bases when the payment detail is opened", as
   vi.mocked(listPayoutCalendar).mockResolvedValue([
     {
       ...calendarFixture[0],
+      coupon: money("0.00"),
+      redemption: money("0.00"),
+      dividend: money("400.00"),
+      passive_net: money("400.00"),
+      total_net: money("400.00"),
       items: [
         {
           ...calendarFixture[0].items[1],
           flow_type: "dividend",
+          instrument_id: 20,
+          instrument_name: "Stock",
           expected_net_amount: money("400.00"),
           dividend_comparison: {
             quantity: "10",
@@ -1942,4 +1965,99 @@ it("shows dated dividend comparison bases when the payment detail is opened", as
   await user.click(await screen.findByText("Доли дивиденда"));
   expect(screen.getByText(/К стоимости покупки/)).toHaveTextContent("10,00%");
   expect(screen.getByText(/К рыночной оценке на/)).toHaveTextContent("30.08.2026 · 8,00%");
+  expect(getCalendarComparison).not.toHaveBeenCalled();
+});
+
+const couponDetail = {
+  comparison_key: "coupon-key",
+  comparison: {
+    quantity: "10",
+    quantity_date: "2026-08-31",
+    market_date: "2026-08-30",
+    purchase_percent: "5.00",
+    market_percent: "4.00",
+  },
+};
+
+function deferredCalendar() {
+  return [
+    {
+      ...calendarFixture[0],
+      items: calendarFixture[0].items.map((item) => ({
+        ...item,
+        comparison_key: item.flow_type === "redemption" ? undefined : `${item.flow_type}-key`,
+      })),
+    },
+  ];
+}
+
+it("loads just one saved comparison on disclosure and retries without replacing the calendar", async () => {
+  const user = userEvent.setup();
+  vi.mocked(listPayoutCalendar).mockResolvedValue(deferredCalendar());
+  vi.mocked(getCalendarComparison)
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce(couponDetail);
+  show("?month=7&payoutVersion=v2&payoutStart=today");
+  const table = await screen.findByRole("table", { name: /^Выплаты/ });
+  expect(within(table).getByText("Доли дивиденда")).toBeVisible();
+  expect(getCalendarComparison).not.toHaveBeenCalled();
+  await user.click(within(table).getByText("Доли купона"));
+  expect(await within(table).findByText(/Не удалось загрузить сравнение/)).toBeVisible();
+  expect(getCalendarComparison).toHaveBeenCalledWith(
+    { monthId: 7, forecastVersion: "v2", current: false, fromDate: localDay() },
+    "coupon-key",
+    expect.any(AbortSignal),
+  );
+  await user.click(within(table).getByRole("button", { name: "Повторить" }));
+  expect(await within(table).findByText(/К стоимости покупки/)).toHaveTextContent("5,00%");
+  expect(getCalendarComparison).toHaveBeenCalledTimes(2);
+  expect(listPayoutCalendar).toHaveBeenCalledTimes(1);
+});
+
+it.each([404, 409, "different-key"])("keeps a stale comparison hidden for %s", async (failure) => {
+  vi.mocked(listPayoutCalendar).mockResolvedValue(deferredCalendar());
+  if (typeof failure === "number") {
+    vi.mocked(getCalendarComparison).mockRejectedValue(
+      new ApiClientError(failure, { code: "conflict", message: "stale", details: [] }),
+    );
+  } else {
+    vi.mocked(getCalendarComparison).mockResolvedValue(couponDetail);
+  }
+  show("?month=8");
+  fireEvent.click(await screen.findByText("Доли дивиденда"));
+  expect(await screen.findByText("Прогноз изменился. Перечитай календарь.")).toBeVisible();
+  expect(getCalendarComparison).toHaveBeenCalledWith(
+    { monthId: 8, forecastVersion: "v1", current: true, fromDate: localDay() },
+    "dividend-key",
+    expect.any(AbortSignal),
+  );
+  expect(screen.queryByText(/К стоимости покупки/)).toBeNull();
+});
+
+it("retires a late comparison on calendar reread even when the row identity is unchanged", async () => {
+  const user = userEvent.setup();
+  vi.mocked(listPayoutCalendar).mockResolvedValue(deferredCalendar());
+  let finish!: (value: typeof couponDetail) => void;
+  vi.mocked(getCalendarComparison)
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    )
+    .mockResolvedValueOnce(couponDetail);
+  show("?month=7");
+  await user.click(await screen.findByText("Доли купона"));
+  expect(await screen.findByText("Загрузка сравнения…")).toBeVisible();
+  const signal = vi.mocked(getCalendarComparison).mock.calls[0][2];
+  await user.click(screen.getByRole("button", { name: "Перечитать календарь" }));
+  await waitFor(() => expect(signal.aborted).toBe(true));
+  await user.click(screen.getByText("Доли купона"));
+  expect(await screen.findByText(/К стоимости покупки/)).toHaveTextContent("5,00%");
+  await act(async () =>
+    finish({
+      ...couponDetail,
+      comparison: { ...couponDetail.comparison, purchase_percent: "88.00" },
+    }),
+  );
+  expect(screen.getByText(/К стоимости покупки/)).toHaveTextContent("5,00%");
 });

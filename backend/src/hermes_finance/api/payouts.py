@@ -39,7 +39,11 @@ from hermes_finance.persistence import (
 )
 from hermes_finance.services import draft_payouts
 from hermes_finance.services.applied_payouts import PayoutCountingDecision
-from hermes_finance.services.dividend_comparisons import actual_comparison, dividend_comparisons
+from hermes_finance.services.dividend_comparisons import (
+    COMPARISON_KINDS,
+    actual_comparison,
+    dividend_comparisons,
+)
 from hermes_finance.services.instrument_mappings import get_instrument_mapping
 from hermes_finance.services.payout_apply import (
     ManualDuplicateDecision,
@@ -55,6 +59,7 @@ from hermes_finance.services.payout_preview import (
 )
 from hermes_finance.services.positions import PositionSnapshotNotFoundError
 from hermes_finance.services.reporting_months import ReportingMonthNotFoundError
+from hermes_finance.statement_import.mybroker import digest
 
 router = APIRouter(tags=["payouts"])
 
@@ -303,6 +308,11 @@ class DividendComparisonOut(BaseModel):
     market_date: date | None
 
 
+class CalendarComparisonOut(BaseModel):
+    comparison_key: str
+    comparison: DividendComparisonOut
+
+
 @router.get(
     "/api/months/{month_id}/investment-cash-flows/{flow_id}/comparison",
     response_model=DividendComparisonOut,
@@ -317,6 +327,7 @@ def booked_payout_comparison(
 
 
 class PayoutCalendarItemOut(BaseModel):
+    comparison_key: str | None = Field(default=None, exclude_if=lambda value: value is None)
     payout_comparison: DividendComparisonOut | None = None
     dividend_comparison: DividendComparisonOut | None = None
     model_config = ConfigDict(extra="forbid")
@@ -1178,13 +1189,43 @@ def payout_calendar_endpoint(
     forecast_version: str = Query(...),
     from_date: date | None = Query(default=None),
     current: bool = Query(default=False),
+    include_comparisons: bool = Query(default=True),
     session: Session = Depends(session_for_request),
 ) -> list[PayoutCalendarMonthOut]:
     with coherent_read_snapshot(session):
-        return _calendar_response(session, month_id, forecast_version, from_date, current=current)
+        return _calendar_response(
+            session,
+            month_id,
+            forecast_version,
+            from_date,
+            current=current,
+            include_comparisons=include_comparisons,
+        )
 
 
-def _calendar_response(session, month_id, forecast_version, from_date, *, current=False):
+@router.get("/api/payouts/calendar/comparison", response_model=CalendarComparisonOut)
+def calendar_comparison_endpoint(
+    month_id: int,
+    forecast_version: str,
+    comparison_key: str,
+    from_date: date | None = None,
+    current: bool = False,
+    session: Session = Depends(session_for_request),
+):
+    with coherent_read_snapshot(session):
+        _, _, keys = _calendar_view(
+            session, month_id, forecast_version, from_date, current, deferred=True
+        )
+        for item, key in keys.items():
+            if key == comparison_key:
+                comparison = dividend_comparisons(session, [item], month_id)
+                return CalendarComparisonOut(
+                    comparison_key=key, comparison=comparison[item.source_kind, item.source_id]
+                )
+        raise _payout_context_changed()
+
+
+def _calendar_view(session, month_id, forecast_version, from_date, current, *, deferred):
     from hermes_finance.services.instrument_names import instrument_names
 
     if current and draft_payouts.latest_closed_id(session) != month_id:
@@ -1197,7 +1238,51 @@ def _calendar_response(session, month_id, forecast_version, from_date, *, curren
         from_date=from_date,
         current=current,
     )
-    comparisons = dividend_comparisons(session, months, month_id)
+    keys = {}
+    if deferred:
+        # Rebuild the same counted rows on disclosure. A provider can revise a payment
+        # in place, so a source ID alone cannot identify what the owner saw.
+        snapshot = session.get(ReportingMonth, month_id).snapshot_date
+        scope = [month_id, snapshot.isoformat(), forecast_version, current, str(from_date)]
+        for month in months:
+            for item in month.items:
+                instrument = names.by_id.get(item.instrument_id)
+                if not instrument or instrument.instrument_type != COMPARISON_KINDS.get(
+                    item.flow_type
+                ):
+                    continue
+                keys[item] = digest(
+                    [
+                        scope,
+                        item.source_kind,
+                        item.source_id,
+                        item.expected_date.isoformat(),
+                        item.flow_type,
+                        item.account_id,
+                        item.instrument_id,
+                        instrument.isin,
+                        item.source_position_snapshot_id,
+                        str(item.provider_quantity),
+                        item.provider,
+                        item.provider_instrument_uid,
+                        item.provider_identity_key,
+                        item.expected_net_amount.kopecks,
+                    ]
+                )
+    return months, names, keys
+
+
+def _calendar_response(
+    session, month_id, forecast_version, from_date, *, current=False, include_comparisons=True
+):
+    months, names, keys = _calendar_view(
+        session, month_id, forecast_version, from_date, current, deferred=not include_comparisons
+    )
+    comparisons = (
+        dividend_comparisons(session, (item for month in months for item in month.items), month_id)
+        if include_comparisons
+        else {}
+    )
     return [
         PayoutCalendarMonthOut(
             year=month.year,
@@ -1212,6 +1297,7 @@ def _calendar_response(session, month_id, forecast_version, from_date, *, curren
             actual_attribution_coverage=month.actual_attribution_coverage,
             items=[
                 PayoutCalendarItemOut(
+                    comparison_key=keys.get(item),
                     dividend_comparison=comparisons.get((item.source_kind, item.source_id))
                     if item.flow_type == "dividend"
                     else None,

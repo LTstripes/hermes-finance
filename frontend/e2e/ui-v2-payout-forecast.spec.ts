@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import type { DraftPayoutContext, DraftPayoutResult } from "../src/api/payouts";
+import { toKopecks } from "../src/lib/money";
 import { totalIncomeFixture } from "../src/test/totalIncomeFixture";
 import { payrollFixture } from "../src/test/monthSalaryTaxFixtures";
 
@@ -24,6 +25,28 @@ const payoutPosition = {
   quantity: "10",
 };
 
+async function assertSingleLine(cells: Locator) {
+  expect(await cells.count()).toBeGreaterThan(0);
+  const broken = await cells.evaluateAll((elements) =>
+    elements.flatMap((element) => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      const lines = [...range.getClientRects()].filter((rect) => rect.width);
+      const box = (element.closest("td") ?? element).getBoundingClientRect();
+      return new Set(lines.map((line) => line.top)).size === 1 &&
+        lines.every(
+          (line) =>
+            line.left >= box.left - 1 &&
+            line.right <= box.right + 1 &&
+            line.right <= window.innerWidth,
+        )
+        ? []
+        : [element.textContent];
+    }),
+  );
+  expect(broken).toEqual([]);
+}
+
 test("ui-v2 Payouts fit desktop widths, zoom and 720px tables @viewport-owned", async ({
   page,
 }, testInfo) => {
@@ -38,6 +61,8 @@ test("ui-v2 Payouts fit desktop widths, zoom and 720px tables @viewport-owned", 
         document.documentElement.style.zoom = String(value);
       }, zoom);
       await assertNoPageOverflow(page);
+      const dates = main.locator("table tbody td:first-child");
+      await assertSingleLine(dates);
       const table = main.getByRole("table", { name: /^Выплаты/ });
       expect(
         await table.evaluate((element) => element.scrollWidth <= element.clientWidth + 1),
@@ -45,6 +70,7 @@ test("ui-v2 Payouts fit desktop widths, zoom and 720px tables @viewport-owned", 
       await main.evaluate((element) => {
         element.style.maxWidth = "720px";
       });
+      await assertSingleLine(dates);
       expect(
         await table.evaluate((element) => element.scrollWidth <= element.clientWidth + 1),
       ).toBe(true);
@@ -57,6 +83,17 @@ test("ui-v2 Payouts fit desktop widths, zoom and 720px tables @viewport-owned", 
       });
     }
   }
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await showLargePayout(page);
+  await expect(main.locator("dd").first()).toHaveText("≈ 4 567 890 ₽");
+  await expect(main.locator("dd").first()).toHaveAttribute("title", /4\s567\s890,12\s₽/);
+  await main.evaluate((element) => {
+    document.documentElement.style.zoom = "1.25";
+    element.style.maxWidth = "720px";
+  });
+  await assertSingleLine(main.locator("dd").first());
+  await assertSingleLine(main.locator("td:last-child > span").first());
+  await assertNoPageOverflow(page);
 });
 
 function money(amount: string) {
@@ -79,12 +116,12 @@ const payoutCalendar = [
         source_kind: "manual",
         source_id: 1,
         expected_date: "2031-09-10",
-        flow_type: "coupon",
+        flow_type: "dividend",
         account_id: 3,
         account_name: "Синтетический брокерский счёт",
-        instrument_id: 11,
-        instrument_name: "Синтетическая облигация",
-        expected_net_amount: money("100.00"),
+        instrument_id: 10,
+        instrument_name: "Синтетическая акция",
+        expected_net_amount: money("200.00"),
         is_confirmed: false,
         is_approximate: false,
         manual_source: "manual",
@@ -154,6 +191,21 @@ const updatedCalendar = payoutCalendar.map((month) => ({
     item.source_kind === "provider" ? { ...item, expected_net_amount: money("125.00") } : item,
   ),
 }));
+
+function assertCalendarTotals(calendar: typeof payoutCalendar) {
+  for (const bucket of calendar) {
+    let passive = 0n;
+    for (const kind of ["coupon", "dividend", "interest", "other", "redemption"] as const) {
+      const sum = bucket.items
+        .filter((item) => item.flow_type === kind)
+        .reduce((total, item) => total + toKopecks(item.expected_net_amount.amount), 0n);
+      expect(toKopecks(bucket[kind].amount)).toBe(sum);
+      if (kind !== "redemption") passive += sum;
+    }
+    expect(toKopecks(bucket.passive_net.amount)).toBe(passive);
+    expect(toKopecks(bucket.total_net.amount)).toBe(passive + toKopecks(bucket.redemption.amount));
+  }
+}
 
 const payoutPreview = {
   reporting_month_id: 12,
@@ -345,6 +397,8 @@ async function installPayoutApi(
         await route.fulfill({ json: body });
         return;
       }
+      const deferred = url.searchParams.get("include_comparisons") === "false";
+      if (deferred) url.searchParams.delete("include_comparisons");
       if (
         request.method() === "GET" &&
         [calendarUrl, historicalCalendarUrl, `${calendarUrl}&from_date=2031-08-01`].includes(
@@ -355,12 +409,43 @@ async function installPayoutApi(
           await route.abort();
           return;
         }
+        const data =
+          refreshed &&
+          (pathname + url.search === calendarUrl || url.searchParams.get("current") === "true")
+            ? updatedCalendar
+            : payoutCalendar;
         await route.fulfill({
-          json:
-            refreshed &&
-            (pathname + url.search === calendarUrl || url.searchParams.get("current") === "true")
-              ? updatedCalendar
-              : payoutCalendar,
+          json: deferred
+            ? data.map((bucket) => ({
+                ...bucket,
+                items: bucket.items.map((item) => ({
+                  ...item,
+                  comparison_key:
+                    item.flow_type === "redemption"
+                      ? undefined
+                      : `${item.flow_type}-${item.expected_net_amount.amount}`,
+                })),
+              }))
+            : data,
+        });
+        return;
+      }
+      if (
+        request.method() === "GET" &&
+        pathname + url.search ===
+          "/api/payouts/calendar/comparison?month_id=12&forecast_version=v1&comparison_key=coupon-100.00"
+      ) {
+        await route.fulfill({
+          json: {
+            comparison_key: "coupon-100.00",
+            comparison: {
+              quantity: "10",
+              quantity_date: month.snapshot_date,
+              market_date: month.snapshot_date,
+              purchase_percent: "2.50",
+              market_percent: "2.00",
+            },
+          },
         });
         return;
       }
@@ -582,6 +667,15 @@ for (const viewport of [{ name: "desktop", width: 1366, height: 900 }]) {
       fullPage: true,
     });
 
+    const table = main.getByRole("table", { name: /^Выплаты/ });
+    await expect(table.locator("td:nth-child(3)")).toHaveText(["Дивиденд", "Купон"]);
+    await expect(table.locator("td:last-child > span")).toHaveText(["200 ₽", "100 ₽"]);
+    expect(api.calls.some((call) => call.includes("/calendar/comparison?"))).toBe(false);
+    await table.getByText("Доли купона").press("Enter");
+    await expect(table.getByText(/К стоимости покупки/)).toContainText("2,50%");
+    expect(api.calls.some((call) => call.includes("comparison_key=dividend"))).toBe(false);
+    await table.getByText("Доли купона").press("Enter");
+
     // Keyboard opens the single-click disclosure before an explicit preview.
     await main.getByRole("button", { name: "Подробности" }).focus();
     await page.keyboard.press("Enter");
@@ -773,6 +867,8 @@ for (const scope of ["draft", "current"] as const) {
   test(`ui-v2 payout forecast: explicit keyboard refresh for ${scope} confirms calendar readback`, async ({
     page,
   }) => {
+    assertCalendarTotals(payoutCalendar);
+    assertCalendarTotals(updatedCalendar);
     await page.clock.setFixedTime(new Date("2031-08-01T12:00:00Z"));
     const api = await installPayoutApi(page, "normal", scope);
     const isCurrent = scope === "current";
@@ -802,6 +898,9 @@ for (const scope of ["draft", "current"] as const) {
     await page.keyboard.press("Enter");
     await expect(main.getByText("Обновлено позиций: 1; без изменений: 0.")).toBeVisible();
     await expect(main.locator("dd").first()).toHaveText("≈ 325 ₽");
+    await expect(
+      main.getByRole("table", { name: /^Выплаты/ }).locator("td:last-child > span"),
+    ).toHaveText(["200 ₽", "125 ₽"]);
     expect(api.posts).toEqual([`POST ${contextPath}/refresh`]);
     expect(api.refreshBodies).toEqual([{ context_digest: "a".repeat(64), forecast_version: "v1" }]);
     const refreshCall = api.calls.indexOf(`POST ${contextPath}/refresh`, beforeRefresh);
@@ -815,7 +914,9 @@ for (const scope of ["draft", "current"] as const) {
       const beforeHistory = api.calls.length;
       await page.getByRole("link", { name: "Прогноз на момент закрытия" }).click();
       await expect(main.locator("dd").first()).toHaveText("≈ 300 ₽");
-      expect(api.calls.slice(beforeHistory)).toContain(`GET ${historicalCalendarPath}`);
+      expect(api.calls.slice(beforeHistory)).toContain(
+        `GET ${historicalCalendarPath}&include_comparisons=false`,
+      );
       await expect(main.getByRole("button", { name: refreshLabel })).toHaveCount(0);
       await page.getByRole("link", { name: "Текущий прогноз" }).click();
       await expect(main.locator("dd").first()).toHaveText("≈ 325 ₽");
@@ -913,10 +1014,7 @@ test("legacy statement import stays collapsed and expands on hash navigation and
   expect(api.errors).toEqual([]);
 });
 
-test("ui-v2 mobile payout totals and amounts fit the forecast @viewport-owned", async ({
-  page,
-}) => {
-  await installPayoutApi(page);
+async function showLargePayout(page: Page) {
   const large = money("4567890.12");
   await page.route("**/api/payouts/calendar?**", (route) =>
     route.fulfill({
@@ -928,36 +1026,13 @@ test("ui-v2 mobile payout totals and amounts fit the forecast @viewport-owned", 
           redemption: money("0.00"),
           passive_net: large,
           total_net: large,
-          items: [{ ...payoutCalendar[0].items[0], expected_net_amount: large }],
+          items: [{ ...payoutCalendar[0].items[2], expected_net_amount: large }],
         },
       ],
     }),
   );
-  await page.goto("/v2/data/payouts?month=12");
-  const forecast = page.getByRole("region", { name: "Основной прогноз" });
-  for (const width of [360, 390]) {
-    await page.setViewportSize({ width, height: 812 });
-    await expect(forecast.locator("dd").first()).toHaveText("≈ 4 567 890 ₽");
-    await expect(forecast.locator("dd").first()).toHaveAttribute("title", /4\s567\s890,12\s₽/);
-    for (const amount of [
-      forecast.locator("dd").first(),
-      forecast.locator("td:last-child > span").first(),
-    ]) {
-      const measured = await amount.evaluate((el) => {
-        const range = document.createRange();
-        range.selectNodeContents(el);
-        const lines = [...range.getClientRects()].filter((rect) => rect.width);
-        return {
-          lines: new Set(lines.map((line) => line.top)).size,
-          right: range.getBoundingClientRect().right,
-        };
-      });
-      expect(measured.lines).toBe(1);
-      expect(measured.right).toBeLessThanOrEqual(width);
-    }
-    await assertNoPageOverflow(page);
-  }
-});
+  await page.reload();
+}
 
 test("annual payout calendar keeps the last partial month and never invents a thirteenth estimate", async ({
   page,
@@ -988,7 +1063,7 @@ test("annual payout calendar keeps the last partial month and never invents a th
     redemption: zero,
     passive_net: money("100.00"),
     total_net: money("100.00"),
-    items: [{ ...payoutCalendar[0].items[0], expected_date: "2032-08-15", source_id: 992 }],
+    items: [{ ...payoutCalendar[0].items[2], expected_date: "2032-08-15", source_id: 992 }],
   };
   await page.route("**/api/payouts/calendar?**", (route) => route.fulfill({ json: [dated, edge] }));
   let deposit: string | null = null;

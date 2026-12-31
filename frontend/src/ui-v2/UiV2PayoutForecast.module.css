@@ -155,6 +155,7 @@
 
 .calendar {
   display: grid;
+  container-type: inline-size;
   gap: 12px;
   min-width: 0;
   margin: 14px 0 22px;
@@ -207,7 +208,7 @@
 .leaders p {
   color: var(--muted);
 }
-@media (max-width: 1240px) {
+@container (max-width: 880px) {
   .calendarGrid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -227,7 +228,11 @@
   text-align: left;
 }
 .payments th:first-child {
-  width: 15%;
+  width: 7.5em;
+}
+.payments td:first-child {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .payments th:nth-child(2) {
   width: 40%;

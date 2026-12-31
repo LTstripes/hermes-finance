@@ -1,5 +1,12 @@
+import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { bookedPayoutComparison, type DividendComparison } from "../api/payouts";
+import { ApiClientError } from "../api/client";
+import {
+  bookedPayoutComparison,
+  type DividendComparison,
+  getCalendarComparison,
+  type PayoutCalendarScope,
+} from "../api/payouts";
 import { formatDate, formatMoney, formatPercent, formatQuantity } from "../lib/format";
 import { fromKopecks } from "../lib/money";
 
@@ -61,11 +68,63 @@ function Comparison({
   );
 }
 
-export function ComparisonDetails({ data, kind }: { data: DividendComparison; kind: string }) {
+function DeferredComparison({
+  scope,
+  comparisonKey,
+  kind,
+}: {
+  scope: PayoutCalendarScope;
+  comparisonKey: string;
+  kind: string;
+}) {
+  const query = useQuery({
+    queryKey: ["payout-comparison", scope, comparisonKey],
+    queryFn: ({ signal }) => getCalendarComparison(scope, comparisonKey, signal),
+    gcTime: 0,
+    refetchOnMount: "always",
+    retryOnMount: true,
+  });
+  if (query.isPending || query.isFetching) return <small>Загрузка сравнения…</small>;
+  if (
+    (query.error instanceof ApiClientError && [404, 409].includes(query.error.status)) ||
+    (query.data && query.data.comparison_key !== comparisonKey)
+  ) {
+    return <small>Прогноз изменился. Перечитай календарь.</small>;
+  }
+  if (query.isError || !query.data?.comparison) {
+    return (
+      <small>
+        Не удалось загрузить сравнение.{" "}
+        <button type="button" onClick={() => void query.refetch()}>
+          Повторить
+        </button>
+      </small>
+    );
+  }
+  return <Comparison data={query.data.comparison} kind={kind} />;
+}
+
+export function ComparisonDetails({
+  data,
+  kind,
+  scope,
+  comparisonKey,
+}: {
+  data?: DividendComparison | null;
+  kind: string;
+  scope?: PayoutCalendarScope;
+  comparisonKey?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  if (!data && !(scope && comparisonKey)) return null;
   return (
-    <details>
+    <details onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>{kind === "coupon" ? "Доли купона" : "Доли дивиденда"}</summary>
-      <Comparison data={data} kind={kind} />
+      {data ? (
+        <Comparison data={data} kind={kind} />
+      ) : open && scope && comparisonKey ? (
+        <DeferredComparison scope={scope} comparisonKey={comparisonKey} kind={kind} />
+      ) : null}
     </details>
   );
 }
