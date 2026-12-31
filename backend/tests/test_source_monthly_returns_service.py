@@ -2012,6 +2012,151 @@ def test_bank_outgoing_and_coupon_are_not_double_counted(db):
     }
 
 
+def _currency_xml(*rows, **kwargs):
+    root = ET.fromstring(provisional_xml(**kwargs))
+    positions = root.find(".//{MyBroker}Details_Collection")
+    for overrides in rows:
+        attrs = {
+            "acc_code": ACCOUNT,
+            "active_type": "Валюта",
+            "active_name": "USD",
+            "income_rest": "0",
+            "real_rest": "0",
+            **overrides,
+        }
+        ET.SubElement(
+            positions, "{MyBroker}Details", {k: v for k, v in attrs.items() if v is not None}
+        )
+    return ET.tostring(root, encoding="utf-8"), "Брокерский 1234567 (01.04.30-30.04.30).xml"
+
+
+def _save_currency(db, original, request_id="currency"):
+    xml, filename = original
+    with db.session_factory() as session:
+        ack = source_intake.save_intake(
+            session, document=xml, filename=filename, request_id=request_id
+        )
+        return source_intake.read_intake(session, ack["intake_id"])
+
+
+@pytest.mark.parametrize("overlap", [False, True])
+def test_irrelevant_position_does_not_hide_known_external_flow_totals(db, overlap):
+    rows = [{}]
+    extra = ()
+    if overlap:
+        rows.append({"active_name": "EUR", "income_rest": "-0.000", "real_rest": "0.0000"})
+        extra = (("Перевод", "В аО Synthetic", "-12.34"),)
+        save_month(db, extra=extra)
+    original = _currency_xml(*rows, candidate_count=int(overlap), extra_money=extra)
+    view = _save_currency(db, original)
+    assert "position_row_unclassified" in view["exceptions"]
+    assert not view["bookkeeping_ready"] and view["finance_link"] is None
+    assert not view["review_summary"]["assumptions_grant_close"]
+    assert view["zero_currency_account"] == ACCOUNT
+    assert "zero_currency_account" not in view["document"]
+    expected = (100_000, 1234) if overlap else (0, 0)
+    before = snapshot(db)
+    for result in (read(db), read(db, {view["id"]: original})):
+        row = result.months[0].result
+        assert "position_row_unclassified" in row.reason_codes
+        assert "unknown_flow" not in row.reason_codes
+        assert row.growth_kopecks is row.modified_dietz_return is None
+        if overlap:
+            assert len(result.segments) == 1
+        else:
+            assert row.opening_kopecks is row.closing_kopecks is None
+        for totals in (row, result.period, *result.segments):
+            assert (totals.contributions_kopecks, totals.withdrawals_kopecks) == expected
+        for period in (result.period, *result.segments):
+            assert period.growth_kopecks is period.chained_return is None
+            assert period.xirr_annualized_return is period.xirr_period_return is None
+            assert "position_row_unclassified" in period.xirr_reason_codes
+    assert snapshot(db) == before
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"income_rest": None},
+        {"real_rest": None},
+        {"income_rest": ""},
+        {"real_rest": "NaN"},
+        {"income_rest": "0\r\n1"},
+        {"real_rest": "1e-30"},
+        {"income_rest": "0.0000000001"},
+        {"real_rest": "-0.01"},
+        {"income_volume": "1"},
+        {"real_volume": "1"},
+        {"forward_rest": "1"},
+        {"active_type": None},
+        {"active_type": "Акции"},
+        {"active_name": None},
+        {"acc_code": None},
+        {"unknown_value": "1"},
+    ],
+)
+def test_unclassified_currency_proof_requires_every_row_to_be_explicitly_flat(overrides):
+    from hermes_finance.statement_import.broker_intake_evidence import zero_currency_account
+    from hermes_finance.statement_import.mybroker import parse_mybroker
+
+    xml, filename = _currency_xml({}, overrides)
+    source = parse_mybroker(xml, filename)
+    assert "position_row_unclassified" in source["endpoint_blockers"]
+    assert zero_currency_account(ET.fromstring(xml), source) is None
+
+
+@pytest.mark.parametrize(
+    "row,extra,reason",
+    [
+        ({"acc_code": "9999999"}, (), "position_row_unclassified"),
+        ({"real_rest": "invalid"}, (), "position_row_unclassified"),
+        ({}, (("Перевод", "Synthetic", "-12.34"),), "unrecognized_money"),
+    ],
+)
+def test_zero_currency_does_not_clear_other_source_or_money_gaps(db, row, extra, reason):
+    _save_currency(db, _currency_xml(row, extra_money=extra))
+    save_month(db)
+    result = read(db)
+    assert reason in {gap.code for gap in result.gaps}
+    assert "unknown_flow" in result.months[0].flags
+    for totals in (result.months[0].result, result.period, *result.segments):
+        assert totals.contributions_kopecks is totals.withdrawals_kopecks is None
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_zero_currency_manifest_reproduces_only_saved_proof_on_reattachment(
+    db, monkeypatch, legacy
+):
+    from test_statement_import_source_intake import intent
+
+    from hermes_finance.domain.source_intake import ReviewIntake
+    from hermes_finance.statement_import.mybroker import MyBrokerError
+
+    original = _currency_xml({})
+    with monkeypatch.context() as old:
+        if legacy:
+            old.setattr(source_intake, "zero_currency_account", lambda *_: None)
+        view = _save_currency(db, original)
+    before = snapshot(db)
+    assert _save_currency(db, original) == view
+    assert snapshot(db) == before
+    saved = _save_currency(db, original, request_id="new-save")
+    assert saved["manifest_digest"] == view["manifest_digest"]
+    assert saved["observations"] == view["observations"]
+    assert ("zero_currency_account" in saved) == (not legacy)
+    before = snapshot(db)
+    assert read(db).period.contributions_kopecks == (None if legacy else 100_000)
+    review = ReviewIntake.model_validate(intent(saved))
+    with db.session_factory() as session:
+        plan = source_intake.preview_review(session, saved["id"], *original, review)
+        assert plan["manifest_digest"] == view["manifest_digest"]
+        if not legacy:
+            monkeypatch.setattr(source_intake, "zero_currency_account", lambda *_: None)
+            with pytest.raises(MyBrokerError, match="source_intake_parser_revision_changed"):
+                source_intake.preview_review(session, saved["id"], *original, review)
+    assert snapshot(db) == before
+
+
 def test_seam_mismatch_chain_uses_months_own_opening(db):
     from decimal import ROUND_HALF_UP, localcontext
 

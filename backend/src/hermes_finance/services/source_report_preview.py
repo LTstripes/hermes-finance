@@ -99,7 +99,11 @@ def _classification_revision(rows):
     )
 
 
-def _money(document, payload, *, texts=None):
+def _money(document, payload, *, texts=None, legacy_ao=None):
+    from hermes_finance.services.source_investment_proofs import uses_casefolded_ao
+
+    if legacy_ao is None:
+        legacy_ao = not uses_casefolded_ao()
     texts = list(_narratives(payload)) if texts is None else texts
     if len(texts) != len(document["money"]):
         raise MyBrokerError("source_return_original_money_mismatch")
@@ -112,7 +116,18 @@ def _money(document, payload, *, texts=None):
             raw["amount"],
             source_account=raw["source_account"],
             selected_accounts={raw["source_account"]},
+            legacy_ao=legacy_ao,
         )
+        # The interval consumes signed postings directly. Never let a credit
+        # labelled as an outgoing AO transfer become an investment deposit.
+        if (
+            not legacy_ao
+            and kind == "external_withdrawal"
+            and operation.casefold().strip() == "перевод"
+            and narrative.casefold().startswith("в ао ")
+            and Decimal(raw["amount"]) >= 0
+        ):
+            kind = "unknown"
         security = parse_investment_money_security(narrative)
         redemption = None
         if narrative.startswith("полное погашение номинала "):
@@ -125,6 +140,7 @@ def _money(document, payload, *, texts=None):
                 "operation": operation,
                 "narrative": narrative,
                 "classification": kind,
+                **({"_legacy_ao": True} if legacy_ao else {}),
                 "security": security,
                 "redemption": redemption,
                 "minor": _minor(raw["amount"]),

@@ -1,20 +1,14 @@
-"""Strict synthetic regressions for remaining medium/low methodology audit findings.
-
-Fixed findings run as ordinary regressions. Deferred findings retain strict
-xfails; all fixtures and observations are synthetic.
-"""
+"""Synthetic regressions for the medium/low methodology audit findings."""
 
 from datetime import date
 from decimal import ROUND_DOWN, ROUND_UP, Decimal, localcontext
-from xml.etree import ElementTree as ET
 
 import pytest
 from test_source_monthly_returns_service import read, save_month
-from test_statement_import_broker_statement_provisional import _free_database, provisional_xml
+from test_statement_import_broker_statement_provisional import _free_database
 from test_statement_import_mybroker import ACCOUNT
 
 from hermes_finance.domain.xirr import XirrCashFlow, calculate_xirr
-from hermes_finance.services import source_intake
 from hermes_finance.services.source_money_classifications import default_classification
 
 pytestmark = [pytest.mark.service, pytest.mark.network_free]
@@ -27,60 +21,12 @@ def db(tmp_path):
     database.engine.dispose()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="deferred: protected mybroker.py discards unclassified position quantities",
-)
-def test_irrelevant_position_does_not_hide_known_external_flow_totals(db):
-    xml = ET.fromstring(provisional_xml(candidate_count=0))
-    positions = xml.find(".//{MyBroker}Details_Collection")
-    ET.SubElement(
-        positions,
-        "{MyBroker}Details",
-        {
-            "acc_code": ACCOUNT,
-            "active_type": "Валюта",
-            "active_name": "USD",
-            "income_rest": "0",
-            "real_rest": "0",
-        },
-    )
-    with db.session_factory() as session:
-        source_intake.save_intake(
-            session,
-            document=ET.tostring(xml, encoding="utf-8"),
-            filename="Брокерский 1234567 (01.04.30-30.04.30).xml",
-            request_id="astra-medium-zero-usd",
-        )
-    result = read(db)
-    # This test requires only the fully parsed Money schedule, not FX valuation.
-    totals = [result.months[0].result, result.period, *result.segments]
-    assert [(row.contributions_kopecks, row.withdrawals_kopecks) for row in totals] == [
-        (0, 0)
-    ] * len(totals)
-
-
 def test_transfer_with_coupon_income_narrative_is_not_coupon_income():
     classification = default_classification(
         "Перевод", "купонный доход Synthetic bond", "unsupported", "10.00"
     )
     # With no supported directed transfer evidence, preserve uncertainty.
     assert classification == "unknown"
-
-
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="deferred: classifier under concurrent change",
-)
-def test_ao_transfer_case_variants_have_the_same_classification():
-    narratives = ("в АО Synthetic", "В АО Synthetic", "в ао Synthetic")
-    actual = [
-        default_classification("Перевод", narrative, "unsupported", "-10.00")
-        for narrative in narratives
-    ]
-    assert actual == ["external_withdrawal"] * len(narratives)
 
 
 def test_one_day_doubling_has_a_finite_unique_xirr():

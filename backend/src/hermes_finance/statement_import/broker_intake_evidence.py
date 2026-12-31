@@ -10,7 +10,14 @@ from copy import deepcopy
 from decimal import Decimal, localcontext
 from xml.etree import ElementTree as ET
 
-from hermes_finance.statement_import.mybroker import NS, digest, parse_mybroker
+from hermes_finance.statement_import.mybroker import (
+    CURRENCY_TYPE,
+    NS,
+    MyBrokerError,
+    decimal,
+    digest,
+    parse_mybroker,
+)
 from hermes_finance.statement_import.mybroker_draft_structure import draft_structure_exceptions
 from hermes_finance.statement_import.mybroker_metadata import parse_section_metadata
 
@@ -26,6 +33,19 @@ _PROMO_GIFT = (
     "в соответствии с Правилами проведения акции."
 )
 
+_CURRENCY_FIELDS = {
+    "ISIN1",
+    "acc_code",
+    "active_name",
+    "active_type",
+    "place",
+    "income_rest",
+    "real_rest",
+    "income_volume",
+    "real_volume",
+    "forward_rest",
+}
+
 
 def _text(value):
     return " ".join((value or "").split())
@@ -40,6 +60,49 @@ def _minor(value):
     if not amount.is_finite() or amount != amount.to_integral_value() or abs(amount) > 2**63 - 1:
         return None
     return int(amount)
+
+
+def zero_currency_account(root, source):
+    """Prove all omitted Positions rows are flat currency rows of one native account.
+
+    Only an intake's original XML supplies these quantities. Keep S1 facts, row
+    ordinals and endpoint blockers untouched. Opaque rows that previously parsed
+    must still load even when a quantity cannot be interpreted.
+    """
+    if "position_row_unclassified" not in source["endpoint_blockers"]:
+        return None
+    known = {row["ordinal"] for row in source["positions"] + source["rub_money"]}
+    details = root.findall(
+        "m:Positions/m:Report/m:Tablix1/m:active_type_Collection/"
+        "m:active_type/m:Details_Collection/m:Details",
+        NS,
+    )
+    accounts = set()
+    for ordinal, row in enumerate(details):
+        if ordinal in known:
+            continue
+        if (
+            len(row)
+            or row.attrib.keys() - _CURRENCY_FIELDS
+            or (row.text or "").strip()
+            or (row.tail or "").strip()
+            or row.get("active_type") != CURRENCY_TYPE
+            or not re.fullmatch(r"[A-Z]{3}", row.get("active_name", ""))
+            or row.get("active_name") in {"RUB", "RUR"}
+            or row.get("ISIN1", "").strip()
+            or not row.get("acc_code")
+        ):
+            return None
+        try:
+            if any(decimal(row.get(key)) != "0" for key in ("income_rest", "real_rest")):
+                return None
+            for key in ("income_volume", "real_volume", "forward_rest"):
+                if key in row.attrib and decimal(row.get(key)) != "0":
+                    return None
+        except MyBrokerError:
+            return None
+        accounts.add(row.get("acc_code"))
+    return next(iter(accounts)) if len(accounts) == 1 else None
 
 
 def read_intake_evidence(document, filename, *, source=None, mapped_non_bond=()):

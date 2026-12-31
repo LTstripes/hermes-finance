@@ -32,6 +32,7 @@ from hermes_finance.services.source_money_classifications import (
     list_classifications,
     persist_money_classifications,
 )
+from hermes_finance.statement_import.broker_intake_evidence import zero_currency_account
 from hermes_finance.statement_import.mybroker import (
     MyBrokerError,
     canonical,
@@ -259,6 +260,9 @@ def _manifest(session, document, filename, *, stored_source=None):
         "inventory_count": len(observations),
         "observations_digest": digest(observations),
     }
+    account = zero_currency_account(root, source)
+    if account and evidence["row_accounts"] == [account]:
+        material["zero_currency_account"] = account
     return material, observations
 
 
@@ -900,6 +904,11 @@ def _view(session, original, *, include_money_classifications=True):
         "state": state,
         "original_required": True,
         "document": manifest["source"],
+        **(
+            {"zero_currency_account": manifest["zero_currency_account"]}
+            if "zero_currency_account" in manifest
+            else {}
+        ),
         "proposals": proposals,
         "review_summary": _review_summary(
             original, state, observations, proposals, reasons, link is not None
@@ -990,6 +999,9 @@ def _review(session, intake_id, document, filename, intent):
     if intent.expected_head_seq != view["head_seq"]:
         raise MyBrokerError("source_intake_preview_stale")
     manifest, observations = _manifest(session, document, filename, stored_source=view["document"])
+    # Reproduce the original manifest shape, never backfill an older intake.
+    if "zero_currency_account" not in view:
+        manifest.pop("zero_currency_account", None)
     if digest(manifest) != view["manifest_digest"]:
         raise MyBrokerError("source_intake_parser_revision_changed")
     state = view["state"]

@@ -207,9 +207,12 @@ SEMANTIC_MODULES = (
 # V40 still seals the same native inputs, proofs and financial decisions.
 # #1130 adds a cash-only inventory for annual tax comparisons. The ordinary
 # return reader still requires every section and preserves its V40 blockers.
+# V41 seals the case-insensitive outgoing AO rule on new confirmations only.
+# Exact older proofs use their former grammar. The intake-only zero currency
+# fact preserves external Money totals without changing custody or S1 facts.
 SEMANTICS_PIN = (
-    "source_investment_semantics_v40",
-    "8388815fd3d26d4462f6cfec851e799ada8450c8e7dd131c2a52308377527e0b",
+    "source_investment_semantics_v41",
+    "f05ab9f4705e0b7d20020c9be18deb8c05e1c865c23918d4af36d453e586e531",
 )
 
 

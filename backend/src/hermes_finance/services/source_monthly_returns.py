@@ -725,6 +725,7 @@ def _read_monthly_returns(
     gaps = []
     money = defaultdict(list)
     uncertain_source_months = set()
+    unclassified_position_months = set()
     conflicting_endpoint_dates = set()
     source_flow_reasons = defaultdict(set)
     pending_cancellations = set()
@@ -785,6 +786,14 @@ def _read_monthly_returns(
             period_inferred = "period_inferred_from_content" in document.get("warnings", [])
             if period_inferred:
                 financial_blockers.add("source_period_inferred")
+            # An original-bound zero currency proof can preserve the Money
+            # schedule only. Even a clean overlapping report cannot grant a
+            # valuation or return on the strength of this exception.
+            zero_currency_only = (
+                scope_valid
+                and financial_blockers == {"position_row_unclassified"}
+                and view.get("zero_currency_account") in native_scope
+            )
             covered_month = start.replace(day=1)
             while covered_month <= end:
                 month_blockers = financial_blockers.copy()
@@ -793,7 +802,10 @@ def _read_monthly_returns(
                 ):
                     pending_cancellations.add((original.id, covered_month))
                 if month_blockers:
-                    uncertain_source_months.add(covered_month)
+                    if zero_currency_only:
+                        unclassified_position_months.add(covered_month)
+                    else:
+                        uncertain_source_months.add(covered_month)
                     source_flow_reasons[covered_month].update(month_blockers)
                     gaps.extend(
                         SourceReturnGap(
@@ -1041,16 +1053,18 @@ def _read_monthly_returns(
             calculated = replace(
                 calculated, reason_codes=(*calculated.reason_codes, "duplicate_position")
             )
-        if month in uncertain_months:
+        unknown_flow = month in uncertain_months
+        blocked = unknown_flow or month in unclassified_position_months
+        if blocked:
             calculated = replace(
                 calculated,
-                contributions_kopecks=None,
-                withdrawals_kopecks=None,
+                contributions_kopecks=None if unknown_flow else calculated.contributions_kopecks,
+                withdrawals_kopecks=None if unknown_flow else calculated.withdrawals_kopecks,
                 growth_kopecks=None,
                 modified_dietz_return=None,
                 reason_codes=(
                     *calculated.reason_codes,
-                    "unknown_flow",
+                    *(("unknown_flow",) if unknown_flow else ()),
                     *(("currency_unsupported",) if month in currency_months else ()),
                     *sorted(source_flow_reasons[month]),
                 ),
@@ -1073,14 +1087,10 @@ def _read_monthly_returns(
                 tuple(flags),
                 previous_closing,
                 income[month]["coupon"]
-                if income_covered
-                and month not in uncertain_months
-                and (month, "coupon") not in ambiguous_income
+                if income_covered and not blocked and (month, "coupon") not in ambiguous_income
                 else None,
                 income[month]["dividend"]
-                if income_covered
-                and month not in uncertain_months
-                and (month, "dividend") not in ambiguous_income
+                if income_covered and not blocked and (month, "dividend") not in ambiguous_income
                 else None,
                 month in assumed_income_months,
             )
@@ -1270,12 +1280,17 @@ def _period_totals(rows, schedule, uncertain_months, adjustments):
         chain_reason_codes=tuple(chain_reasons),
         missing_endpoint=any(row.result.missing_endpoint for row in rows),
     )
-    if any(row.result.closing_date.replace(day=1) in uncertain_months for row in rows):
-        flow_reasons = tuple(reason for reason in chain_reasons if reason in _FLOW_REASONS)
+    unknown_flow = any(row.result.closing_date.replace(day=1) in uncertain_months for row in rows)
+    if unknown_flow or "position_row_unclassified" in chain_reasons:
+        flow_reasons = (
+            tuple(reason for reason in chain_reasons if reason in _FLOW_REASONS)
+            if unknown_flow
+            else ("position_row_unclassified",)
+        )
         period = replace(
             period,
-            contributions_kopecks=None,
-            withdrawals_kopecks=None,
+            contributions_kopecks=None if unknown_flow else period.contributions_kopecks,
+            withdrawals_kopecks=None if unknown_flow else period.withdrawals_kopecks,
             growth_kopecks=None,
             xirr_annualized_return=None,
             xirr_period_return=None,

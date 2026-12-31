@@ -88,9 +88,7 @@ def _statement(session, plan, schedule, *, promo=None):
     original, view = proofs._bound_view(inputs, plan["source_sha256"])
     if original.id != plan["intake_id"]:
         raise _Incomplete("investment_proof_stale")
-    money = proofs._captured_money(
-        session, view["document"], view, reviewed_gift_refs=plan.get("reviewed_gift_refs", ())
-    )
+    money = proofs._proof_money(session, view, plan)
     # Only subdivide cash already included by the accepted schedule. A label
     # never upgrades an unknown, adds another inflow or edits an Owner decision.
     remaining = Counter(schedule)

@@ -1298,6 +1298,105 @@ def test_default_rules(operation, narrative, kind, amount, expected):
     assert default_classification(operation, narrative, kind, amount) == expected
 
 
+@pytest.mark.parametrize("prefix", ["в АО", "В АО", "в ао", "В аО", "в Ао"])
+def test_ao_transfer_case_variants_have_the_same_classification(prefix):
+    assert (
+        default_classification("Перевод", f"{prefix} Synthetic", "unsupported", "-10.00")
+        == "external_withdrawal"
+    )
+
+
+@pytest.mark.parametrize(
+    "operation,narrative",
+    [
+        ("Перевод", "АО Synthetic"),
+        ("Перевод", "из ао Synthetic"),
+        ("Перевод", "В АОО Synthetic"),
+        ("Перевод", "В АО  "),
+        ("Перевод", "В АО Synthetic\r\nиз АО Other"),
+        ("Перевод", "В АО Synthetic из ао Other"),
+        ("Перевод", "В АО Synthetic внутри брокера"),
+        ("Перевод", "В AO Synthetic"),
+        ("Перевод", "Synthetic в ао Other"),
+        ("Synthetic", "В АО Synthetic"),
+    ],
+)
+def test_ao_transfer_does_not_infer_an_unsupported_direction(operation, narrative):
+    assert default_classification(operation, narrative, "unsupported", "-10.00") == "unknown"
+
+
+@pytest.mark.parametrize("amount", ["0", "10"])
+def test_outgoing_ao_requires_a_debit_for_monthly_and_pdf_schedules(db, amount):
+    from hermes_finance.services.source_report_preview import _money
+
+    intake, (xml, _) = save_month(
+        db, candidate_count=0, extra=(("Перевод", "В ао Synthetic", amount),)
+    )
+    with db.session_factory() as session:
+        view = source_intake.read_intake(session, intake)
+    assert _money(view["document"], xml)[0]["classification"] == "unknown"
+    result = read(db)
+    assert not result.flows
+    assert result.period.contributions_kopecks is result.period.withdrawals_kopecks is None
+    assert "unknown_flow" in result.months[0].flags
+
+
+def test_legacy_ao_gift_retains_the_promo_grammar_of_its_proof():
+    from test_statement_import_broker_statement_provisional import FILENAME_APRIL, provisional_xml
+
+    from hermes_finance.services.source_money_classifications import is_promo_deposit
+    from hermes_finance.services.source_report_preview import _money
+    from hermes_finance.statement_import.mybroker import parse_mybroker
+
+    xml = provisional_xml(
+        candidate_count=0, extra_money=(("Перевод", "В аО Synthetic подарок по акции", "10"),)
+    )
+    document = parse_mybroker(xml, FILENAME_APRIL)
+    old = _money(document, xml, legacy_ao=True)[0]
+    assert old["classification"] == "external_deposit" and is_promo_deposit(old)
+    assert _money(document, xml)[0]["classification"] == "unknown"
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_ao_default_refresh_requires_new_save_and_retains_manual_unknown(db, monkeypatch, manual):
+    from functools import partial
+
+    from hermes_finance.services import source_money_classifications as rules
+
+    with monkeypatch.context() as old:
+        old.setattr(
+            rules, "default_classification", partial(default_classification, legacy_ao=True)
+        )
+        intake, (xml, filename) = save_month(
+            db, candidate_count=0, extra=(("Перевод", "В аО Synthetic", "-10.00"),)
+        )
+    previous = saved_rows(db, intake)[0]
+    assert previous.classification == "unknown"
+    if manual:
+        with db.session_factory() as session:
+            rules.choose_classification(session, intake, previous.source_reference, "unknown")
+    before = snapshot(db)
+    with db.session_factory() as session:
+        ack = source_intake.save_intake(
+            session, document=xml, filename=filename, request_id="save-4-None"
+        )
+        assert ack["duplicate"]
+    assert read(db).period.withdrawals_kopecks is None
+    assert snapshot(db) == before
+    with db.session_factory() as session:
+        source_intake.save_intake(session, document=xml, filename=filename, request_id="refresh-ao")
+    actual = saved_rows(db, intake)[0]
+    assert actual.source_reference == previous.source_reference
+    assert actual.created_at == previous.created_at
+    assert actual.narrative == "В аО Synthetic"
+    if manual:
+        assert (actual.classification, actual.status) == ("unknown", "confirmed")
+        assert read(db).period.withdrawals_kopecks is None
+    else:
+        assert (actual.classification, actual.status) == ("external_withdrawal", "assumed")
+        assert read(db).period.withdrawals_kopecks == 1000
+
+
 def test_bound_closed_month_rejects_choice_until_explicit_reopen(db):
     from test_statement_import_broker_statement_provisional import FILENAME_APRIL, provisional_xml
 

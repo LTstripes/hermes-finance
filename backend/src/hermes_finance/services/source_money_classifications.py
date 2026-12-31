@@ -176,6 +176,7 @@ def default_classification(
     source_account=None,
     selected_accounts=None,
     distinguish_promo=False,
+    legacy_ao=False,
 ):
     # A settlement label alone cannot prove a verbal NKD purchase link.
     if kind in {"commission", "settlement"} and _is_verbal_nkd(f"{operation} {narrative}"):
@@ -207,8 +208,21 @@ def default_classification(
             source_account=source_account,
             selected_accounts=selected_accounts,
         )
-    if op == "перевод" and re.fullmatch(r"в АО [^\r\n]+", narrative):
-        return "external_withdrawal"
+    if op == "перевод":
+        if legacy_ao:
+            if re.fullmatch(r"в АО [^\r\n]+", narrative):
+                return "external_withdrawal"
+        elif narrative.casefold().startswith("в ао "):
+            destination = narrative[5:]
+            if (
+                not destination.strip()
+                or "\r" in destination
+                or "\n" in destination
+                or re.search(r"\b(?:из|в) ао\b", destination.casefold())
+            ):
+                return "unknown"
+            # This labels a direction only. A posting still requires a debit.
+            return "external_withdrawal"
     # Bank words must accompany a direction; arbitrary transfers stay unknown.
     for value in (op, narrative.casefold().strip()):
         if re.fullmatch(r"(?:перевод )?из .+банк.*", value) or value == "incoming bank transfer":
@@ -283,6 +297,7 @@ def is_promo_deposit(row):
             source_account=row["source_account"],
             selected_accounts={row["source_account"]},
             distinguish_promo=True,
+            legacy_ao=row.get("_legacy_ao", False),
         )
         == "external_gift"
     )

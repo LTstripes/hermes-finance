@@ -16,7 +16,17 @@ synthetic-only inputs and no commit/push instruction.
   claimed. Applicable C7 numerical, monthly-chain and income/coverage clauses,
   D2/D4/D5 and current status were read.
 
-## Per-finding outcome
+## Follow-up
+
+The original findings below record the scope of PR #928. All three deferred
+cases now run as ordinary synthetic regressions. Finding 1 is covered by
+`test_source_monthly_returns_service.py` with original-bound zero currency
+evidence for external Money totals only. The valuation blocker remains.
+Finding 2 stays in `test_astra_medium_xfail.py`. Finding 3 is covered by
+`test_source_money_classifications_service.py` and the XML/PDF compatibility
+tests in `test_statement_import_mybroker_preflight.py`.
+
+## Per-finding outcome in PR #928
 
 | N | Finding | Outcome | Product behavior / deferral reason |
 | --- | --- | --- | --- |

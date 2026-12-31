@@ -47,8 +47,10 @@ def _zero_opening(document):
 
 
 def _operation_classification(choice, amount):
+    # This fallback only sees saved UNKNOWNs. A new AO default takes effect
+    # through an explicit Save, never by reinterpreting one during GET.
     classification = default_classification(
-        choice["operation"], choice["narrative"], None, Decimal(amount) / 100
+        choice["operation"], choice["narrative"], None, Decimal(amount) / 100, legacy_ao=True
     )
     if (
         classification == "unknown"
