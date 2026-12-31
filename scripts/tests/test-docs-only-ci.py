@@ -16,6 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from doc_links import broken_links, check_repository
 from docs_only_ci import (
     EXACT_DOCS,
     OMITTED_JOBS,
@@ -52,6 +53,22 @@ PRODUCT_IF = (
     "needs.docs-only-classify.result != 'success' || "
     "needs.docs-only-classify.outputs.mode != 'docs-only')"
 )
+
+
+class DocumentationLinksTests(unittest.TestCase):
+    def test_tracked_links_and_anchors(self):
+        self.assertEqual(check_repository(ROOT), [])
+
+    def test_examples_do_not_create_links_or_anchors(self):
+        documents = {
+            "docs/guide.md": '## A title\n## A title\n```sh\n<a id="hidden"></a>\n[x](bad)\n```\n<a id="ok"></a>',
+            "README.md": "[a](docs/guide.md#a-title-1) [b](docs/guide.md#ok)\n"
+            "[c](docs/guide.md#hidden)\n[d](MISSING.md) [e](https://example.org)",
+        }
+        self.assertEqual(
+            list(broken_links(set(documents), documents)),
+            ["README.md:2: docs/guide.md#hidden", "README.md:3: MISSING.md"],
+        )
 
 
 def record(
