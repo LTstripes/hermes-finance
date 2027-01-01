@@ -113,6 +113,10 @@ _WARNING_MESSAGES = {
     "incomplete_12_month_window": (
         "Fewer than 12 eligible closed months are available for the rolling actual average."
     ),
+    "deposit_interest_overlap": (
+        "Прогноз пассивного дохода складывает проценты с датой и оценку по тому же счёту за месяц. "
+        "Возможен двойной учёт. В календаре выплата с датой заменяет оценку."
+    ),
     "deposit_projection_approximate": (
         "Deposit estimates stop at known maturity and assume unchanged rates and balances."
     ),

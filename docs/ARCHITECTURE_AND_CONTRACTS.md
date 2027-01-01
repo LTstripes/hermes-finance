@@ -895,7 +895,11 @@ basis-point rate × actual days / days in the respective calendar year (365/366)
 Split year crossings before adding exact fractions, then round HALF_UP once per
 deposit to kopecks. Assume unchanged balance/rate, no compounding and no tax
 deduction; this is an accrual estimate, never a known payment date or credited
-income. Existing monthly `balance × rate / 12` forecasts remain unchanged.
+income. Undated accounts keep their twelve monthly estimates. A fixed term
+caps accrual at the inclusive contractual end. Differences of rounded cumulative
+amounts reconcile to the whole interval, including days in the last partial
+calendar month. An ambiguous renewal, a redeemed balance or a contract with
+multiple possible balances contributes no projected interest. No renewal is assumed.
 
 `UpcomingEventsWindow` keeps its dated `items`, `passive_income` and
 `total_cash_flow` meanings. Additive `deposit_estimates` list snapshot identity,
@@ -11230,7 +11234,7 @@ evidence.
 
 <a id="c8"></a>
 
-Actual deposit interest is counted once from its canonical snapshot source; generic ICF interest cannot silently become a second deposit-interest bucket. Deposit forecast is an explicitly approximate annualisation of the selected-month snapshot plus additive manual interest with component breakdown; maturity/rate changes are not modeled. Planned IIS benefits stay separate from received actual benefits; eligible_close_at is an Owner-entered control date and is not a legal eligibility determination.
+Actual deposit interest is counted once from its canonical snapshot source; generic ICF interest cannot silently become a second deposit-interest bucket. The C04 deposit forecast uses the term limits in §9.9 and adds manual interest. It assumes the observed rate stays constant. When a dated payment and an estimate cover the same account and month, both archives flag the potential overlap with deposit_interest_overlap. The calendar substitutes the dated interest for that month's estimate. Planned IIS benefits stay separate from received actual benefits; eligible_close_at is an Owner-entered control date and is not a legal eligibility determination.
 
 ## 8. Tax, IIS, actual income, goals, risk and scenarios
 
@@ -16006,7 +16010,7 @@ shape, including NULL value and unknown precision when no effective amount exist
 | Total income | `services.total_income.total_income` (C8) | `income_summary` projects the three CLOSED-history windows without recalculating sums or averages. Salary estimates are analytical only; paid bonuses stay in their payment months; `other_sum` is separate from total income. |
 | Actual passive income | `passive_income_for_month` | Deposit actual interest + coupon net + dividend net + other capital income net. Cashback, active income, deposits, withdrawals, redemption, and price growth are excluded. Persisted net amounts are not taxed or commissioned twice. |
 | Rolling actual average | `passive_income_average` / ADR 0008 | Last at most 12 eligible CLOSED records on/after the configured history boundary. Missing or draft months do not enter the denominator. |
-| Passive-income forecast | `forecast_passive_income` | Expected interest/coupons/other plus the actual CLOSED-month dividend component. Expected dividends are not added again. Redemption remains principal and is excluded. Persisted deposit monthly estimates are annualized by the current approximate method and labelled accordingly. |
+| Passive-income forecast | `forecast_passive_income` | Expected interest/coupons/other plus the actual CLOSED-month dividend component. Expected dividends are not added again. Redemption remains principal and is excluded. Deposit estimates use known maturity dates and disclose the constant-rate assumption. |
 | Main passive-income goal | persisted `goals` plus `build_goal_achievement_summary` | Current value is the rolling actual average after R02-27, not the C04 forecast. A below-target future date remains `not_projectable` when no trajectory exists. |
 | Monthly cash context | `cash_balance_for_month`, `actual_net_for_month`, expense and saving services | `cash_flow_after_allocations` is the derived surplus. `monthly_cash_balance` remains a backward-compatible alias and is never physical cash. Persisted cash is only `current_portfolio.cash_balances`. |
 | Market value change / return | no accepted aggregate service currently exists | Both fields stay unavailable in v1. A consumer may inspect point-in-time valuations, but must not relabel liquid-capital delta as market value change or market value change as investment return. |
@@ -16304,6 +16308,13 @@ A fraction of 0.01 equals one percent or 100 basis points.
 
 forecast_evidence contains plan and, for the latest closed month, current.
 A partial horizon qualifies the forecast and calendar. Principal is not income.
+On account settings changes, preserve the prior capital and return flags for
+already closed months on first change. Explicit dated return membership takes
+precedence for its own period. An account leaves the payout scope only when
+both flags exclude it. Migration 0094 does not infer earlier changes.
+A gold quantity conflict belongs to the actual valuation snapshot within the
+confirmed history. It does not move to a later month merely because a more
+recent price was saved.
 budget_evidence separates observed receipts, destinations, consumption,
 coverage and adjacent-month comparability. income_summary reuses T1 windows.
 mortgage_coverage_gap.amount is liquid capital net of the confirmed mortgage.

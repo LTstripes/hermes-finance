@@ -189,21 +189,21 @@ def test_both_pairs_compare_only_identical_statement_accounts(
         assert statement["pnl_kopecks"] == "18000", statement
         assert statement["modified_dietz_return"] and statement["xirr_period_return"]
         cash = statement["cash_reconciliation"]
-        assert cash["total"]["closing_kopecks"] == 198000
-        assert cash["total"]["difference_kopecks"] == 0
-        assert cash["total"]["net_flow_kopecks"] == int(statement["net_flow_kopecks"]) == 400000
+        assert cash["total"]["closing_kopecks"] == "198000"
+        assert cash["total"]["difference_kopecks"] == "0"
+        assert cash["total"]["net_flow_kopecks"] == statement["net_flow_kopecks"] == "400000"
         assert not any(
             v in json.dumps(cash) for v in (*NAMES, source.sha256, "joint-month", FILENAME)
         )
         for row in cash["accounts"]:
-            assert row["balance"]["trade_settlement_kopecks"] == -100000
-            assert row["balance"]["trade_commission_kopecks"] == -1000
-            assert row["balance"]["difference_kopecks"] == 0
+            assert row["balance"]["trade_settlement_kopecks"] == "-100000"
+            assert row["balance"]["trade_commission_kopecks"] == "-1000"
+            assert row["balance"]["difference_kopecks"] == "0"
             assert row["movements"] == [
                 dict(
                     date="2030-01-17",
                     kind="other_deposit",
-                    amount_kopecks=200000,
+                    amount_kopecks="200000",
                     status="assumed",
                     basis="default_rule",
                 )
@@ -227,8 +227,8 @@ def test_both_pairs_compare_only_identical_statement_accounts(
             assert "snapshot_coverage_changed" in check["reason_codes"]
             assert check["bridge"] is latest["residual_split"] is None
         else:
-            assert check["bridge"]["investment_residual_kopecks"] == 418000
-            assert check["bridge"]["external_less_known_transfers_kopecks"] == 400000
+            assert check["bridge"]["investment_residual_kopecks"] == "418000"
+            assert check["bridge"]["external_less_known_transfers_kopecks"] == "400000"
             assert "capital_investment_flows_unproven" in check["market_reason_codes"]
 
 

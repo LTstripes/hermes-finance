@@ -2732,11 +2732,11 @@ def test_sber_partial_to_verified_ledger_preserves_manual_and_loan_and_closed_re
         for query in ("?mode=full", "?mode=overview"):
             finance, spending = _read_zip(client.get("/api/export/ai-reviews/zip" + query))
             row = spending["months"][0]
-            assert row["total"] == "77.40" and not row["statement_coverage"][0]["full"]
+            assert row["total"] == "77.40" and not row["analysis"]["accounts"][0]["full"]
             assert row["statement_income"] == {"vacation": "1000.00"}
             assert len(row["bank_credits"]) == 1
             (report,) = finance["expense_reconciliation"]["months"]
-            assert report["basis"] == "diary" and report["report_kopecks"] == 7740
+            assert report["basis"] == "diary" and report["report_kopecks"] == "7740"
             assert "synthetic.md" not in str(spending) and "test.pdf" not in str(finance)
         fresh, path = preview(corrected)
         assert fresh["coverage"]["full"] and not fresh["blocking"]["needs_partial_confirmation"]
@@ -2758,7 +2758,7 @@ def test_sber_partial_to_verified_ledger_preserves_manual_and_loan_and_closed_re
                 session, generated_at="2030-11-01T00:00:00+00:00", _overview=not paired
             )["months"][0]
             assert exported["statement_income"] == {"vacation": "1000.00"}
-            assert exported["total"] == "77.40" and exported["statement_coverage"][0]["full"]
+            assert exported["total"] == "77.40" and exported["analysis"]["accounts"][0]["full"]
 
 
 def test_pending_exclusion_reopens_manual_link_already_chosen_in_preview(db):

@@ -209,6 +209,31 @@ def test_same_day_gold_history_and_snapshot_quantity_conflict_in_intake_and_expo
             assert not gold["can_preview_extension"]
             assert gold["value_rub"] == "24800.00" and gold["history_result_rub"] is None
 
+    may = _month(session, 5, year=2033)
+    later_id = may.id
+    create_position_snapshot(
+        session,
+        reporting_month_id=later_id,
+        account_id=account,
+        instrument_id=instrument,
+        quantity="9",
+        average_cost_per_unit="3000",
+        market_price_per_unit="3300",
+        price_date=may.snapshot_date,
+    )
+    close_reporting_month(session, later_id)
+    with TestClient(create_app(db)) as client:
+        prior = _preview(client, mid)["valuations"]["gold"][0]
+        assert "gold_snapshot_quantity_mismatch" in prior["gaps"]
+        for valuations in [
+            _preview(client, later_id)["valuations"],
+            *(r["portfolio_evidence"]["valuations"] for r in _reports(client)),
+        ]:
+            (later,) = valuations["gold"]
+            assert "gold_snapshot_quantity_mismatch" not in later["gaps"]
+            assert "history_gap" in later["gaps"]
+            assert later["gap_from"] == "2033-05-01" and not later["can_preview_extension"]
+
 
 def test_overview_omits_personal_labels_and_preserves_totals(db):
     from test_ai_analysis_bundle_export import _seed_history

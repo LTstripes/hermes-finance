@@ -235,7 +235,7 @@ SEMANTIC_MODULES = (
 # V44 adds dated payout scope, forecast coverage and position evidence.
 SEMANTICS_PIN = (
     "source_investment_semantics_v44",
-    "7ce213dc8a0f7efbf4f82bad14d445422982db8177a0f93bb34c0a769e7754ec",
+    "03da5ba31c3e1128d52f0f109d1dd258d111e4d621ba7ea0a9db729d59a4fae6",
 )
 
 

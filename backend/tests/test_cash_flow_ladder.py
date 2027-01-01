@@ -234,6 +234,27 @@ def test_fixed_deposit_uses_daily_amounts_and_keeps_last_partial_month(tmp_path)
         c04 = forecast_passive_income(session, mid, "v1")
         assert c04.annual_total.kopecks == 384000
         assert any("двойной учёт" in w for w in c04.warnings)
+        from fastapi.testclient import TestClient
+        from test_ai_spending_review_api import _read_zip
+        from test_spending_diary import md_file, upload
+
+        from hermes_finance.main import create_app
+
+        upload(session, md_file(month="2030-05"), month="2030-05", source="manual_md")
+        session.commit()
+        with TestClient(create_app(database)) as client:
+            for mode in ("overview", "full"):
+                report, _ = _read_zip(
+                    client.get("/api/export/ai-reviews/zip", params={"mode": mode})
+                )
+                forecast = report["sections"]["passive_income"]["data"]["forecast"]
+                assert forecast["annual_total"]["value"]["amount"] == "3840.00"
+                assert report["forecast_evidence"]["plan"]["totals"]["income"] == "3640.00"
+                assert "deposit_interest_overlap" in forecast["warning_codes"]
+                assert any(
+                    w["code"] == "deposit_interest_overlap" and "двойной учёт" in w["message"]
+                    for w in report["warnings"]
+                )
     finally:
         session.close()
         database.engine.dispose()

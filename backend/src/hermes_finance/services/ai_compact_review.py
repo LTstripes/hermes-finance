@@ -230,14 +230,21 @@ def group_broker_warnings(sections, trades, accounts):
             or not item["message"].endswith(" " + _BROKER_NOTE)
         ):
             continue
-        name, _, reason = item["message"].removesuffix(" " + _BROKER_NOTE).rpartition(": ")
-        if not reason or len(refs[name]) != 1:
+        name, separator, reason = item["message"].removesuffix(" " + _BROKER_NOTE).rpartition(": ")
+        # The broker heading can contain the owner's label even if its account
+        # was renamed or shares that label with another account.
+        safe = _BROKER_REASONS.get(item["code"])
+        if safe is None:
+            safe = (
+                reason[0].upper() + reason[1:]
+                if separator and reason and name in refs
+                else "Нужна проверка брокерской выписки."
+            )
+        if len(refs.get(name, ())) != 1 or not separator or not reason:
+            item["message"] = f"{safe} {_BROKER_NOTE}"
             continue
         ref = refs[name][0]
-        item.update(
-            account_ref=ref,
-            message=_BROKER_REASONS.get(item["code"], reason[0].upper() + reason[1:]),
-        )
+        item.update(account_ref=ref, message=safe)
         key = ref, item["as_of"]
         if key not in seen:
             item["instruction"] = _BROKER_NOTE

@@ -51,7 +51,10 @@ from hermes_finance.services.deterministic_insights import (
     DeterministicInsightsResult,
     build_deterministic_insights,
 )
-from hermes_finance.services.forecast_passive_income import forecast_passive_income
+from hermes_finance.services.forecast_passive_income import (
+    DEPOSIT_OVERLAP_WARNING,
+    forecast_passive_income,
+)
 from hermes_finance.services.goal_achievement import build_goal_achievement_summary
 from hermes_finance.services.iis_result import benefit_visible_at, iis_result
 from hermes_finance.services.instruments import list_instruments, unused_archived_ids
@@ -1121,6 +1124,11 @@ def assemble_ai_analysis_bundle(
             "info",
             "passive_income",
             "Deposit estimates stop at known maturity and assume unchanged rates and balances.",
+        )
+    if DEPOSIT_OVERLAP_WARNING in forecast.warnings:
+        forecast_reasons.append("deposit_interest_overlap")
+        add_warning(
+            "deposit_interest_overlap", "warning", "passive_income", DEPOSIT_OVERLAP_WARNING
         )
     if not average.is_complete_12m:
         forecast_reasons.append("incomplete_dividend_history")

@@ -267,6 +267,29 @@ def test_broker_instructions_group_only_within_exact_account_and_date():
     assert rows[0]["message"] == rows[1]["message"] != rows[2]["message"] == "Причина."
 
 
+def test_ambiguous_or_missing_broker_label_does_not_disclose_names_or_guess_links():
+    name = "PrivateMarker: repeated"
+    message = (
+        f"{name}: не сходятся остатки. Проверь подробности в разделе «Месяц → Брокерские выписки»."
+    )
+    for accounts in ([], [dict(name=name, ref="acct-1"), dict(name=name, ref="acct-2")]):
+        row = dict(
+            type="close_guard",
+            source="close_readiness",
+            code="cash_control_mismatch",
+            as_of="2030-01-31",
+            message=message,
+        )
+        sections = dict(
+            data_quality=dict(data=dict(deterministic_insights=[row])),
+            current_portfolio=dict(data=dict(snapshot_date="2030-01-31", accounts=accounts)),
+        )
+        group_broker_warnings(sections, [], {})
+        assert "PrivateMarker" not in str(row)
+        assert "Брокерские выписки" in row["message"]
+        assert not {"account_ref", "execution_refs", "instruction"} & row.keys()
+
+
 def test_warning_limits_retain_scope_and_machine_codes():
     codes = [
         "stale_valuation",
