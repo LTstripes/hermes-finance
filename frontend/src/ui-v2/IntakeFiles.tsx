@@ -12,6 +12,7 @@ type Selection = {
 };
 const Context = createContext<{
   selection: Selection | null;
+  handoff?: { intake?: string; file?: number };
   set: (value: Selection | null) => void;
 }>({ selection: null, set: () => {} });
 
@@ -19,7 +20,7 @@ const Context = createContext<{
 // receives an opaque reference, never a path, file bytes or permission to apply.
 export function IntakeFiles({ children }: { children: ReactNode }) {
   const [selection, set] = useState<Selection | null>(null);
-  const { pathname, search } = useLocation();
+  const { pathname, search, state } = useLocation();
   useEffect(() => {
     const period = new URLSearchParams(search).get("month");
     if (!selection) return;
@@ -38,7 +39,7 @@ export function IntakeFiles({ children }: { children: ReactNode }) {
       }),
     [],
   );
-  return <Context.Provider value={{ selection, set }}>{children}</Context.Provider>;
+  return <Context.Provider value={{ selection, set, handoff: state }}>{children}</Context.Provider>;
 }
 
 export const useIntake = () => useContext(Context);
@@ -64,14 +65,18 @@ export function useSelectedStatement(month: string) {
 }
 
 export function useSelectedBrokerFiles(monthId: number) {
-  const { selection } = useIntake();
-  const { state } = useLocation();
+  const { selection, handoff: state } = useIntake();
   if (
     !selection ||
     selection.id !== monthId ||
     state?.intake !== selection.revision ||
-    !selection.broker.includes(state.file)
+    !selection.broker.includes(state?.file ?? -1)
   )
-    return [];
-  return selection.broker.map((number) => selection.files[number - 1]);
+    return { load: [], originals: [] };
+  return {
+    load: selection.broker
+      .filter((number) => selection.kinds[number])
+      .map((number) => selection.files[number - 1]),
+    originals: selection.broker.map((number) => selection.files[number - 1]),
+  };
 }

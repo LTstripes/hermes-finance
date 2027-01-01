@@ -59,7 +59,6 @@ type Income = {
 type Check = {
   name?: string;
   count?: number;
-  account_id?: number;
   kind: string;
   source: string;
   day: string;
@@ -185,9 +184,11 @@ function Credits({ group }: { group: Income }) {
 const isBroker = (p: Paper) => p.source === "mybroker_xml" || p.source === "investment_pdf";
 const ready = (p: Paper) => ["new", "replacement", "continue", "preview_failed"].includes(p.status);
 function Detail({ data, files }: { data: Review; files: File[] }) {
-  const current = data.documents.filter((p) => p.status === "current" || p.status === "duplicate");
+  const current = data.documents.filter(
+    (p) => (p.status === "current" && !isBroker(p)) || p.status === "duplicate",
+  );
   const pending = data.documents.filter((p) => !current.includes(p));
-  const brokers = pending.filter((p) => isBroker(p) && ready(p));
+  const brokers = data.documents.filter((p) => isBroker(p) && (ready(p) || p.status === "current"));
   const render = (p: Paper) => (
     <div className={styles.file} key={p.file}>
       <div>
@@ -412,7 +413,9 @@ export function MonthIntake({ id, month, closed }: { id: number; month: string; 
               kinds: Object.fromEntries(
                 value.documents.filter(ready).map((p) => [p.file, p.source ?? ""]),
               ),
-              broker: value.documents.filter((p) => isBroker(p) && ready(p)).map((p) => p.file),
+              broker: value.documents
+                .filter((p) => isBroker(p) && (ready(p) || p.status === "current"))
+                .map((p) => p.file),
             }
           : null,
       );
@@ -459,7 +462,14 @@ export function MonthIntake({ id, month, closed }: { id: number; month: string; 
       setError("Нет выписок поддерживаемых форматов.");
       return;
     }
-    void read(selected, all.length - selected.length);
+    // Chromium otherwise puts the relative directory in multipart filenames,
+    // breaking the broker's exact document-name receipt on the next screen.
+    const originals = selected.map((f) =>
+      f.webkitRelativePath
+        ? new File([f], f.name, { type: f.type, lastModified: f.lastModified })
+        : f,
+    );
+    void read(originals, all.length - selected.length);
   }
   return (
     <details className={styles.wrap} open={initial !== null || undefined}>

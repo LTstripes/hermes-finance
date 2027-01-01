@@ -61,6 +61,7 @@ const state = {
     { id: 1, name: "Пример А", kind: "deposit", status: "active", terms: null, snapshots: [] },
     { id: 2, name: "Пример Б", kind: "deposit", status: "active", terms: null, snapshots: [] },
     { id: 3, name: "Пример В", kind: "savings", status: "active", terms: null, snapshots: [] },
+    { id: 4, name: "Пример Г", kind: "savings", status: "active", terms: null, snapshots: [] },
   ],
   legs: bank,
   history: [],
@@ -185,6 +186,8 @@ it("для переезда доступны только подходящие �
   mount();
   await screen.findByLabelText("Прежний счёт");
   set("Прежний счёт", "3");
+  expect(screen.getByLabelText("Новый договор на счёте")).toHaveValue("");
+  set("Новый договор на счёте", "4");
   expect(screen.queryByLabelText("Дата окончания")).toBeNull();
   expect(screen.queryByText(/Подставить из выписки/)).toBeNull();
   set("Метка документа", "Фрагмент");
