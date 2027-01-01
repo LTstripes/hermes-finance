@@ -5,6 +5,7 @@ from decimal import Decimal
 
 import pytest
 
+from hermes_finance.domain import xirr_roots
 from hermes_finance.domain.xirr import XirrCashFlow, calculate_xirr
 
 
@@ -48,6 +49,83 @@ def test_reinvestment_or_exact_tangent_has_one_distinct_root(amounts, expected):
     result = calculate_xirr(flows(amounts))
     assert result.is_available, result.reason_codes
     assert abs(result.rate - Decimal(expected)) < Decimal("1e-25")
+
+
+@pytest.mark.parametrize("years,reverse", [(3, False), (10, True), (22, False)])
+def test_multiyear_withdrawal_crossing_the_invested_amount_stays_certifiable(
+    years, reverse, monkeypatch
+):
+    # Each pair cancels at 10% per year. The first withdrawal makes the
+    # running balance positive, but every suffix still has a positive total.
+    block = [
+        (0, -1_000_000),
+        (89, 1_050_000),
+        (454, -1_155_000),
+        (570, 10_000),
+        (935, -11_000),
+        (1095, 1_331_000),
+    ]
+    for day in range(4, 32):
+        block.extend([(day, -800), (365 + day, 880)])
+    schedule = block.copy()
+    if years > 3:
+        # A delayed copy multiplies P by 1 + z**delay, preserving positive roots.
+        schedule.extend((day + 365 * (years - 3), value) for day, value in block)
+    if reverse:
+        schedule = [(365 * years - day, -value) for day, value in schedule]
+    cash = [XirrCashFlow(date(2000, 1, 1) + timedelta(days=day), n) for day, n in schedule]
+    # Even the 22-year schedule must fit a few linear passes, without a split.
+    monkeypatch.setattr(xirr_roots, "_MAX_WORK", 5 * 365 * years)
+    result = calculate_xirr(cash)
+    expected = -Decimal(1) / 11 if reverse else Decimal("0.1")
+    assert result.is_available, result.reason_codes
+    assert abs(result.rate - expected) < Decimal("1e-25")
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        [-6, 110, -600, 1000],  # roots 1/10, 2/10, 3/10
+        [-1, 16, -80, 128],  # roots 1/8 and 1/4 (double)
+    ],
+)
+def test_positive_suffixes_alone_cannot_certify_one_rate(block, monkeypatch):
+    # The same suffix condition as above, but several roots inside (0, 1).
+    amounts = block + [0] * 16 + block
+    result = calculate_xirr(flows(amounts))
+    assert result.rate is None
+    assert result.reason_codes == ("not_computable_xirr_root_ambiguity",)
+    monkeypatch.setattr(xirr_roots, "_MAX_NODES", 1)
+    unresolved = calculate_xirr(flows(amounts))
+    assert unresolved.rate is None
+    assert unresolved.reason_codes == ("not_computable_xirr_convergence_failed",)
+
+
+def test_multisign_shift_keeps_exact_triple_root():
+    block = [-1, 12, -48, 64]  # (4z - 1)**3
+    result = calculate_xirr(flows(block + [0] * 16 + block))
+    assert result.rate == 3
+    assert result.iterations == 0
+
+
+@pytest.mark.parametrize("a,b", [(1, 2), (2, 1), (1, 4)])
+def test_early_certificate_preserves_exact_first_split_boundaries(a, b):
+    # (-a + bz)(1 + z**20) has the unique positive root a/b.
+    result = calculate_xirr(flows([-a, b] + [0] * 18 + [-a, b]), max_iterations=1)
+    assert result.rate == Decimal(b) / a - 1
+    assert result.iterations == 0
+
+
+@pytest.mark.parametrize("delta", [-1, 0, 1])
+def test_rational_sign_resolves_near_cancellation_exactly_or_fails_closed(delta, monkeypatch):
+    # P(1/2) = delta / 2**20. The small integer interval touches zero,
+    # so the full exact evaluation is required in either direction.
+    p = [-1] + [0] * 19 + [2**20 + delta]
+    assert xirr_roots.rational_sign(p, 1, 2) == delta
+    assert xirr_roots.rational_sign(p[::-1], 2, 1) == delta
+    monkeypatch.setattr(xirr_roots, "_MAX_EVALUATION_BITS", 32)
+    with pytest.raises(xirr_roots.CertificationLimit):
+        xirr_roots.rational_sign(p, 1, 2)
 
 
 @pytest.mark.parametrize(
@@ -120,8 +198,6 @@ def test_near_zero_unique_rate_and_extreme_scale_are_certified():
 def test_certification_resource_exhaustion_never_becomes_financial_unknown_or_zero(
     monkeypatch, limit, value
 ):
-    from hermes_finance.domain import xirr_roots
-
     monkeypatch.setattr(xirr_roots, limit, value)
     result = calculate_xirr(flows([-100000, 10000, -50000, 176000]))
     assert result.rate is None

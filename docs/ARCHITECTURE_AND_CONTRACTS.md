@@ -6730,9 +6730,14 @@ search exhaustion or an unrepresentable rate reports convergence failure, not
 proof of no root. After exact same-day aggregation, day-offset gcd `g` reduces
 the equation to an integer polynomial in `z = (1 + rate) ** (-g / 365) > 0`.
 One coefficient sign variation certifies a unique simple root. Multiple sign
-variations require bounded exact integer Descartes subdivision of disjoint
-positive cells and their rational boundaries; they do not by themselves mean
-multiple rates. All cells must close before a sole root can be accepted.
+variations require a bounded exact integer Descartes certificate. After removing
+any root at `z = 1`, the solver can prove at most one variation on each of
+`(0, 1)` and `(1, infinity)` by successive cumulative sums. These extract the
+coefficients of the reversed and original polynomials shifted by one. Once the
+remaining quotient has a single sign, all its shifted coefficients have that
+sign. Opposite endpoint signs then imply exactly one remaining crossing.
+Otherwise the general subdivision checks disjoint positive cells and their
+rational boundaries. All cells must close before a sole root can be accepted.
 Two distinct certified roots remain ambiguous even inside one old scan cell or
 numerical tolerance neighbourhood. A fully certified single rational boundary
 root is verified against the original polynomial and converted directly; this
@@ -6740,8 +6745,10 @@ includes a unique tangent/double root. An unresolved irrational repeated root
 is a numerical failure, not a claim that multiple roots were found.
 
 For newly certified simple roots, the Decimal candidate additionally requires
-an exact rational polynomial sign enclosure with log-rate error below `1e-28`;
-a rounded NPV zero alone cannot prove a rate. Degree (8192 after gcd reduction),
+an exact rational polynomial sign enclosure with log-rate error below `1e-28`.
+Integer Horner bounds can certify each sign when the interval excludes zero.
+An inconclusive bound requires full exact evaluation within budget. A rounded
+NPV zero alone cannot prove a rate. Degree (8192 after gcd reduction),
 coefficient/mapping bits (16384), coefficient work (2000000), subdivision nodes
 (512) and rational evaluation size (1000000 bits) are independent numerical
 limits, not financial data prerequisites or a promise to support every input
