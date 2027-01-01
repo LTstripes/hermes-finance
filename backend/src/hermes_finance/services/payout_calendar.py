@@ -26,6 +26,7 @@ from hermes_finance.services.applied_payouts import (
     PayoutCountingDecision,
 )
 from hermes_finance.services.payout_preview import _manual_candidates_for_applied
+from hermes_finance.services.payout_scope import excluded_accounts
 from hermes_finance.services.reporting_months import ReportingMonthNotFoundError
 
 INCOMPLETE_PAYOUT_WARNING = (
@@ -35,6 +36,7 @@ INCOMPLETE_PAYOUT_WARNING = (
 
 
 class PayoutCalendarSource(StrEnum):
+    BOND_TERMS = "bond_terms"
     MANUAL = "manual"
     PROVIDER = "provider"
 
@@ -142,6 +144,7 @@ def _merged_payout_calendar(
         if month is None:
             raise ReportingMonthNotFoundError(f"reporting month {reporting_month_id} was not found")
         start = from_date or month.snapshot_date
+        excluded = excluded_accounts(session, month.snapshot_date)
         end_exclusive = before_date or _one_year_after(start)
         if current:
             from hermes_finance.services.draft_payouts import latest_closed_id
@@ -157,6 +160,7 @@ def _merged_payout_calendar(
             .outerjoin(Instrument, ExpectedCashFlow.instrument_id == Instrument.id)
             .where(
                 ExpectedCashFlow.reporting_month_id == reporting_month_id,
+                ExpectedCashFlow.account_id.not_in(excluded),
                 ExpectedCashFlow.forecast_version == version,
                 ExpectedCashFlow.expected_date >= start,
                 ExpectedCashFlow.expected_date < end_exclusive,
@@ -182,6 +186,7 @@ def _merged_payout_calendar(
             .outerjoin(Instrument, AppliedProviderPayout.instrument_id == Instrument.id)
             .where(
                 AppliedProviderPayout.reporting_month_id == reporting_month_id,
+                AppliedProviderPayout.account_id.not_in(excluded),
                 AppliedProviderPayout.lifecycle == AppliedPayoutLifecycle.ACTIVE.value,
             )
             .order_by(AppliedProviderPayout.payment_date, AppliedProviderPayout.id)
@@ -215,7 +220,10 @@ def _merged_payout_calendar(
     unresolved_dates: set[date] = set()
     for (kind, ident), state in actual_states.items():
         if kind == "app" and state == "unresolved":
-            day = session.get(AppliedProviderPayout, ident).payment_date
+            saved_payout = session.get(AppliedProviderPayout, ident)
+            if saved_payout.account_id in excluded:
+                continue
+            day = saved_payout.payment_date
             if start <= day < end_exclusive:
                 unresolved_dates.add(day)
 
@@ -412,6 +420,18 @@ def _merged_payout_calendar(
             )
         )
 
+    from hermes_finance.services.forecast_schedule import append_terms
+
+    append_terms(
+        session,
+        month,
+        start,
+        end_exclusive,
+        manual_duplicate_pool,
+        provider_rows,
+        items,
+        unresolved_dates,
+    )
     items.sort(
         key=lambda item: (
             item.expected_date,

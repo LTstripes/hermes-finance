@@ -133,6 +133,7 @@ export type PayoutBatchPreview = {
 };
 
 export type PayoutRefreshStatus = {
+  excluded_account_ids?: number[];
   reporting_month_id: number;
   positions_changed: number;
   forecast_as_of?: string | null;

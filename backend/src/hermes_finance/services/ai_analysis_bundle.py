@@ -100,7 +100,7 @@ DUPLICATE_PROPERTY_SNAPSHOT = "duplicate_property_snapshot"
 LIQUIDITY_RULE = "real_estate_and_mortgage_are_excluded_from_liquid_capital"
 IIS_RESULT_RULE = "only_received_tax_benefits_are_added_to_actual_result"
 DIVIDEND_COMPONENT_SOURCE = "actual_closed_month_dividend_average_annualized"
-DEPOSIT_PROJECTION_METHOD = "persisted_monthly_estimate_times_12_plus_expected_interest"
+DEPOSIT_PROJECTION_METHOD = "snapshot_interest_until_contract_end_plus_expected_interest"
 MONTHLY_SUMMARY_VERSION = "v3"
 ISIN_PATTERN = re.compile(r"^[A-Z]{2}[A-Z0-9]{9}[0-9]$")
 _SEVERITY_RANK = {"info": 0, "warning": 1, "error": 2}
@@ -1111,13 +1111,15 @@ def assemble_ai_analysis_bundle(
     forecast = forecast_passive_income(session, current.id, forecast_version)
     forecast_reasons = []
     deposit_method = DEPOSIT_PROJECTION_METHOD
-    if forecast.is_approximate:
+    from hermes_finance.services.forecast_deposits import projections
+
+    if projections(session, current, current.snapshot_date):
         forecast_reasons.append("deposit_projection_approximate")
         add_warning(
             "deposit_projection_approximate",
             "info",
             "passive_income",
-            "Deposit forecast annualises persisted monthly estimates; maturity and rate changes are not modelled.",
+            "Deposit estimates stop at known maturity and assume unchanged rates and balances.",
         )
     if not average.is_complete_12m:
         forecast_reasons.append("incomplete_dividend_history")
@@ -1795,10 +1797,15 @@ def assemble_ai_analysis_bundle(
             else:
                 non_principal_total += item.expected_net_amount.kopecks
 
+    from hermes_finance.services.payout_scope import excluded_accounts
+
     skipped_providers = list(
         session.scalars(
             select(AppliedProviderPayout).where(
                 AppliedProviderPayout.reporting_month_id == current.id,
+                AppliedProviderPayout.account_id.not_in(
+                    excluded_accounts(session, current.snapshot_date)
+                ),
                 AppliedProviderPayout.lifecycle == "active",
                 AppliedProviderPayout.payment_date >= window_start,
                 AppliedProviderPayout.payment_date < window_end,

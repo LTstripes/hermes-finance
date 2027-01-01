@@ -30,6 +30,7 @@ from hermes_finance.services.instrument_names import instrument_names
 from hermes_finance.services.payout_entitlements import bond_terms, quantity_at_record
 from hermes_finance.services.payout_preview import MANUAL_DUPLICATE_DATE_WINDOW_DAYS
 from hermes_finance.services.payout_reconciliation import _cash_gap
+from hermes_finance.services.payout_scope import excluded_accounts
 from hermes_finance.services.reporting_months import get_reporting_month
 from hermes_finance.services.statement_payout_review import (
     Forecast,
@@ -84,6 +85,7 @@ def _plans(session, start, accounts, instruments):
     stamp, forecasts = month_forecasts(session, start, brokers)
     if not stamp:
         return None, []
+    brokers -= excluded_accounts(session, stamp)
     vintage = session.scalar(
         select(ReportingMonth.id)
         .where(ReportingMonth.snapshot_date == stamp)
@@ -554,8 +556,11 @@ def payout_review(session, month_id, *, today):
     instruments = {i.id: i for i in session.scalars(select(Instrument))}
     names = instrument_names(session)
     start, end = month.period_start, month.period_end
+    excluded = excluded_accounts(session, month.snapshot_date)
     stamp, plans = _plans(session, start, accounts, instruments)
+    plans = [p for p in plans if p.scope[0] not in excluded]
     receipts = _receipts(session, start, end, accounts, instruments, plans)
+    receipts = [r for r in receipts if r.flow.account_id not in excluded]
     # Include neighbouring forecasts in the competition for one credit.
     competition = plans.copy()
     if any(r.flow.event_date < start + WINDOW for r in receipts):

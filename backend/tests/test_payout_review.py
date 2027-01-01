@@ -690,6 +690,33 @@ def _save_schedule(
     return preview.json()
 
 
+def test_provider_and_verified_terms_share_one_coupon(scenario):
+    from hermes_finance.services.cash_flow_ladder import build_cash_flow_ladder
+
+    session, client, pos, _ = scenario
+    _save_schedule(client)
+    _plan(session, pos)
+    session.commit()
+    forecast = build_cash_flow_ladder(session, pos.reporting_month_id).forecast
+    assert forecast["totals"]["dated_income"] == "200.00"
+    assert forecast["months"][1]["dated_income"] == "200.00"
+
+
+def test_annual_forecast_uses_terms_once_and_marks_floating_rate(scenario):
+    from hermes_finance.services.cash_flow_ladder import build_cash_flow_ladder
+
+    session, client, _, _ = scenario
+    _save_schedule(client)
+    month = session.scalar(select(ReportingMonth).where(ReportingMonth.snapshot_date == PRIOR))
+    ladder = build_cash_flow_ladder(session, month.id)
+    assert ladder.forecast["totals"]["dated_income"] == "200.00"
+    assert ladder.forecast["totals"]["principal"] == "1000.00"
+    _save_schedule(client, coupon_type="floating")
+    floating = build_cash_flow_ladder(session, month.id).forecast
+    assert floating["status"] == "unknown_rate"
+    assert floating["totals"]["dated_income"] is None
+
+
 def test_optional_record_and_rechecking_legacy_schedule(scenario):
     from hermes_finance.services.bond_facts import _facts, history
     from hermes_finance.services.bond_terms import applicable

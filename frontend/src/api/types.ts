@@ -627,7 +627,52 @@ export type UpcomingEventsWindow = {
   items: CashFlowLadderEvent[];
 };
 
+export type ForecastStatus =
+  | "confirmed_empty"
+  | "complete"
+  | "partial"
+  | "unavailable"
+  | "unknown_rate";
+type ForecastTotals = {
+  dated_income: string | null;
+  confirmed_income: string | null;
+  estimated_income: string | null;
+  deposit_estimate: string | null;
+  principal: string | null;
+  income: string | null;
+};
+export type AnnualForecast = {
+  status: ForecastStatus;
+  from_date: string;
+  to_date_exclusive: string;
+  last_known_payment: string | null;
+  totals: ForecastTotals;
+  months: Array<ForecastTotals & { month: string }>;
+  positions: Array<{
+    account_id: number;
+    instrument_id: number;
+    account_name: string;
+    instrument_name: string;
+    status: ForecastStatus;
+    last_known_payment: string | null;
+  }>;
+  deposits: Array<{
+    account_id: number;
+    deposit_id: number;
+    account_name: string;
+    name: string;
+    kind: "deposit" | "savings";
+    end_date: string | null;
+    rate_bps: number;
+    state: string;
+    included: boolean;
+    amount: string | null;
+    assumed_constant_rate: boolean;
+  }>;
+};
+
 export type CashFlowLadder = {
+  forecast?: AnnualForecast | null;
   period?: {
     from_date: string;
     to_date: string;

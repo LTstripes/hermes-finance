@@ -114,7 +114,7 @@ _WARNING_MESSAGES = {
         "Fewer than 12 eligible closed months are available for the rolling actual average."
     ),
     "deposit_projection_approximate": (
-        "Deposit forecast uses persisted monthly estimates; maturity and rate changes are not modelled."
+        "Deposit estimates stop at known maturity and assume unchanged rates and balances."
     ),
     "reporting_history_gap": (
         "One or more calendar months between the first and last reporting period have no reporting month."

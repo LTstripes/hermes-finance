@@ -1136,6 +1136,17 @@ def test_current_forecast_empty_without_mapping_and_actual_exclusion(database):
     result = update()
     assert result["summary"]["unchanged"] == 1, result
     assert client.get(url).json() == []
+    ladder = f"/api/months/{month}/cash-flow-ladder"
+    assert client.get(ladder).json()["forecast"]["status"] == "unavailable"
+    checked = client.get(ladder + "?current=true").json()["forecast"]
+    assert checked["status"] == "confirmed_empty"
+    assert checked["totals"]["dated_income"] == "0.00"
+    assert (
+        client.get(ladder + "?current=true&from_date=2030-03-01").json()["forecast"]["totals"][
+            "dated_income"
+        ]
+        is None
+    )
     assert client.get(route).json()["forecast_as_of"]
     provider.events = None
     assert update()["summary"]["updated"] == 1

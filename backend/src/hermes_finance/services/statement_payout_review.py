@@ -20,6 +20,7 @@ from hermes_finance.services.actual_payouts import _distinct_current, event_key,
 from hermes_finance.services.applied_statement_events import get_applied_statement_event_by_identity
 from hermes_finance.services.instrument_names import instrument_names
 from hermes_finance.services.monthly_summary import DEFAULT_FORECAST_VERSION
+from hermes_finance.services.payout_scope import excluded_accounts
 from hermes_finance.services.statement_import_apply import _linked_flow_matches_accepted
 from hermes_finance.services.statement_import_preparation import StatementApplyPreparationRow
 from hermes_finance.statement_import.dto import DuplicateClass, ReportStatus, RowStatus
@@ -79,6 +80,7 @@ def month_forecasts(session, start, accounts):
         )
     if month is None:
         return None, []
+    accounts = set(accounts) - excluded_accounts(session, month.snapshot_date)
     forecasts = []
     for model, kind in ((ExpectedCashFlow, "ecf"), (AppliedProviderPayout, "app")):
         manual = kind == "ecf"
@@ -285,6 +287,8 @@ def payout_review(session: Session, preparation, *, target_month: date | None, t
             r.expected_hermes_account_id for r in rows if r.expected_hermes_account_id is not None
         }
         stamp, pool = month_forecasts(session, start, accounts)
+        excluded = excluded_accounts(session, stamp or start)
+        scoped = [r for r in scoped if r.expected_hermes_account_id not in excluded]
         vintages.append({"month": start, "snapshot": stamp})
         settled = settled_forecast_keys(session, pool)
         seen.update(settled)

@@ -36,6 +36,7 @@ from hermes_finance.services.freshness_provenance import (
 )
 from hermes_finance.services.monthly_summary import DEFAULT_FORECAST_VERSION
 from hermes_finance.services.payout_calendar import PayoutCalendarSource, merged_payout_calendar
+from hermes_finance.services.payout_scope import excluded_accounts
 from hermes_finance.services.reporting_months import (
     close_completeness_warnings,
     close_hard_guards,
@@ -350,6 +351,9 @@ def _unresolved_payout_items(session: Session, month) -> list[CloseReadinessItem
         session.scalars(
             select(AppliedProviderPayout).where(
                 AppliedProviderPayout.reporting_month_id == month.id,
+                AppliedProviderPayout.account_id.not_in(
+                    excluded_accounts(session, month.snapshot_date)
+                ),
                 AppliedProviderPayout.lifecycle == AppliedPayoutLifecycle.ACTIVE.value,
                 AppliedProviderPayout.payment_date >= window_start,
                 AppliedProviderPayout.payment_date < window_end,

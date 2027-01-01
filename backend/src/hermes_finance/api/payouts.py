@@ -57,6 +57,7 @@ from hermes_finance.services.payout_preview import (
     PayoutPreviewResult,
     build_payout_preview,
 )
+from hermes_finance.services.payout_scope import excluded_accounts
 from hermes_finance.services.positions import PositionSnapshotNotFoundError
 from hermes_finance.services.reporting_months import ReportingMonthNotFoundError
 from hermes_finance.statement_import.mybroker import digest
@@ -242,6 +243,7 @@ class PayoutRefreshStatusResponse(BaseModel):
 
     reporting_month_id: int
     positions_changed: int
+    excluded_account_ids: list[int]
     items: list[PayoutRefreshStatusItemOut]
     forecast_as_of: datetime | None = None
     automatic_refresh: AutomaticPayoutRefreshOut | None = None
@@ -453,6 +455,8 @@ def _resolve_context(
                 "position snapshot must match the requested reporting month, account and instrument"
             )
 
+        if account_id in excluded_accounts(session, month.snapshot_date):
+            raise ValueError("account is outside the payout forecast")
         mapping = get_instrument_mapping(session, instrument_id)
         if mapping.state is not MarketMappingState.MAPPED or mapping.identity is None:
             if mapping.state is MarketMappingState.EXCLUDED:
@@ -575,12 +579,14 @@ def _refresh_status(
     if month is None:
         raise ReportingMonthNotFoundError(f"reporting month {reporting_month_id} was not found")
 
+    excluded = excluded_accounts(session, month.snapshot_date)
     snapshots = _status_snapshots(session, reporting_month_id)
     payouts = list(
         session.scalars(
             select(AppliedProviderPayout)
             .where(
                 AppliedProviderPayout.reporting_month_id == reporting_month_id,
+                AppliedProviderPayout.account_id.not_in(excluded),
                 AppliedProviderPayout.provider == T_INVEST_PROVIDER,
                 AppliedProviderPayout.lifecycle == "active",
             )
@@ -626,6 +632,7 @@ def _refresh_status(
         forecast_as_of=min(dates) if dates and len(dates) == len(payouts) else None,
         reporting_month_id=month.id,
         positions_changed=len(items),
+        excluded_account_ids=sorted(excluded),
         items=items,
     )
 
@@ -911,7 +918,8 @@ def _batch_local_context(
             raise ReportingMonthNotFoundError(f"reporting month {month_id} was not found")
 
         snapshot_query = select(PositionSnapshot).where(
-            PositionSnapshot.reporting_month_id == month_id
+            PositionSnapshot.reporting_month_id == month_id,
+            PositionSnapshot.account_id.not_in(excluded_accounts(session, month.snapshot_date)),
         )
         if payload.position_snapshot_ids is not None:
             snapshot_query = snapshot_query.where(

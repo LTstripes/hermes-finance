@@ -49,6 +49,9 @@ test("individual Apply confirms through the real API and reload never submits", 
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(`/v2/data/payouts?month=${month.id}`);
   await expect(page.getByRole("heading", { name: "Прогноз на 12 месяцев" })).toBeVisible();
+  await expect(
+    page.getByText("Расписание выплат по бумагам недоступно", { exact: true }).first(),
+  ).toBeVisible();
   expect(posts).toEqual([]);
   await openForecastDetails(page);
   await page.getByRole("button", { name: "Проверить выплаты T-Invest" }).click();
@@ -75,6 +78,8 @@ test("individual Apply confirms through the real API and reload never submits", 
   );
   await page.reload();
   await expect(page.getByRole("heading", { name: "Прогноз на 12 месяцев" })).toBeVisible();
+  await expect(page.getByText(/последняя известная выплата 15\.06\.2037/)).toBeVisible();
+  await expect(page.getByText(/График неполный/).first()).toBeVisible();
   const [bucket] = await (await summary).json();
   const [row] = bucket.items;
   expect(row.payout_comparison).toBeNull();

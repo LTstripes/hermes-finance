@@ -15,19 +15,13 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from enum import StrEnum
 
-from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from hermes_finance.database import coherent_read_operation
 from hermes_finance.domain import ExpectedCashFlowType, RubleAmount
-from hermes_finance.domain.deposits import estimate_deposit_interest_kopecks
-from hermes_finance.persistence import (
-    Account,
-    CurrentPayoutForecast,
-    DepositSnapshot,
-    PositionSnapshot,
-    ReportingMonth,
-)
+from hermes_finance.persistence import ReportingMonth
+from hermes_finance.services.forecast_deposits import month_add as _month_add
+from hermes_finance.services.forecast_deposits import projections
 from hermes_finance.services.payout_calendar import (
     INCOMPLETE_PAYOUT_WARNING,
     MergedPayoutCalendarItem,
@@ -38,6 +32,7 @@ from hermes_finance.services.reporting_months import ReportingMonthNotFoundError
 
 
 class CashFlowLadderSource(StrEnum):
+    BOND_TERMS = "bond_terms"
     MANUAL = "manual"
     PROVIDER = "provider"
     DEPOSIT_FORECAST = "deposit_forecast"
@@ -135,11 +130,7 @@ class CashFlowLadderResult:
     upcoming_30_days: UpcomingEventsWindow
     warnings: tuple[str, ...]
     period: PayoutPeriod | None = None
-
-
-def _month_add(year: int, month: int, offset: int) -> tuple[int, int]:
-    index = year * 12 + month - 1 + offset
-    return index // 12, index % 12 + 1
+    forecast: dict | None = None
 
 
 def _event_component(flow_type: str) -> str:
@@ -206,17 +197,14 @@ def _window(
     }
     estimates = tuple(
         DepositInterestEstimate(
-            deposit_id=snapshot.id,
+            deposit_id=snapshot.deposit_id,
             name=snapshot.name,
-            account_name=account_name,
+            account_name=snapshot.account_name,
             included_in_forecast=snapshot.account_id not in dated_interest_accounts,
-            amount=RubleAmount(
-                estimate_deposit_interest_kopecks(
-                    snapshot.balance_kopecks, snapshot.annual_rate_basis_points, as_of_date, to_date
-                )
-            ),
+            amount=RubleAmount(amount),
         )
-        for snapshot, account_name in deposit_rows
+        for snapshot in deposit_rows
+        if (amount := snapshot.until(as_of_date, to_date)) is not None
     )
     estimate = sum(row.amount.kopecks for row in estimates if row.included_in_forecast)
     return UpcomingEventsWindow(
@@ -264,19 +252,7 @@ def build_cash_flow_ladder(
 
     # A draft may have a future snapshot. Its rate and balance cannot support
     # an estimate that starts before the observation.
-    deposit_rows = (
-        session.execute(
-            select(DepositSnapshot, Account.name)
-            .join(Account, DepositSnapshot.account_id == Account.id)
-            .where(DepositSnapshot.reporting_month_id == reporting_month_id)
-            .order_by(DepositSnapshot.id)
-        ).all()
-        if start >= as_of_date
-        else []
-    )
-    deposit_interest = RubleAmount(
-        sum(snapshot.expected_monthly_interest_kopecks for snapshot, _ in deposit_rows)
-    )
+    deposit_rows = projections(session, month, start)
 
     events.sort(key=lambda event: (event.expected_date, event.source_kind.value, event.source_id))
     all_events = tuple(events)
@@ -295,7 +271,7 @@ def build_cash_flow_ladder(
             "dividend": sum(
                 item.expected_net_amount.kopecks for item in items if item.component == "dividend"
             ),
-            "deposit_interest": deposit_interest.kopecks,
+            "deposit_interest": sum(row.monthly[offset] or 0 for row in deposit_rows),
             "other_capital_income": sum(
                 item.expected_net_amount.kopecks
                 for item in items
@@ -337,7 +313,7 @@ def build_cash_flow_ladder(
     elif deposit_rows:
         warnings.append(
             "Проценты по вкладам — приблизительная оценка по снимкам выбранного месяца; "
-            "срок и изменение ставки не моделируются."
+            "учтён известный срок, ставка и остаток считаются неизменными."
         )
     else:
         warnings.append(
@@ -362,14 +338,14 @@ def build_cash_flow_ladder(
         )
         checked = None
         if current:
-            checked = session.scalar(
-                select(func.max(CurrentPayoutForecast.checked_at))
-                .join(PositionSnapshot, PositionSnapshot.id == CurrentPayoutForecast.position_id)
-                .where(
-                    PositionSnapshot.reporting_month_id == reporting_month_id,
-                    CurrentPayoutForecast.forecast_version == version,
-                    CurrentPayoutForecast.position_quantity == PositionSnapshot.quantity,
-                )
+            from hermes_finance.services.draft_payouts import current_observations
+
+            checked = max(
+                (
+                    row[0].checked_at
+                    for row in current_observations(session, reporting_month_id, version)
+                ),
+                default=None,
             )
         period = PayoutPeriod(
             from_date=start,
@@ -395,7 +371,10 @@ def build_cash_flow_ladder(
                 _event(item) for row in earlier for item in row.items if item.expected_date < start
             ),
         )
+    from hermes_finance.services.forecast_evidence import annual_forecast
+
     return CashFlowLadderResult(
+        forecast=annual_forecast(session, month, version, current, start, merged, deposit_rows),
         as_of_date=as_of_date,
         period=period,
         forecast_version=version,

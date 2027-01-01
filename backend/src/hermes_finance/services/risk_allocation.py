@@ -171,7 +171,11 @@ def _flow_items(
         if is_redemption != redemption:
             continue
 
-        currency = event_currencies.get((event.source_kind.value, event.source_id))
+        currency = (
+            "RUB"
+            if event.source_kind == CashFlowLadderSource.BOND_TERMS
+            else event_currencies.get((event.source_kind.value, event.source_id))
+        )
         currency_state = _currency_support(currency)
         if currency_state.status is not RiskSupportStatus.SUPPORTED:
             row_issue = _issue(

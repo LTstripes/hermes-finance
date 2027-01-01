@@ -600,7 +600,7 @@
         },
         "dividend_component_source": {"const": "actual_closed_month_dividend_average_annualized"},
         "deposit_projection_method": {
-          "const": "persisted_monthly_estimate_times_12_plus_expected_interest"
+          "enum": ["persisted_monthly_estimate_times_12_plus_expected_interest", "snapshot_interest_until_contract_end_plus_expected_interest"]
         },
         "warning_codes": {"$ref": "#/$defs/reason_codes"}
       }

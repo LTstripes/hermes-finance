@@ -627,7 +627,15 @@ function LadderSection({
                         ladder,
                         `${month.year}-${String(month.month).padStart(2, "0")}`,
                       )}
-                      estimates={!!ladder.upcoming_30_days.deposit_estimates?.length}
+                      estimates={
+                        ladder.forecast
+                          ? ladder.forecast.months.find(
+                              (row) =>
+                                row.month ===
+                                `${month.year}-${String(month.month).padStart(2, "0")}`,
+                            )?.income != null
+                          : !!ladder.upcoming_30_days.deposit_estimates?.length
+                      }
                     />
                   ))}
                 </ul>

@@ -186,6 +186,9 @@ function forecastNote(
   loading: boolean,
 ) {
   if (!period) return loading ? "Загружаем выплаты…" : "Нет данных";
+  if (period.annual?.status === "confirmed_empty") return "Выплат по графику нет";
+  if (period.annual && period.incomplete && period.income)
+    return "Известная часть · график неполный";
   if (period.missingIncome)
     return period.income ? "Только оценка процентов по вкладам" : "Нет подтверждённого прогноза";
   const upcoming = period.window;
@@ -248,14 +251,19 @@ export function IncomeOverview({
     ? forecastRows.map((row) => {
         const label = formatMonth(row.year, row.month);
         const key = `${row.year}-${String(row.month).padStart(2, "0")}`;
-        const dated = payoutEvidence(row.items, incompleteMonth(ladder, key)).income
-          ? datedMonthlyIncome(row)
-          : null;
+        const monthEvidence = ladder?.forecast?.months.find((entry) => entry.month === key);
+        const dated = monthEvidence
+          ? monthEvidence.dated_income === null
+            ? null
+            : { amount: monthEvidence.dated_income, currency: "RUB" }
+          : payoutEvidence(row.items, incompleteMonth(ladder, key)).income
+            ? datedMonthlyIncome(row)
+            : null;
         const content = (
           <>
             <b>{label}</b>
             <strong>{dated ? `По датам · ${moneyText(dated)}` : "Нет датированных выплат"}</strong>
-            {hasSnapshots && row.deposit_interest && (
+            {hasSnapshots && row.deposit_interest && monthEvidence?.deposit_estimate !== null && (
               <span>Проценты без даты · ≈ {moneyText(row.deposit_interest)}</span>
             )}
           </>
@@ -266,7 +274,9 @@ export function IncomeOverview({
           tick: shortMonthLabel(row.year, row.month, false),
           values: [
             dated?.amount ?? null,
-            hasSnapshots ? (row.deposit_interest?.amount ?? null) : null,
+            hasSnapshots && monthEvidence?.deposit_estimate !== null
+              ? (row.deposit_interest?.amount ?? null)
+              : null,
           ],
           content,
           detail: (

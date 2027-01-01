@@ -406,7 +406,7 @@ function PayoutForecastTool({
       try {
         // The status supplies the date and caveats, not the calendar amounts.
         const statusRead = getPayoutRefreshStatus(target).catch(() => null);
-        const [freshMonth, accountRows, instrumentRows, positionRows, calendarRead, expectedRows] =
+        const [freshMonth, accountRows, instrumentRows, allPositions, calendarRead, expectedRows] =
           await Promise.all([
             getMonth(target),
             // The neighbouring statement form observes these same catalogues.
@@ -435,7 +435,7 @@ function PayoutForecastTool({
         if (!alive.current || generation !== readGeneration.current) return;
         if (
           freshMonth.id !== target ||
-          positionRows.some((row) => row.reporting_month_id !== target) ||
+          allPositions.some((row) => row.reporting_month_id !== target) ||
           expectedRows.some((row) => row.reporting_month_id !== target)
         ) {
           setMonthMismatch(true);
@@ -452,8 +452,6 @@ function PayoutForecastTool({
         setMonth(freshMonth);
         setAccounts(accountRows);
         setInstruments(instrumentRows);
-        setPositions(positionRows);
-        setExpectedCount(expectedRows.length);
         if (calendarRead) {
           setCalendar(calendarRead);
           setCalendarScope({ version: targetVersion, fromDate });
@@ -462,6 +460,20 @@ function PayoutForecastTool({
         }
         const refreshRead = await statusRead;
         if (!alive.current || generation !== readGeneration.current) return;
+        const excluded = new Set(
+          (refreshRead?.reporting_month_id === target
+            ? refreshRead.excluded_account_ids
+            : undefined) ??
+            accountRows
+              .filter(
+                (account) =>
+                  account.include_in_capital === false && account.include_in_returns === false,
+              )
+              .map((account) => account.id),
+        );
+        const positionRows = allPositions.filter((row) => !excluded.has(row.account_id));
+        setPositions(positionRows);
+        setExpectedCount(expectedRows.filter((row) => !excluded.has(row.account_id)).length);
         // Date and status must describe the same successful calendar read.
         if (calendarRead && refreshRead?.reporting_month_id === target)
           setRefreshStatus(refreshRead);
@@ -862,10 +874,13 @@ function PayoutForecastTool({
           setActiveGroup(active);
         },
         before: async (group) => {
-          const [freshMonth, freshPositions] = await Promise.all([
+          const [freshMonth, allPositions] = await Promise.all([
             getMonth(frozenMonthId),
             listPositions(frozenMonthId),
           ]);
+          const freshPositions = allPositions.filter(
+            (row) => !refreshStatus?.excluded_account_ids?.includes(row.account_id),
+          );
           const position = freshPositions.find(
             (row) => row.id === group.payload.position_snapshot_id,
           );

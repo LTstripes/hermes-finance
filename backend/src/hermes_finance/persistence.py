@@ -1187,6 +1187,21 @@ class BondFact(Base):
     checked_on: Mapped[date] = mapped_column(Date, nullable=False)
 
 
+class PayoutAccountScope(Base):
+    """Settings before the first later edit, not evidence of historic return membership."""
+
+    __tablename__ = "payout_account_scopes"
+
+    reporting_month_id: Mapped[int] = mapped_column(
+        ForeignKey("reporting_months.id", ondelete="CASCADE"), primary_key=True
+    )
+    account_id: Mapped[int] = mapped_column(
+        ForeignKey("accounts.id", ondelete="CASCADE"), primary_key=True
+    )
+    include_in_capital: Mapped[bool] = mapped_column(nullable=False)
+    include_in_returns: Mapped[bool] = mapped_column(nullable=False)
+
+
 class AccountPerformanceScopeMembership(Base):
     """Effective-dated historical performance-scope membership evidence."""
 

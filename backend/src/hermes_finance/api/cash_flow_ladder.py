@@ -113,6 +113,7 @@ class CashFlowLadderOut(BaseModel):
 
     as_of_date: date
     forecast_version: str
+    forecast: dict | None = None
     months: list[CashFlowLadderMonthOut]
     upcoming_14_days: UpcomingEventsWindowOut
     upcoming_30_days: UpcomingEventsWindowOut
@@ -197,6 +198,7 @@ def _window_out(window: UpcomingEventsWindow) -> UpcomingEventsWindowOut:
 def cash_flow_ladder_to_out(result: CashFlowLadderResult) -> CashFlowLadderOut:
     period = result.period
     return CashFlowLadderOut(
+        forecast=result.forecast,
         as_of_date=result.as_of_date,
         period=PayoutPeriodOut(
             from_date=period.from_date,

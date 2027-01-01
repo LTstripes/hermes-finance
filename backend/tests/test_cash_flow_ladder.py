@@ -86,6 +86,127 @@ def expected_flow(
     )
 
 
+def test_forecast_evidence_contract_scope_and_terms(tmp_path):
+    import json
+
+    from jsonschema import validate
+
+    from hermes_finance.persistence import ReportingMonth
+    from hermes_finance.services.accounts import update_account
+    from hermes_finance.services.forecast_evidence import FORECAST_SCHEMA, forecast_evidence
+    from hermes_finance.services.forecast_passive_income import forecast_passive_income
+    from hermes_finance.services.saving_contracts import SavingChange, SavingTerms, save_contract
+
+    session, database = session_for(tmp_path)
+    try:
+        mid, account, instrument, _ = build_environment(session)
+        month = session.get(ReportingMonth, mid)
+        bank = create_account(session, name="Secret Bank", account_type=AccountType.DEPOSIT)
+        create_deposit_snapshot(
+            session,
+            reporting_month_id=mid,
+            account_id=bank.id,
+            name="Private Name",
+            deposit_type="deposit",
+            balance="36500.00",
+            annual_rate="10.00",
+        )
+        save_contract(
+            session,
+            bank.id,
+            SavingChange(
+                confirmed=True,
+                terms=SavingTerms(
+                    effective_on=month.snapshot_date, term_kind="fixed", end_date=date(2030, 5, 21)
+                ),
+            ),
+        )
+
+        def view():
+            data = forecast_evidence(
+                session,
+                month=month,
+                accounts={account: "a", bank.id: "b"},
+                instruments={instrument: "i"},
+                report={},
+                forecast_version="v1",
+            )
+            validate(data, FORECAST_SCHEMA)
+            assert "Secret" not in json.dumps(data) and "Private" not in json.dumps(data)
+            return data["plan"]
+
+        initial = view()
+        assert initial["status"] == "unavailable"
+        assert initial["totals"]["dated_income"] is None
+        assert initial["totals"]["deposit_estimate"] == "100.00"
+        assert initial["deposits"][0]["end_date"] == "2030-05-21"
+        assert all(m["deposit_estimate"] is None for m in initial["months"][1:])
+        assert (
+            build_cash_flow_ladder(session, mid).upcoming_14_days.deposit_interest_estimate.kopecks
+            == 10000
+        )
+        assert forecast_passive_income(session, mid, "v1").annual_total.kopecks == 10000
+        expected_flow(
+            session,
+            month_id=mid,
+            account_id=account,
+            instrument_id=instrument,
+            flow_type=ExpectedCashFlowType.COUPON,
+            expected_date=date(2030, 5, 19),
+            amount="50.00",
+        )
+        update_account(session, account, include_in_capital=False)
+        assert view()["status"] == "partial"
+        assert view()["totals"]["income"] == "150.00"
+        update_account(session, account, include_in_returns=False)
+        assert not view()["positions"]
+        assert view()["totals"]["income"] == "100.00"
+        assert not build_cash_flow_ladder(session, mid).upcoming_14_days.items
+    finally:
+        session.close()
+        database.engine.dispose()
+
+
+def test_closed_forecast_retains_membership_on_catalog_changes(tmp_path):
+    from hermes_finance.persistence import AccountPerformanceScopeMembership
+    from hermes_finance.services.accounts import update_account
+    from hermes_finance.services.reporting_months import (
+        close_reporting_month,
+        reopen_reporting_month,
+    )
+
+    session, database = session_for(tmp_path)
+    try:
+        mid, account, instrument, _ = build_environment(session)
+        expected_flow(
+            session,
+            month_id=mid,
+            account_id=account,
+            instrument_id=instrument,
+            flow_type=ExpectedCashFlowType.COUPON,
+            expected_date=date(2030, 5, 19),
+            amount="50.00",
+        )
+        close_reporting_month(session, mid)
+        update_account(session, account, include_in_capital=False, include_in_returns=False)
+        assert build_cash_flow_ladder(session, mid).forecast["totals"]["income"] == "50.00"
+        reopen_reporting_month(session, mid)
+        assert build_cash_flow_ladder(session, mid).forecast["totals"]["income"] is None
+        session.add(
+            AccountPerformanceScopeMembership(
+                account_id=account,
+                effective_from=date(2030, 5, 1),
+                effective_to=date(2030, 5, 31),
+                include_in_returns=True,
+            )
+        )
+        session.commit()
+        assert build_cash_flow_ladder(session, mid).forecast["totals"]["income"] == "50.00"
+    finally:
+        session.close()
+        database.engine.dispose()
+
+
 def test_ladder_has_twelve_months_and_keeps_redemption_out_of_passive_income(
     tmp_path: Path,
 ) -> None:

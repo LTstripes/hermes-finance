@@ -161,6 +161,11 @@ def _upsert_accounts(session: Session, seed: _PrivateSeed) -> tuple[int, int]:
             session.add(account)
             created += 1
         else:
+            from hermes_finance.services.payout_scope import preserve_closed_scope
+
+            preserve_closed_scope(
+                session, account, item.include_in_capital, item.include_in_returns
+            )
             updated += 1
 
         account.name = item.name.strip()
