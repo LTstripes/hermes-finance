@@ -1109,3 +1109,63 @@ test("manual Money review refreshes saved decisions and account totals without r
   await expect(funding).toContainText("Нет к подтверждению");
   expect(applies).toBe(2);
 });
+
+test("income totals keep distinct payments after retry, edit, reload and Back", async ({
+  page,
+  request,
+}) => {
+  await page.setViewportSize({ width: 1366, height: 900 });
+  const created = await request.post("/api/months", {
+    data: { year: 2042, month: 7, snapshot_date: "2042-07-31", source: "manual" },
+  });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const money = (amount: string) => ({ amount, currency: "RUB" });
+  for (const [type, amount] of [
+    ["bonus", "120.90"],
+    ["bonus", "380.15"],
+    ["cashback", "12.15"],
+    ["cashback", "21.46"],
+  ]) {
+    const saved = await request.post("/api/incomes", {
+      data: {
+        reporting_month_id: id,
+        income_type: type,
+        name: type === "bonus" ? "Разовая премия" : "По карте",
+        gross_amount: money(amount),
+        net_amount: money(amount),
+        tax_amount: money("0.00"),
+        received_at: "2042-07-18",
+        include_in_cash_flow: true,
+        include_in_passive_income: false,
+        is_recurring: false,
+      },
+    });
+    expect(saved.ok()).toBeTruthy();
+  }
+  const url = `/api/incomes?month_id=${id}`;
+  const before = await (await request.get(url)).json();
+  await page.route("**/api/incomes?month_id=*", (route) => route.abort(), { times: 1 });
+  await page.goto(`/v2/close?month=${id}&panel=income`);
+  const section = page.getByRole("region", { name: "Зарплата и прочее" });
+  await section.getByRole("button", { name: "Повторить загрузку" }).click();
+  const bonus = section.locator("summary").filter({ hasText: "Премии на руки" });
+  await expect(bonus).toContainText(/501,05\s*₽/);
+  await expect(section.locator("summary").filter({ hasText: "Кэшбэк (2)" }).last()).toContainText(
+    /33,61\s*₽/,
+  );
+  await bonus.focus();
+  await page.keyboard.press("Enter");
+  await expect(section.getByText("Разовая премия", { exact: false }).first()).toBeVisible();
+  await fits(page);
+  await section.getByLabel("Дополнительный доход").fill("100");
+  await section.getByRole("button", { name: "Сохранить", exact: true }).click();
+  await expect(section.getByRole("button", { name: /Сохранить|Сохраняем/ })).toHaveCount(0);
+  await expect.poll(async () => (await (await request.get(url)).json()).length).toBe(5);
+  await page.reload();
+  await expect(bonus).toContainText(/501,05\s*₽/);
+  await tile(page, /Расходы и план/);
+  await page.goBack();
+  await expect(bonus).toBeVisible();
+  expect(await (await request.get(url)).json()).toEqual(expect.arrayContaining(before));
+});

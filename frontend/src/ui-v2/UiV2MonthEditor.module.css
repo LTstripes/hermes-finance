@@ -135,6 +135,35 @@
   margin: 20px 0;
   border-radius: 0;
 }
+.paymentTotal {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.paymentTotal summary {
+  cursor: pointer;
+}
+.paymentTotal summary strong {
+  display: block;
+  margin-top: 6px;
+  font-size: var(--t-xl);
+  font-variant-numeric: tabular-nums;
+}
+.paymentTotal ul {
+  padding: 0;
+  margin: 8px 0;
+}
+.paymentTotal li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding-block: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.paymentTotal li span {
+  color: var(--muted);
+}
 .incomeTiles {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
