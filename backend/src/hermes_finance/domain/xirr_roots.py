@@ -82,7 +82,7 @@ def _certifies_at_most_one_shift_variation(row, budget):
     P(z) = P(1) + (z-1) Q(z). Repeat on Q to read successive low coefficients
     of P(1+u). Once Q has only one sign, so does its whole shift Q(1+u).
     A return to the opposite sign after reaching the leading sign, or a
-    mixed remainder after the last pass, leaves the full subdivision to do.
+    mixed remainder after the last pass, leaves this proof inconclusive.
     """
     positive = row[0] > 0
     reached_leading_sign = False
@@ -101,17 +101,6 @@ def _certifies_at_most_one_shift_variation(row, budget):
     return False
 
 
-def _first_split_root(p, k):
-    """Keep exact roots at the old balanced split and either child's unit point."""
-    for shift in (k, k - 1, k + 1):
-        if not shift:  # all unit factors have already been removed
-            continue
-        num, den = 1 << max(shift, 0), 1 << max(-shift, 0)
-        if rational_sign(p, num, den) == 0:
-            return num, den
-    return None
-
-
 def _matrix(values):
     if max(v.bit_length() for v in values) > _MAX_BITS:
         raise CertificationLimit
@@ -127,9 +116,9 @@ def positive_root_certificate(coefficients):
     A known root is never accepted while another unresolved cell remains.
     """
     budget = _Budget()
-    p = _primitive(list(coefficients))
-    budget.check(p)
-    pending = [(p, (1, 0, 0, 1))]
+    original = _primitive(list(coefficients))
+    budget.check(original)
+    pending = [(original, (1, 0, 0, 1))]
     count, point = 0, None
     while pending:
         p, matrix = pending.pop()
@@ -167,19 +156,6 @@ def positive_root_certificate(coefficients):
         # Balance constant/leading magnitude before splitting; a heuristic only.
         n = len(p) - 1
         k = (abs(p[0]).bit_length() - abs(p[-1]).bit_length()) // n
-        # On long schedules, try both sides of 1 before rescaling. P(1) is
-        # nonzero after deflation. Opposite endpoint signs then force exactly
-        # one crossing if each open side has at most one Descartes variation.
-        if (
-            budget.nodes == 1
-            and n > _SHORT_SHIFT_ROWS
-            and (p[0] > 0) != (p[-1] > 0)
-            and _certifies_at_most_one_shift_variation(p, budget)
-            and _certifies_at_most_one_shift_variation(p[::-1], budget)
-        ):
-            if count:
-                return RootCertificate(2)
-            return RootCertificate(1, _first_split_root(p, k))
         if k:
             shifts = [k * i if k > 0 else -k * (n - i) for i in range(n + 1)]
             if max(abs(v).bit_length() + s for v, s in zip(p, shifts)) > _MAX_BITS:
@@ -193,6 +169,21 @@ def positive_root_certificate(coefficients):
             if sum(p) == 0:
                 pending.append((p, matrix))
                 continue
+        # Keep all affordable splits and their exact rational boundaries.
+        # Only when both shifts cannot fit, spend the remaining budget on a
+        # global proof around z=1 in the original, unscaled coordinates.
+        if budget.work + n * (n + 1) > _MAX_WORK:
+            # At most one variation on each open side, opposite endpoint
+            # signs and P(1) != 0 force exactly one positive root overall.
+            if (
+                len(original) - 1 > _SHORT_SHIFT_ROWS
+                and (original[0] > 0) != (original[-1] > 0)
+                and sum(original) != 0
+                and _certifies_at_most_one_shift_variation(original, budget)
+                and _certifies_at_most_one_shift_variation(original[::-1], budget)
+            ):
+                return RootCertificate(1, point)
+            raise CertificationLimit
         a, b, c, d = matrix
         # (0,1): u=1/(1+w). (1,infinity): u=1+w. Interiors disjoint.
         left = budget.shift(list(reversed(p)))

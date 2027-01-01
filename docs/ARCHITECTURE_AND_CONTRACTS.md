@@ -6730,14 +6730,15 @@ search exhaustion or an unrepresentable rate reports convergence failure, not
 proof of no root. After exact same-day aggregation, day-offset gcd `g` reduces
 the equation to an integer polynomial in `z = (1 + rate) ** (-g / 365) > 0`.
 One coefficient sign variation certifies a unique simple root. Multiple sign
-variations require a bounded exact integer Descartes certificate. After removing
-any root at `z = 1`, the solver can prove at most one variation on each of
-`(0, 1)` and `(1, infinity)` by successive cumulative sums. These extract the
-coefficients of the reversed and original polynomials shifted by one. Once the
-remaining quotient has a single sign, all its shifted coefficients have that
-sign. Opposite endpoint signs then imply exactly one remaining crossing.
-Otherwise the general subdivision checks disjoint positive cells and their
-rational boundaries. All cells must close before a sole root can be accepted.
+variations require a bounded exact integer Descartes certificate. Subdivision
+checks disjoint positive cells and their rational boundaries. If the next pair
+of shifts cannot fit the remaining work budget, the solver can spend that
+remainder on a global proof for the original polynomial. Successive cumulative
+sums extract coefficients of the reversed and original polynomials shifted by
+one. Once the remaining quotient has a single sign, all its shifted coefficients
+have that sign. At most one variation on each of `(0, 1)` and `(1, infinity)`,
+opposite endpoint signs and a nonzero value at `z = 1` together prove exactly
+one positive root. All cells must close before a sole root can be accepted.
 Two distinct certified roots remain ambiguous even inside one old scan cell or
 numerical tolerance neighbourhood. A fully certified single rational boundary
 root is verified against the original polynomial and converted directly; this

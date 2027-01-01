@@ -1,7 +1,7 @@
 """Synthetic positive-root certificates, independent of financial persistence."""
 
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import Decimal, localcontext
 
 import pytest
 
@@ -74,12 +74,33 @@ def test_multiyear_withdrawal_crossing_the_invested_amount_stays_certifiable(
     if reverse:
         schedule = [(365 * years - day, -value) for day, value in schedule]
     cash = [XirrCashFlow(date(2000, 1, 1) + timedelta(days=day), n) for day, n in schedule]
-    # Even the 22-year schedule must fit a few linear passes, without a split.
-    monkeypatch.setattr(xirr_roots, "_MAX_WORK", 5 * 365 * years)
+    # At three years the default budget fits the first split but not the next.
+    # Longer schedules must fit a few linear passes without a full split.
+    if years > 3:
+        monkeypatch.setattr(xirr_roots, "_MAX_WORK", 5 * 365 * years)
     result = calculate_xirr(cash)
     expected = -Decimal(1) / 11 if reverse else Decimal("0.1")
     assert result.is_available, result.reason_codes
     assert abs(result.rate - expected) < Decimal("1e-25")
+
+
+def test_short_proof_cannot_take_the_budget_of_an_affordable_full_split():
+    # Degree 1413 needs 1,997,982 units for the pair of shifts. An unsuccessful
+    # trial of repeated cumulative sums would leave too little for this proof.
+    schedule = [(0, -1000), (7, 990), (9884, -1000), (9891, 989)]
+    cash = [XirrCashFlow(date(2000, 1, 1) + timedelta(days=day), n) for day, n in schedule]
+    result = calculate_xirr(cash)
+    assert result.rate == Decimal("-0.438278660550183400743214105404409214954689615579143109487300")
+    assert result.iterations == 94
+
+
+def test_affordable_deeper_split_keeps_its_exact_rational_root():
+    # (4z - 3)(1 + z**16) has its only positive root at the second split.
+    result = calculate_xirr(flows([-3, 4] + [0] * 14 + [-3, 4]), max_iterations=1)
+    with localcontext() as context:
+        context.prec = 60
+        assert result.rate == Decimal(4) / 3 - 1
+    assert result.iterations == 0
 
 
 @pytest.mark.parametrize(
@@ -95,10 +116,18 @@ def test_positive_suffixes_alone_cannot_certify_one_rate(block, monkeypatch):
     result = calculate_xirr(flows(amounts))
     assert result.rate is None
     assert result.reason_codes == ("not_computable_xirr_root_ambiguity",)
-    monkeypatch.setattr(xirr_roots, "_MAX_NODES", 1)
+    monkeypatch.setattr(xirr_roots, "_MAX_WORK", 400)
     unresolved = calculate_xirr(flows(amounts))
     assert unresolved.rate is None
     assert unresolved.reason_codes == ("not_computable_xirr_convergence_failed",)
+
+
+def test_known_unit_root_cannot_hide_unresolved_roots_on_both_sides(monkeypatch):
+    block = [-2, 7, -7, 2]  # (2z - 1)(z - 1)(z - 2)
+    monkeypatch.setattr(xirr_roots, "_MAX_WORK", 500)
+    result = calculate_xirr(flows(block + [0] * 16 + block))
+    assert result.rate is None
+    assert result.reason_codes == ("not_computable_xirr_convergence_failed",)
 
 
 def test_multisign_shift_keeps_exact_triple_root():
@@ -109,7 +138,7 @@ def test_multisign_shift_keeps_exact_triple_root():
 
 
 @pytest.mark.parametrize("a,b", [(1, 2), (2, 1), (1, 4)])
-def test_early_certificate_preserves_exact_first_split_boundaries(a, b):
+def test_exact_first_split_boundaries(a, b):
     # (-a + bz)(1 + z**20) has the unique positive root a/b.
     result = calculate_xirr(flows([-a, b] + [0] * 18 + [-a, b]), max_iterations=1)
     assert result.rate == Decimal(b) / a - 1
@@ -211,8 +240,6 @@ def test_small_iteration_budget_does_not_choose_approximate_multisign_root():
 
 
 def test_exact_tangent_on_fractional_act365_dates_is_annualized():
-    from decimal import localcontext
-
     cash = [
         XirrCashFlow(date(2020, 1, 1) + timedelta(days=180 * i), n)
         for i, n in enumerate([-100, 220, -121])
