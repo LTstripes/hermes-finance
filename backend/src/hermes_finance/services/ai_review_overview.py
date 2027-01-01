@@ -293,6 +293,9 @@ def _monthly_activity(sections):
 
 
 def reduce_pair(finance, spending):
+    from hermes_finance.services.budget_evidence import compact_budget
+
+    finance["budget_evidence"] = compact_budget(finance["budget_evidence"])
     # The scope and IDs were constructed from the exact same full pair.
     for month in spending["months"]:
         month["ledger"] = None

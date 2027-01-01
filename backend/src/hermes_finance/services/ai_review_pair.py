@@ -162,6 +162,9 @@ def assemble_review_pair(
         **_boundaries(financial, spending),
         "comparable_months": _common_months(financial, spending),
     }
+    from hermes_finance.services.budget_evidence import bind_pair
+
+    bind_pair(financial["budget_evidence"], spending, context["comparable_months"])
     context["guide"] = _pair_guide(context)
     financial["pair_scope"] = spending["pair_scope"] = context
     if overview:

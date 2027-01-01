@@ -548,7 +548,8 @@ def as_saved_review(current):
     from copy import deepcopy
 
     saved = deepcopy(current)
-    del saved["income_summary"]
+    for key in ("budget_evidence", "forecast_evidence", "portfolio_evidence", "income_summary"):
+        del saved[key]
     del saved["sections"]["debts_and_real_estate"]["data"]["mortgage_coverage_gap"]
     return saved
 

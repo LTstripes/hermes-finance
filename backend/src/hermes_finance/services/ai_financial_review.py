@@ -2752,6 +2752,18 @@ def assemble_ai_financial_review(
     report["tax_year_review"] = _tax_year_review(
         session, current_month.snapshot_date, account_ref_by_id
     )
+    from hermes_finance.services.budget_evidence import budget_evidence
+    from hermes_finance.services.forecast_evidence import forecast_evidence
+    from hermes_finance.services.portfolio_evidence import portfolio_evidence
+
+    with source_read_snapshot(session):
+        report["forecast_evidence"] = forecast_evidence(
+            session, **context, report=report, forecast_version=version
+        )
+        report["budget_evidence"] = budget_evidence(
+            session, **context, report=report, history=inputs.diary
+        )
+        report["portfolio_evidence"] = portfolio_evidence(session, **context, report=report)
     report = with_short_names(session, report)
     finish_review(report, detailed=detailed_reference)
     validate_ai_financial_review(report)

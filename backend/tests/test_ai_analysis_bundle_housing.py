@@ -73,6 +73,12 @@ def test_scenarios_use_one_date_and_separate_the_sale(db, cash, debt, other, exp
             assert "mortgage_debt_overlap_unverified" in scenario["reason_codes"]
         for mode in ("overview", "full"):
             report, _ = _read_zip(client.get("/api/export/ai-reviews/zip", params={"mode": mode}))
+            if mode == "overview":
+                brief = report
+            else:
+                for key in ("income_summary", "portfolio_evidence", "forecast_evidence"):
+                    assert report[key] == brief[key]
+                assert report["budget_evidence"]["periods"] == brief["budget_evidence"]["periods"]
             data = report["sections"]["debts_and_real_estate"]["data"]
             assert data["mortgage_coverage_gap"] == scenario
             assert data["mortgage_coverage"]["value_pct"] == pct
