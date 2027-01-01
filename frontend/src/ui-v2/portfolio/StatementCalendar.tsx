@@ -106,9 +106,13 @@ export function StatementCalendar({ end, back }: { end: string; back: string }) 
   const [detail, setDetail] = useState<"quarter" | "month">(
     params.get("statement_detail") === "month" ? "month" : "quarter",
   );
-  const data = !stale && !query.isError && query.data?.end === end ? query.data : null;
+  // Keep only the selection controls mounted while the figures are retired.
+  // A lost write response invalidates the calendar before the mutation settles.
+  const calendar = query.data?.end === end ? query.data : null;
+  const data = !stale && !query.isError ? calendar : null;
   const id = (g: Group) => g.account_ids.join("/");
-  const selected = data?.groups.find((g) => scope === id(g)) ?? data?.groups[0];
+  const selection = calendar?.groups.find((g) => scope === id(g)) ?? calendar?.groups[0];
+  const selected = data ? selection : undefined;
   const year = selected?.rows.find((r) => r.kind === "year");
   const rows = selected?.rows.filter((r) => r.kind === detail) ?? [];
   const showExact = selected?.rows.some((r) => r.exact_twrr != null);
@@ -255,18 +259,9 @@ export function StatementCalendar({ end, back }: { end: string; back: string }) 
                 " *"}
             </small>
           )}
-          <StatementReview
-            key={id(selected) + end}
-            accounts={selected.account_ids}
-            periods={selected.rows
-              .filter((r) => r.kind === "month")
-              .map((r) => ({
-                start: r.start,
-                end: r.end,
-                label: label(r),
-              }))}
-          />
-          {[...rows, year].some(usesXml) && (
+          {([...rows, year].some(usesXml) ||
+            selected.longest_confirmed?.exact_twrr?.basis ===
+              "statement_no_external_flows_xml") && (
             <small>
               * После сверки расхождения с PDF для отмеченного периода выбрана оценка из XML
               брокера.
@@ -316,9 +311,23 @@ export function StatementCalendar({ end, back }: { end: string; back: string }) 
               ? "Сверяем остатки и движения по выпискам…"
               : query.isError
                 ? "Не удалось загрузить доходность"
-                : "Нет связанных брокерских счетов за этот период"
+                : stale
+                  ? "Нужно обновить результаты по выпискам"
+                  : "Нет связанных брокерских счетов за этот период"
           }
-          retry={query.isError ? () => void query.refetch() : undefined}
+          retry={
+            query.isError || (stale && !query.isFetching) ? () => void query.refetch() : undefined
+          }
+        />
+      )}
+      {selection && (
+        <StatementReview
+          key={id(selection) + end}
+          accounts={selection.account_ids}
+          calendarReady={!!selected && !!year}
+          periods={selection.rows
+            .filter((r) => r.kind === "month")
+            .map((r) => ({ start: r.start, end: r.end, label: label(r) }))}
         />
       )}
     </section>

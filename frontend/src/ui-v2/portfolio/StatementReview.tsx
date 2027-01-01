@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { apiRequest } from "../../api/client";
+import { ApiClientError, apiRequest } from "../../api/client";
 import { dateLabel, displayMetric, periodLabel, unavailable } from "../returns/model";
 import { useReturnsInvalidated } from "../returns/useReturnsInvalidated";
 import styles from "./StatementCalendar.module.css";
@@ -93,37 +93,24 @@ function Delta({ d }: { d: Difference }) {
   );
 }
 
-function Decisions({
-  data,
-  accountId,
-  refresh,
-}: {
-  data: Preview;
-  accountId: number | null;
-  refresh: () => void;
-}) {
-  const cache = useQueryClient();
+type Decision = {
+  action: "confirm" | "revoke";
+  token: string;
+  continuous_no_crossings: boolean;
+  approve_xml: boolean;
+};
+
+function Decisions({ data, save }: { data: Preview; save: (choice: Decision) => void }) {
   const [confirmed, setConfirmed] = useState(false);
   const [xml, setXml] = useState(false);
   const [revoke, setRevoke] = useState(false);
-  const change = useMutation({
-    mutationFn: (action: "confirm" | "revoke") =>
-      apiRequest(path, {
-        method: "POST",
-        body: {
-          action,
-          account_id: accountId,
-          start: data.start,
-          end: data.end,
-          token: data.token,
-          continuous_no_crossings: action === "confirm" && confirmed,
-          approve_xml: action === "confirm" && xml,
-        },
-      }),
-    onSuccess: async () => {
-      await cache.invalidateQueries({ queryKey: ["returns"] });
-    },
-  });
+  const decide = (action: Decision["action"]) =>
+    save({
+      action,
+      token: data.token,
+      continuous_no_crossings: action === "confirm" && confirmed,
+      approve_xml: action === "confirm" && xml,
+    });
   return (
     <>
       {data.rows.map((row) => (
@@ -143,73 +130,67 @@ function Decisions({
       {data.reason && data.reason !== "incomplete_accounts" && (
         <p>{advice[data.reason] ?? "Проверь совпадение границ и состав счетов за весь период."}</p>
       )}
-      {change.isError ? (
-        <div className={styles.action} role="alert">
-          Не удалось сохранить решение. Сверь актуальные выписки и локальные подтверждения.
-          <button type="button" onClick={refresh}>
-            Проверить заново
-          </button>
-        </div>
-      ) : (
-        <fieldset disabled={change.isPending || change.isSuccess}>
-          {data.can_confirm && !revoke && (
-            <>
+      <fieldset>
+        {data.can_confirm && !revoke && (
+          <>
+            <label>
+              <input
+                type="checkbox"
+                checked={confirmed}
+                onChange={(e) => setConfirmed(e.target.checked)}
+              />
+              Каждый выбранный счёт участвовал весь период. Пополнений, выводов, подарков и
+              переводов денег или бумаг через границу каждого счёта не было.
+            </label>
+            {data.needs_xml && (
               <label>
-                <input
-                  type="checkbox"
-                  checked={confirmed}
-                  onChange={(e) => setConfirmed(e.target.checked)}
-                />
-                Каждый выбранный счёт участвовал весь период. Пополнений, выводов, подарков и
-                переводов денег или бумаг через границу каждого счёта не было.
+                <input type="checkbox" checked={xml} onChange={(e) => setXml(e.target.checked)} />
+                Разницу с PDF проверил. Для указанных расхождений выбираю оценки XML по фактической
+                поставке.
               </label>
-              {data.needs_xml && (
-                <label>
-                  <input type="checkbox" checked={xml} onChange={(e) => setXml(e.target.checked)} />
-                  Разницу с PDF проверил. Для указанных расхождений выбираю оценки XML по
-                  фактической поставке.
-                </label>
-              )}
-              <div className={styles.action}>
-                <button
-                  type="button"
-                  disabled={!confirmed || (data.needs_xml && !xml)}
-                  onClick={() => change.mutate("confirm")}
-                >
-                  Подтвердить период
-                </button>
-              </div>
-            </>
-          )}
-          {data.can_revoke && (
+            )}
             <div className={styles.action}>
-              {revoke ? (
-                <>
-                  <small>
-                    Отзыв затронет выбранные счета за этот период и их общую точную TWRR.
-                  </small>
-                  <button type="button" onClick={() => change.mutate("revoke")}>
-                    Да, отозвать
-                  </button>
-                  <button type="button" onClick={() => setRevoke(false)}>
-                    Отмена
-                  </button>
-                </>
-              ) : (
-                <button type="button" onClick={() => setRevoke(true)}>
-                  Отозвать подтверждение
-                </button>
-              )}
+              <button
+                type="button"
+                disabled={!confirmed || (data.needs_xml && !xml)}
+                onClick={() => decide("confirm")}
+              >
+                Подтвердить период
+              </button>
             </div>
-          )}
-          {change.isPending && <small role="status">Повторно сверяем документы…</small>}
-        </fieldset>
-      )}
+          </>
+        )}
+        {data.can_revoke && (
+          <div className={styles.action}>
+            {revoke ? (
+              <>
+                <small>Отзыв затронет выбранные счета за этот период и их общую точную TWRR.</small>
+                <button type="button" onClick={() => decide("revoke")}>
+                  Да, отозвать
+                </button>
+                <button type="button" onClick={() => setRevoke(false)}>
+                  Отмена
+                </button>
+              </>
+            ) : (
+              <button type="button" onClick={() => setRevoke(true)}>
+                Отозвать подтверждение
+              </button>
+            )}
+          </div>
+        )}
+      </fieldset>
     </>
   );
 }
 
-function Check({ accounts, start, end }: Period & { accounts: number[] }) {
+function Check({
+  accounts,
+  start,
+  end,
+  calendarReady,
+}: Period & { accounts: number[]; calendarReady: boolean }) {
+  const cache = useQueryClient();
   const key = ["returns", "statement-review", accounts, start, end];
   const id = accounts.length === 1 ? accounts[0] : null;
   const params = new URLSearchParams({ start, end });
@@ -221,6 +202,38 @@ function Check({ accounts, start, end }: Period & { accounts: number[] }) {
     refetchOnWindowFocus: false,
   });
   const stale = useReturnsInvalidated(key);
+  // A conflict means another reader may already have changed the evidence.
+  // A lost response can also mean the write succeeded. Only GETs may be retried.
+  const refresh = () => cache.invalidateQueries({ queryKey: ["returns"] });
+  const change = useMutation({
+    mutationFn: (choice: Decision) =>
+      apiRequest(path, {
+        method: "POST",
+        body: { ...choice, account_id: id, start, end },
+      }),
+    retry: false,
+    onSettled: refresh,
+  });
+  if (change.isPending) return <small role="status">Повторно сверяем документы…</small>;
+  if (change.isError) {
+    return (
+      <div className={styles.action} role="alert">
+        {change.error instanceof ApiClientError && change.error.status === 409
+          ? "Не удалось сохранить решение. Данные изменились, сверь подтверждения заново."
+          : "Ответ о сохранении не получен. Проверь, сохранилось ли решение."}
+        <button
+          type="button"
+          onClick={() => {
+            change.reset();
+            void refresh();
+          }}
+        >
+          Проверить заново
+        </button>
+      </div>
+    );
+  }
+  if (!calendarReady) return null;
   const data = query.data;
   if (query.isFetching)
     return <small role="status">Сверяем каждую выписку и соседние остатки…</small>;
@@ -244,21 +257,18 @@ function Check({ accounts, start, end }: Period & { accounts: number[] }) {
     );
   }
   return (
-    <Decisions
-      key={`${data.token}:${query.dataUpdatedAt}`}
-      data={data}
-      accountId={id}
-      refresh={() => void query.refetch()}
-    />
+    <Decisions key={`${data.token}:${query.dataUpdatedAt}`} data={data} save={change.mutate} />
   );
 }
 
 export function StatementReview({
   accounts,
   periods,
+  calendarReady = true,
 }: {
   accounts: number[];
   periods: (Period & { label: string })[];
+  calendarReady?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [from, setFrom] = useState(periods.length - 1);
@@ -297,7 +307,13 @@ export function StatementReview({
               </select>
             </label>
           </div>
-          <Check accounts={accounts} start={periods[from].start} end={periods[to].end} />
+          <Check
+            key={periods[from].start + periods[to].end}
+            accounts={accounts}
+            start={periods[from].start}
+            end={periods[to].end}
+            calendarReady={calendarReady}
+          />
         </>
       )}
     </details>
