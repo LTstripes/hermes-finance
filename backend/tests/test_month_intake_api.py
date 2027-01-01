@@ -152,12 +152,16 @@ def test_net_only_salary_bonus_tax_receipt_and_document_reconciliation(db):
         body = dict(
             reporting_month_id=mid,
             expected_net=_money("83.00"),
+            expected_name="salary",
+            expected_received_at=None,
             income_type="salary",
             gross_amount=_money("100.00"),
             tax_amount=_money("17.00"),
         )
         assert client.post(url, json={**body, "tax_amount": _money("15.00")}).status_code == 422
         assert client.post(url, json={**body, "expected_net": _money("82.00")}).status_code == 409
+        for stale in ({"expected_name": "other"}, {"expected_received_at": "2030-01-25"}):
+            assert client.post(url, json={**body, **stale}).status_code == 409
         assert client.post(url, json=body).status_code == 200
         assert client.post(url, json=body).status_code == 409
         assert client.get(f"/api/incomes/payroll/{mid}").json()["withheld"]["amount"] == "17.00"
@@ -190,6 +194,82 @@ def test_closed_unknown_income_survives_both_review_pairs_and_next_month(db):
         )
         assert client.get(f"/api/incomes/payroll/{mid2}").json()["year_basis"] == "history_gap"
         assert client.get(f"/api/months/{mid2}/summary").json()["salary_tax"]["tax"] is None
+
+
+def test_alfa_payroll_uses_explicit_credits_not_refunds_or_self_transfers(db):
+    mid = _month(db, 10)
+
+    def credit(category, title, status="Выполнен"):
+        return bank_row(category=category, type="Пополнение", merchant=title, status=status)
+
+    data = csv_file(
+        credit("Премия", "Выплата"),
+        credit("Премия", "Выплата"),
+        credit("Премия", "Возврат"),
+        credit("Премия", "Перевод между своими счетами"),
+        credit("Зарплата", "Октябрь"),
+        credit("Зарплата", "Октябрь", "В обработке"),
+    )
+    with TestClient(create_app(database=db)) as client:
+        result = _preview(client, mid, [("oct.csv", data)])
+        assert {c["kind"]: c["bank_total"] for c in result["incomes"]} == {
+            "bonus": "1000.00",
+            "salary": "500.00",
+        }
+
+
+def test_assigned_contract_clears_only_its_own_due_question(db):
+    from test_saving_renewals_api import ROOT, _apply, _form, _seed
+
+    with db.session_factory() as s:
+        mid, (_, b, _, _) = _seed(s)
+    with TestClient(create_app(database=db)) as client:
+        url = ROOT + str(mid)
+        before = _preview(client, mid)
+        assert [c["kind"] for c in before["checks"]] == ["principal"]
+        _apply(
+            client,
+            url,
+            _form(
+                client,
+                url,
+                previous_id=b,
+                target_id=b,
+                returned_on="2030-05-27",
+                opened="2030-05-28",
+            ),
+        )
+        after = _preview(client, mid)
+        assert not after["checks"] and before["revision"] != after["revision"]
+
+
+def test_provider_payout_surfaces_candidate_until_reconciled(db):
+    from test_payout_calendar import build_environment, provider_payout
+
+    from hermes_finance.services.investment_cash_flows import create_investment_cash_flow
+
+    with db.session_factory() as s:
+        old, a, i, snapshot = build_environment(s)
+        provider_payout(s, month_id=old, account_id=a, instrument_id=i, snapshot_id=snapshot)
+    mid = _month(db, 6)
+    with TestClient(create_app(database=db)) as client:
+        (due,) = _preview(client, mid)["checks"]
+        assert due["kind"] == "payout" and due["state"] == "due" and due["amount"] == "50.00"
+        with db.session_factory() as s:
+            create_investment_cash_flow(
+                s,
+                reporting_month_id=mid,
+                account_id=a,
+                instrument_id=i,
+                flow_type="coupon",
+                gross_amount="50",
+                net_amount="50",
+                event_date=date(2030, 6, 15),
+                source="manual",
+            )
+            s.commit()
+        (candidate,) = _preview(client, mid)["checks"]
+        assert candidate["state"] == "candidate"
 
 
 def test_prior_month_questions_link_to_sources_without_creating_facts(db):

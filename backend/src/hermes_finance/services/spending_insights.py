@@ -109,7 +109,7 @@ def coverage_status(
     ]
     uploads += overrides or []
     latest, intervals = {}, defaultdict(list)
-    disputed = defaultdict(set)
+    disputed = defaultdict(dict)
     for upload in uploads:
         latest[upload["source"], upload["account"]] = upload
         key = upload["source"], upload["account"]
@@ -120,9 +120,10 @@ def coverage_status(
                 # conceal a later partial replacement, or vice versa.
                 dates = range(upload["date_from"].toordinal(), upload["date_to"].toordinal() + 1)
                 if upload.get("closing_delta_kopecks") is not None:
-                    disputed[key].update(dates)
+                    disputed[key].update(dict.fromkeys(dates, upload["closing_delta_kopecks"]))
                 else:
-                    disputed[key].difference_update(dates)
+                    for day in dates:
+                        disputed[key].pop(day, None)
             if upload["period_from"] is None or upload["period_to"] is None:
                 intervals[key] = []
             else:
@@ -156,7 +157,19 @@ def coverage_status(
                 "from": a,
                 "to": b,
                 "full": covered,
-                **({"closing_unverified": True} if disputed[key] else {}),
+                **(
+                    {
+                        "closing_unverified": True,
+                        # The approval receipt must change when a corrected header
+                        # changes the discrepancy, even for identical transactions.
+                        "closing_differences": [
+                            {"date": date.fromordinal(day), "delta_kopecks": delta}
+                            for day, delta in sorted(disputed[key].items())
+                        ],
+                    }
+                    if disputed[key]
+                    else {}
+                ),
                 "periods": [{"from": first, "to": last} for first, last in merged],
             }
         )

@@ -505,7 +505,14 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
               </p>
             ) : (
               <IncomeSlip
-                key={[month.id, row.id, row.net_amount.amount].join(".")}
+                key={JSON.stringify([
+                  month.id,
+                  row.id,
+                  row.income_type,
+                  row.received_at,
+                  row.name,
+                  row.net_amount.amount,
+                ])}
                 row={row}
                 context={context}
                 disabled={dirty || saving || retryBlocked || incomesQuery.isFetching}

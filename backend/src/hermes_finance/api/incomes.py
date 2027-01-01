@@ -228,6 +228,8 @@ class Payslip(BaseModel):
     model_config = ConfigDict(extra="forbid")
     reporting_month_id: int
     expected_net: MoneyValue
+    expected_name: str
+    expected_received_at: date | None
     gross_amount: MoneyValue
     tax_amount: MoneyValue
     income_type: Literal["salary", "bonus"]
@@ -242,6 +244,9 @@ def link_payslip(entry_id: int, payload: Payslip, session: Session = Depends(ses
     if (
         item.reporting_month_id != payload.reporting_month_id
         or item.income_type != payload.income_type
+        or item.name != payload.expected_name
+        or item.received_at != payload.expected_received_at
+        or item.actual_fact_origin == "clone_template_v1"
         or item.gross_amount_kopecks is not None
         or item.tax_amount_kopecks is not None
         or item.net_amount_kopecks != _amount(payload.expected_net).kopecks

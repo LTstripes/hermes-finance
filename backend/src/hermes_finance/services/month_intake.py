@@ -70,10 +70,10 @@ def _income(session, period, rows):
         )
     bank = defaultdict(list)
     effective = diary._effective(session, rows)
-    for r in effective:
-        if r["included"] or r.get("effective_action") not in (None, "not_spending"):
-            continue
-        for c in bank_receipts([r]):
+    for raw, decision in zip(rows, effective, strict=True):
+        # A category override is not evidence of the purpose of a bank credit.
+        # Match one at a time because several preview rows can have id=None.
+        for c in bank_receipts([raw], [decision]):
             kind = {"reward_candidate": "cashback", "annual_bonus": "bonus"}.get(
                 c["kind"], c["kind"]
             )

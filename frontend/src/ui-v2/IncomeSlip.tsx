@@ -49,6 +49,8 @@ export function IncomeSlip({
       const body = {
         reporting_month_id: month.id,
         expected_net: row.net_amount,
+        expected_name: row.name,
+        expected_received_at: row.received_at,
         income_type: row.income_type,
         gross_amount: rub(gross),
         tax_amount: rub(tax),
@@ -65,6 +67,9 @@ export function IncomeSlip({
       const entry = fresh.find((r) => r.id === row.id && r.reporting_month_id === month.id);
       if (
         !entry ||
+        entry.name !== row.name ||
+        entry.received_at !== row.received_at ||
+        entry.income_type !== row.income_type ||
         entry.net_amount.amount !== row.net_amount.amount ||
         entry.gross_amount?.amount !== body.gross_amount.amount ||
         entry.tax_amount?.amount !== body.tax_amount.amount

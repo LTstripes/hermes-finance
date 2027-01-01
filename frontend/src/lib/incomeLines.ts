@@ -48,7 +48,7 @@ export async function upsertSimpleIncomeLine(monthId: number, line: SimpleLine):
   }
   const money = rub(line.amount);
   const zero: MoneyValue = { amount: "0.00", currency: "RUB" };
-  if (existing && line.type === "bonus" && existing.gross_amount === null) {
+  if (existing && line.type === "bonus") {
     await updateIncome(existing.id, { net_amount: money });
     return;
   }

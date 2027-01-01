@@ -2606,6 +2606,19 @@ def test_sber_isolated_header_mismatch_only_after_all_ledger_checks(signature):
             sber_operations(sber_pdf(signature=True, replace=change), MONTH, allow_partial=True)
 
 
+@pytest.mark.parametrize(
+    "scope",
+    ["Номер счёта 99999 999 9 9999 9999999", "Валюта Доллар", "За период 01.01.2031 - 31.01.2031"],
+)
+def test_continuation_with_separate_statement_scope_is_unsafe(scope):
+    from hermes_finance.sber_statement import FileProblem, sber_operations
+
+    header = "Выписка по платёжному счёту Страница 2 из 2"
+    pdf = sber_pdf(changes=(_WRONG_CLOSE, (header, header + "\n" + scope)))
+    with pytest.raises(FileProblem):
+        sber_operations(pdf, MONTH, allow_partial=True)
+
+
 def test_sber_partial_to_verified_ledger_preserves_manual_and_loan_and_closed_receipt(session, db):
     from test_ai_spending_review_api import _read_zip
 
@@ -2693,6 +2706,19 @@ def test_sber_partial_to_verified_ledger_preserves_manual_and_loan_and_closed_re
         session.commit()
         preview_close = client.get(close_path).json()
         assert preview_close["status"] == "available" and preview_close["partial"]
+        other = sber_pdf(
+            signature=True,
+            changes=changes + ((_WRONG_CLOSE[0], _WRONG_CLOSE[1].replace("1 030,00", "9 999,99")),),
+        )
+        _, new_path = preview(other)
+        assert client.post(new_path + "/apply", json={"confirm_partial": True}).status_code == 200
+        assert (
+            client.post(
+                close_path, json=dict(basis="diary", token=preview_close["token"])
+            ).status_code
+            == 409
+        )
+        preview_close = client.get(close_path).json()
         assert (
             client.post(
                 close_path, json=dict(basis="diary", token=preview_close["token"])
@@ -2733,6 +2759,35 @@ def test_sber_partial_to_verified_ledger_preserves_manual_and_loan_and_closed_re
             )["months"][0]
             assert exported["statement_income"] == {"vacation": "1000.00"}
             assert exported["total"] == "77.40" and exported["statement_coverage"][0]["full"]
+
+
+def test_pending_exclusion_reopens_manual_link_already_chosen_in_preview(db):
+    with TestClient(create_app(db)) as client:
+        preview = client.post(
+            "/api/spending/preview",
+            data={"month": MONTH},
+            files={
+                "statement": ("a.csv", csv_file(bank_row(status="В обработке"))),
+                "manual": ("manual.md", md_file(("03.10", "500", "Продукты", "ручная", "альфа"))),
+            },
+        ).json()
+        endpoint = "/api/spending/preview/" + preview["preview_id"] + "/decisions"
+
+        def act(row, action):
+            return dict(action=action, fingerprint=row["fingerprint"], ordinal=row["ordinal"])
+
+        hold = preview["pending_items"][0]
+        manual = next(row for row in preview["exceptions"] if row["group"] == "possible_duplicate")
+        linked = client.post(
+            endpoint,
+            json={"choices": [dict(**act(manual, "duplicate"), duplicate_of_id=hold["id"])]},
+        ).json()
+        checked = client.post(
+            endpoint, json=dict(pending=[act(hold, "exclude")], revision=linked["revision"])
+        )
+        assert checked.status_code == 200, checked.text
+        rows = checked.json()["exceptions"]
+        assert len(rows) == 1 and rows[0]["fingerprint"] == manual["fingerprint"]
 
 
 def test_saved_holds_and_preview_review_require_fresh_scope_and_explicit_actions(db, session):
@@ -2861,7 +2916,8 @@ def test_replacement_reviews_only_affected_groups_and_cancellation(session):
     assert not three["included"] and three["effective_reason"] == "decision_not_transferred"
 
 
-def test_settled_replacement_exclusion_and_cancelled_hold(session):
+@pytest.mark.parametrize("final_status", ["Выполнен", ""])
+def test_settled_replacement_exclusion_and_cancelled_hold(session, final_status):
     holds = [
         bank_row(merchant="Зал", status="В обработке"),
         bank_row(merchant="Танцы", status="В обработке"),
@@ -2872,7 +2928,7 @@ def test_settled_replacement_exclusion_and_cancelled_hold(session):
         for row, action in zip(saved["operations"], ["accept", "exclude"], strict=True)
     ]
     diary.decide_pending(session, MONTH, choices, diary.pending_token(session, MONTH))
-    content = csv_file(dict(holds[0], status="Отменён"), dict(holds[1], status="Выполнен"))
+    content = csv_file(dict(holds[0], status="Отменён"), dict(holds[1], status=final_status))
     updated = upload(session, content)["month"]
     assert updated["total_kopecks"] == 0 and updated["processing_count"] == 0
     assert updated["operations"][0]["effective_reason"] == "unknown_status"

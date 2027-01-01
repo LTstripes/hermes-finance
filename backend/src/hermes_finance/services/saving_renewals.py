@@ -13,6 +13,7 @@ from hermes_finance.database import coherent_read_snapshot
 from hermes_finance.domain import PercentageRate, RubleAmount
 from hermes_finance.persistence import (
     Account,
+    AlfaSavingsLink,
     DepositSnapshot,
     ReportingMonth,
     SavingContract,
@@ -175,6 +176,7 @@ def _prepare(session, month):
     for link in history:
         link["stale"] = any(legs.get(leg["key"]) != leg for leg in link["legs"].values())
     available = available_legs(month, legs, history)
+    bound = set(session.scalars(select(AlfaSavingsLink.account_id)))
     report = dict(
         month_id=month.id,
         start=month.period_start.isoformat(),
@@ -184,6 +186,7 @@ def _prepare(session, month):
             dict(
                 id=a.id,
                 name=a.name,
+                bank_linked=a.id in bound,
                 status=a.status,
                 kind=a.account_type,
                 terms=_summary(latest.get(a.id)),
@@ -236,10 +239,19 @@ def _amounts(p, linked):
         raise ValueError(
             "Сумма открытия и её разбивка расходятся. Оставь неизвестные части пустыми."
         )
+    # Unknown allocation is not free money. If no external component
+    # is open, only unused sources can cover the shortfall.
+    if gap and other is not None and fresh is not None:
+        limits = [
+            limit for part, limit in ((reused, principal), (reinvested, interest)) if part is None
+        ]
+        if None not in limits and gap > sum(limits):
+            raise ValueError("Неизвестные части превышают доступное тело или проценты.")
     residual = None
     if principal is not None and interest is not None:
         available = principal + interest - (reused or 0) - (reinvested or 0) - (withdrawn or 0)
-        if available < 0:
+        required = gap if gap and other is not None and fresh is not None else 0
+        if available < required:
             raise ValueError("С учётом изъятия использовано больше, чем получено.")
         if None not in (reused, reinvested, withdrawn):
             residual = available
@@ -261,6 +273,8 @@ def _identity(p, accounts, history):
     old, target = accounts.get(p.previous_id), accounts.get(p.target_id)
     if not old or not target or target["status"] != "active":
         raise ValueError("Выбери прежний счёт и действующий счёт нового договора.")
+    if p.kind == "savings" and old == target:
+        raise ValueError("Для переезда накопительного счёта выбери отдельный новый счёт.")
     for a in (old, target):
         if len(a["snapshots"]) > 1:
             raise ValueError("На счёте несколько вкладов. Сначала уточни привязку.")
@@ -333,6 +347,13 @@ def _plan(p, report):
     history = report["history"]
     old_terms, parent = _identity(p, accounts, history)
     links = selected_legs(p, report["legs"])
+    if (
+        p.kind == "savings"
+        and "opening" in links
+        and accounts[p.target_id]["bank_linked"]
+        and not links["opening"]["account_id"]
+    ):
+        raise ValueError("Новый счёт уже привязан к другому банковскому номеру.")
     credits = links.get("principal")
     returned_on = p.returned_on.isoformat() if p.returned_on else None
     if credits:
@@ -356,6 +377,11 @@ def _plan(p, report):
                 or old_reference
                 and old_reference["contract"] != interest["contract"]
                 or interest["contract"] == new_reference
+                or any(
+                    prior["legs"].get("opening", {}).get("contract") == interest["contract"]
+                    and (not parent or prior["id"] != parent["id"])
+                    for prior in history
+                )
             ):
                 raise ValueError("Выплата относится к другому договору.")
         elif interest["account_id"] not in (None, p.previous_id):

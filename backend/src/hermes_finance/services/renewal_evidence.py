@@ -87,6 +87,7 @@ def _leg(row, bindings):
         ordinal=row.ordinal,
         contract=contract,
         number_key=contract_number,
+        contract_hint=number[-2:].upper() if contract_number and len(number) > 3 else None,
         started=started,
         maturity=maturity,
     )

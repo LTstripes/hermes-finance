@@ -187,6 +187,96 @@ def _linked(client, url, **params):
     )
 
 
+def test_new_savings_number_requires_a_different_account(env):
+    client, _, url, (_, _, c, _) = env
+    same = _form(client, url, kind="savings", previous_id=c, target_id=c, maturity=None)
+    assert client.post(url + "/preview", json=same).status_code == 422
+
+
+def test_cannot_assign_other_chain_interest(env):
+    cl, db, url, (a, b, _, _) = env
+    with db.session_factory() as s:
+        _bank(s)
+    first = _apply(cl, url, _linked(cl, url))
+    with db.session_factory() as s:
+        month = create_reporting_month(s, year=2030, month=6, snapshot_date=date(2030, 6, 30))
+        target = ROOT + str(month.id)
+        prior = s.scalar(select(SavingContract.id).where(SavingContract.account_id == b))
+        s.commit()
+        save_contract(
+            s,
+            b,
+            SavingChange(
+                previous_id=prior,
+                confirmed=True,
+                terms=SavingTerms(
+                    effective_on=date(2030, 5, 1),
+                    start_date=date(2030, 5, 1),
+                    term_kind="fixed",
+                    end_date=date(2030, 6, 15),
+                    rate_bps=1225,
+                ),
+            ),
+        )
+        upload(
+            s,
+            csv_file(
+                *[
+                    _credit(
+                        "15.06.2030",
+                        "5.76",
+                        PAYOUT.replace("REF-B", ref).replace("01.03.2030", "01.05.2030"),
+                    )
+                    for ref in ("REF-A", "REF-C")
+                ]
+            ),
+            month="2030-06",
+        )
+        s.commit()
+    legs = cl.get(target).json()["legs"]
+    assert (
+        len(
+            {
+                leg["contract_hint"]
+                for leg in legs
+                if leg["kind"] == "deposit_interest" and leg["booked"] == "2030-06-15"
+            }
+        )
+        == 2
+    )
+    payout = next(
+        v
+        for v in legs
+        if v["contract"] == first["legs"]["opening"]["contract"] and v["kind"] == "deposit_interest"
+    )
+    p = _form(
+        cl,
+        target,
+        previous_id=b,
+        target_id=b,
+        reference="B",
+        opened="2030-06-15",
+        returned_on="2030-06-15",
+        maturity="2030-08-20",
+        interest_key=payout["key"],
+    )
+    assert cl.post(target + "/preview", json=p).status_code == 422
+    _apply(cl, target, dict(p, previous_id=a, target_id=a, reference="A2"))
+
+
+def test_partial_funding_cannot_exceed_open_sources_after_withdrawals(env):
+    client, _, url, _ = env
+    proposal = _form(
+        client, url, principal_used=None, interest_used="5.76", other="0", fresh="0", withdrawn="0"
+    )
+    assert client.post(url + "/preview", json=proposal).status_code == 422
+    proposal.update(opening="1005.76", withdrawn="0.01")
+    assert client.post(url + "/preview", json=proposal).status_code == 422
+    proposal.update(withdrawn="0")
+    item, _ = _check(client, url, proposal)
+    assert item["amounts"]["principal_used"] is None
+
+
 def test_two_chains_crossover_exact_kopecks_replay_readback_and_financial_isolation(env):
     client, db, url, (a, b, _, _) = env
     with db.session_factory() as s:

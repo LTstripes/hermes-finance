@@ -57,6 +57,9 @@ type Income = {
   matches: boolean | null;
 };
 type Check = {
+  name?: string;
+  count?: number;
+  account_id?: number;
   kind: string;
   source: string;
   day: string;
@@ -331,7 +334,18 @@ function Detail({ data, files }: { data: Review; files: File[] }) {
           <h3>Что перешло с прошлого месяца</h3>
           {data.checks.map((c, i) => (
             <p key={[c.kind, c.day, c.due, i].join("_")}>
-              <Link to={sourceLink(data, c.source)}>{label(c.kind)}</Link> · {formatDate(c.day)}
+              <Link
+                to={
+                  c.kind === "pending"
+                    ? "/v2/spending/import?month=" + c.day.slice(0, 7) + "&review=1"
+                    : sourceLink(data, c.source)
+                }
+              >
+                {label(c.kind)}
+              </Link>
+              {c.name && " · " + c.name}
+              {c.count && c.count > 1 ? " · выплат " + c.count : ""}
+              {c.account_id && " · счёт №" + c.account_id} · {formatDate(c.day)}
               {c.amount != null && " · " + formatMoney(c.amount)}
               {c.due && " · ожидалось " + formatDate(c.due)} · {label(c.state)}
               {c.observed && " · " + formatDate(c.observed)}

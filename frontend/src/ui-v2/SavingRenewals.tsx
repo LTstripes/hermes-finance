@@ -3,9 +3,9 @@ import { useEffect, useRef, useState } from "react";
 import { apiRequest, formatApiError } from "../api/client";
 import { Button } from "../components/ui";
 import { formatDate, formatMoney, formatPercent } from "../lib/format";
-import type { MonthEditorContext } from "./UiV2MonthEditorPage";
 import styles from "./OwnerReference.module.css";
 import ui from "./SavingRenewals.module.css";
+import type { MonthEditorContext } from "./UiV2MonthEditorPage";
 
 const parts = {
   returned: "Вернулось тело",
@@ -53,6 +53,7 @@ type Leg = {
   key: string;
   kind: string;
   suffix: string;
+  contract_hint?: string | null;
   booked: string;
   started: string | null;
   maturity: string | null;
@@ -116,7 +117,11 @@ function legLabel(leg: Leg) {
   return [
     formatDate(leg.booked),
     formatMoney(leg.amount),
-    `··${leg.suffix}`,
+    "счёт ··" + leg.suffix,
+    leg.contract_hint ? "договор ··" + leg.contract_hint : "",
+    leg.started ? "от " + formatDate(leg.started) : "",
+    leg.maturity ? "до " + formatDate(leg.maturity) : "",
+    "метка " + leg.key.slice(0, 6),
     leg.occurrences > 1 ? `строка ${leg.ordinal} из ${leg.occurrences}` : "",
   ]
     .filter(Boolean)
@@ -273,27 +278,34 @@ function Fields({ data, d, set }: { data: Report; d: Draft; set: (patch: Draft) 
           onChange={(e) => {
             const id = e.target.value;
             const a = data.accounts.find((a) => a.id === Number(id));
-            if (old)
+            if (old) {
+              const kind =
+                a?.snapshots[0]?.kind ??
+                (a?.terms?.kind === "open"
+                  ? "savings"
+                  : a?.terms?.kind === "fixed"
+                    ? "deposit"
+                    : (a?.last_closed?.kind ?? a?.kind ?? "deposit"));
               set({
                 previous_id: id,
-                target_id: a?.status === "active" ? id : "",
-                kind:
-                  a?.snapshots[0]?.kind ??
-                  (a?.terms?.kind === "open"
-                    ? "savings"
-                    : a?.terms?.kind === "fixed"
-                      ? "deposit"
-                      : (a?.last_closed?.kind ?? a?.kind ?? "deposit")),
+                target_id: kind === "deposit" && a?.status === "active" ? id : "",
+                kind,
               });
-            else set({ target_id: id });
+            } else set({ target_id: id });
           }}
         >
           <option value="">Выбери счёт</option>
           {data.accounts
-            .filter((a) => old || a.status === "active")
+            .filter(
+              (a) =>
+                old ||
+                (a.status === "active" && (d.kind !== "savings" || String(a.id) !== d.previous_id)),
+            )
             .map((a) => (
               <option value={a.id} key={a.id}>
                 {a.name}
+                {data.accounts.some((other) => other.id !== a.id && other.name === a.name) &&
+                  " · №" + a.id}
                 {a.status !== "active" ? " · архив" : ""}
               </option>
             ))}
@@ -373,7 +385,14 @@ function Fields({ data, d, set }: { data: Report; d: Draft; set: (patch: Draft) 
           <select
             value={d.kind}
             disabled={picked}
-            onChange={(e) => set({ kind: e.target.value, maturity: "" })}
+            onChange={(e) =>
+              set({
+                kind: e.target.value,
+                maturity: "",
+                target_id:
+                  e.target.value === "savings" && d.target_id === d.previous_id ? "" : d.target_id,
+              })
+            }
           >
             <option value="deposit">Новый срочный вклад</option>
             <option value="savings">Переезд накопительного счёта</option>
@@ -428,8 +447,8 @@ function Fields({ data, d, set }: { data: Report; d: Draft; set: (patch: Draft) 
                     })
                   }
                 >
-                  Подставить из выписки · {legLabel(opening)} · через ··{debit.suffix}{" "}
-                  {debit.occurrences > 1 && ` · списание ${debit.ordinal}`}
+                  Подставить из выписки · {legLabel(opening)} · через ··{debit.suffix} · метка{" "}
+                  {debit.key.slice(0, 6)} {debit.occurrences > 1 && ` · списание ${debit.ordinal}`}
                   {s.principal.length > 1 && " · нужно выбрать возврат"}
                   {interest.length > 1 && " · нужно выбрать проценты"}
                 </button>
@@ -720,7 +739,10 @@ export function SavingRenewals({ context, disabled }: Props) {
                       </p>
                     )}
                     <div className={ui.tools}>
-                      <Button type="submit" disabled={!draft.previous_id || !!invalidLeg}>
+                      <Button
+                        type="submit"
+                        disabled={!draft.previous_id || !draft.target_id || !!invalidLeg}
+                      >
                         Сверить перенос
                       </Button>
                       {draft !== initial && (

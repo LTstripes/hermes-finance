@@ -130,6 +130,14 @@ def _ledger_pages(pages: list[str]):
         if issued or page.count(header) != 1:
             raise _error(page=number)
         prefix, body = page.split(header)
+        # Continuation tables have no independent statement scope. A second
+        # set of account, period or balance controls can hide a spliced PDF.
+        if number > 1 and re.search(
+            r"^(?:Номер сч[её]та|За период|Валюта|Остаток на|Пополнение|Списание)\b",
+            prefix,
+            re.M | re.I,
+        ):
+            raise _error(page=number)
         block, footer, tail = body.partition("Дата формирования документа")
         # A second table or transaction before the header / after issuance must
         # never disappear simply because the printed totals still reconcile.

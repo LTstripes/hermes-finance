@@ -1246,7 +1246,7 @@ def _plan(
                         and old["reason"] == r["reason"]
                     ):
                         r["pending_decision"] = old["pending_decision"]
-                    elif r["status"] == "Выполнен" and old["pending_decision"] == "exclude":
+                    elif r["status"] in ("", "Выполнен") and old["pending_decision"] == "exclude":
                         r.update(decision="not_spending", decision_category_id=None)
             elif has_decision(old):
                 lost.append(old)
@@ -1315,6 +1315,15 @@ def _plan(
             and r.get("decision") == "duplicate"
             and r["effective_reason"] == "duplicate_target_missing"
         ):
+            # An excluded hold may have been linked before the owner changed
+            # the pending decision. Leave a visible unresolved manual row,
+            # but never allow an unrelated or invented duplicate target.
+            target = next((x for x in projected if x["id"] == r["duplicate_of_id"]), None)
+            if target and target.get("pending_decision") == "exclude":
+                manual = next(x for x in projected if _identity(x) == _identity(r))
+                pair = _effective(session, [{**target, "pending_decision": None}, manual])
+                if target["id"] in pair[-1].get("duplicate_candidates", ()):
+                    continue
             raise ValueError("Выбранная операция не является кандидатом в дубль")
     errors = parsed["errors"]
     if source in BANK_SOURCES and skip_error_lines:

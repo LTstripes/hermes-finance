@@ -7,7 +7,6 @@ from datetime import date, timedelta
 from sqlalchemy import select
 
 from hermes_finance.persistence import (
-    ExpectedCashFlow,
     InvestmentCashFlow,
     MyBrokerImport,
     ReportingMonth,
@@ -99,6 +98,7 @@ def _bank_checks(session, previous, start, rows):
         and r["currency"] == "RUR"
         and not r.get("duplicate_of_id")
         and r.get("decision") not in ("duplicate", "not_spending")
+        and r.get("pending_decision") != "exclude"
     ]
     purchases.update(key(r) for r in eligible)
     asked = set()
@@ -137,33 +137,45 @@ def _payments(session, old, period):
     for row in session.scalars(select(InvestmentCashFlow).filter_by(reporting_month_id=period.id)):
         if period.period_start <= row.event_date <= period.period_end and row.currency == "RUB":
             actual[key(row)].append(row)
-    planned = list(
-        session.scalars(
-            select(ExpectedCashFlow)
-            .filter_by(reporting_month_id=old.id, currency="RUB", forecast_version="v1")
-            .where(ExpectedCashFlow.expected_date.between(period.period_start, period.period_end))
-            .order_by(ExpectedCashFlow.id)
-        )
+    from hermes_finance.services.payout_calendar import merged_payout_calendar
+
+    calendar = merged_payout_calendar(
+        session,
+        reporting_month_id=old.id,
+        forecast_version="v1",
+        from_date=period.period_start,
+        before_date=period.period_end + timedelta(days=1),
+        current=True,
     )
-    counts = Counter(key(p) for p in planned)
-    for p in planned:
-        seen = actual[key(p)]
-        unique = len(seen) == counts[key(p)] == 1
-        if (
+    planned = defaultdict(list)
+    for bucket in calendar:
+        for p in bucket.items:
+            planned[p.account_id, p.instrument_id, p.flow_type, "RUB"].append(p)
+        for day in sorted(set(bucket.unresolved_dates)):
+            if period.period_start <= day <= period.period_end:
+                yield dict(
+                    kind="payout", source="payouts", day=old.snapshot_date, due=day, state="review"
+                )
+    for k, group in planned.items():
+        seen = actual[k]
+        p = group[0]
+        unique = len(seen) == len(group) == 1
+        matched = (
             unique
             and p.expected_date == seen[0].event_date
-            and p.expected_net_amount_kopecks == seen[0].net_amount_kopecks
-        ):
-            continue
+            and p.expected_net_amount.kopecks == seen[0].net_amount_kopecks
+        )
         yield dict(
             kind="payout",
             source="payouts",
-            day=p.source_as_of_date,
+            day=p.source_as_of_date or old.snapshot_date,
             due=p.expected_date,
-            amount=rub(p.expected_net_amount_kopecks),
+            name=p.instrument_name or p.account_name,
+            count=len(group),
+            amount=p.expected_net_amount.to_api() if len(group) == 1 else None,
             observed=seen[0].event_date if unique else None,
             actual=rub(seen[0].net_amount_kopecks) if unique else None,
-            state="review" if seen else "due",
+            state="candidate" if matched else "review" if seen or len(group) > 1 else "due",
         )
 
 
@@ -179,16 +191,34 @@ def checks(session, period, projected, inputs, inventory):
     )
     if old:
         items.extend(_payments(session, old, period))
+        from hermes_finance.services.saving_renewals import _prepare
+
+        renewals = {
+            (link["previous_id"], link["previous_terms"]["id"]): link
+            for link in _prepare(session, period)["history"]
+            if link["previous_terms"] and start.isoformat() <= link["opened"] <= end.isoformat()
+        }
         for r in savings_report(session, old)["records"]:
             due = r.get("end_date")
             if due and start.isoformat() <= due <= end.isoformat():
+                link = renewals.get((r["account_id"], r["id"]))
+                returned = link["amounts"]["returned"] if link else None
+                if (
+                    link
+                    and not link["stale"]
+                    and link["returned_on"] == due
+                    and returned == rub(r["balance_kopecks"])
+                ):
+                    continue
                 items.append(
                     dict(
                         kind="principal",
                         source="assets",
                         day=old.snapshot_date,
                         due=due,
-                        state="due",
+                        state="review" if link else "due",
+                        actual=returned,
+                        observed=link["returned_on"] if link else None,
                         account_id=r["account_id"],
                         amount=rub(r["balance_kopecks"]),
                     )
