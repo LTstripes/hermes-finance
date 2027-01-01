@@ -549,7 +549,9 @@ function HousingDetails({ data }: { data: HousingScenarios }) {
           <small>Остаток после погашения неизвестен.</small>
         )}
         {data.status === "partial" && <small>Расчёт по неполному снимку капитала.</small>}
-        {data.reason_codes.includes("mortgage_date_unconfirmed") && <small>Подтверди остаток ипотеки на дату этого снимка.</small>}
+        {data.reason_codes.includes("mortgage_date_unconfirmed") && (
+          <small>Подтверди остаток ипотеки на дату этого снимка.</small>
+        )}
         {data.reason_codes.includes("mortgage_debt_overlap_unverified") && (
           <small>Проверь, не включена ли ипотека в прочие долги.</small>
         )}
