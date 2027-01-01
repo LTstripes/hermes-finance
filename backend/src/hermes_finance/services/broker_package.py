@@ -12,6 +12,7 @@ from hermes_finance.database import coherent_read_snapshot
 from hermes_finance.domain.broker_sections import CONTRACT, SectionIntent
 from hermes_finance.persistence import (
     BrokerMonthApply,
+    ExecutedTrade,
     InvestmentCashFlow,
     MyBrokerImport,
     SourceIntakeOriginal,
@@ -24,6 +25,7 @@ from hermes_finance.services import (
     broker_sources,
     broker_statement_evidence,
     broker_xml_auto,
+    executed_trades,
     security_reg_isin_mappings,
     source_intake,
     source_investment_proofs,
@@ -61,6 +63,85 @@ class Source:
             account_id=self.account_id,
             optional_hashes=[],
         )
+
+
+_PENDING = {"pending_not_cash", "actual_settlement_missing", "settlement_cash_missing_or_ambiguous"}
+
+
+def _pending_notices(session, plan):
+    """Explain only proven forward quantities or an exact earlier pending trade.
+
+    Keep all original notices on receipts. The normal writer, statement evidence
+    and Close each retain their own checks.
+    """
+    if not _PENDING <= set(plan["exceptions"]):
+        return set()
+    doc = plan["document"]
+    trades = {t["identity"]: t for t in doc["trades"]}
+    if None in trades or len(trades) != len(doc["trades"]):
+        return set()
+    forward = {}
+    for row in doc["positions"]:
+        key = (row["source_account"], row["isin"])
+        if key in forward or row["forward_quantity"] is None:
+            return set()
+        forward[key] = Decimal(row["forward_quantity"]) - Decimal(row["actual_quantity"])
+    explained = False
+    for trade in trades.values():
+        core = trade["core"]
+        if trade["state"] == "pending":
+            key = (core["source_account"], core["isin"])
+            if (
+                key not in forward
+                or trade.get("cash_legs")
+                or trade.get("cash_available")
+                or core["trade_time"][:10] > doc["covered_to"]
+                or any(
+                    (trade[k] or "") <= doc["covered_to"]
+                    for k in ("settlement_date", "depo_settlement_date")
+                )
+            ):
+                return set()
+            forward[key] -= Decimal(core["quantity"])
+            explained = True
+        elif (
+            trade["state"] != "settled"
+            or set(trade["blockers"]) & _PENDING
+            or (
+                not trade["settlement_date"]
+                or not trade["depo_settlement_date"]
+                or sum(leg["kind"] == "settlement" for leg in trade.get("cash_legs", [])) != 1
+            )
+        ):
+            return set()
+    if any(forward.values()):
+        return set()
+    known = list(
+        session.scalars(
+            select(ExecutedTrade.source_identity).where(
+                ExecutedTrade.source_identity.in_(list(trades))
+            )
+        )
+    )
+    if known:
+        for prior in executed_trades._plan(session, known)["candidates"]:
+            if not broker_months._bookkeeping_trade_blockers(prior) & _PENDING:
+                continue
+            trade = trades[prior["source_identity"]]
+            evidence = prior["evidence"]
+            if (
+                prior["action"] != "noop"
+                or prior["conflicts"]
+                or evidence["lifecycle"] != "pending"
+                or evidence["cash_legs"]
+                or prior["core"] != trade["core"]
+                or prior["ids"] != trade["ids"]
+                or any(r["covered_to"] >= doc["covered_from"] for r in evidence["occurrences"])
+                or any(trade[k] != v for k, v in evidence["planned_dates"].items())
+            ):
+                return set()
+            explained = True
+    return _PENDING | {"endpoint_unsettled"} if explained else set()
 
 
 def _source(session, month, doc, original, *, reserved):
@@ -160,6 +241,7 @@ def _source(session, month, doc, original, *, reserved):
             )
             or set(issues)
             - broker_sources._STRUCTURE_CODES
+            - _pending_notices(session, plan)
             - {
                 "money_semantics_unsupported",
                 "commission_basis_unresolved",
