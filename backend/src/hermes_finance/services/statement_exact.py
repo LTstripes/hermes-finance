@@ -29,6 +29,7 @@ from hermes_finance.services.statement_period import (
     _series,
     ledger,
 )
+from hermes_finance.services.statement_settlement import settlement_evidence
 
 
 def read_coverage(path):
@@ -108,10 +109,11 @@ def _internal_cash(session, native, account_id, view):
     return True
 
 
-def xml_priority_key(session, native, start, end, identity):
+def xml_priority_key(session, native, start, end, identity, *, details=None):
     """A discrepancy on another date cannot authorize this boundary or veto it."""
     applicable = {r.id: p for r, p in proofs._report_rows(session) if p["native_account"] == native}
     conflicts = []
+    crossing = False
     for report in proofs.read_reports(session, include_xirr=False):
         plan = applicable.get(report["proof_id"])
         if not plan or report["status"] != "current":
@@ -124,10 +126,9 @@ def xml_priority_key(session, native, start, end, identity):
         pnl = rec["pdf_pnl_delta_kopecks"]
         whole = interval["opening_date"] == str(start) and interval["closing_date"] == str(end)
         if closing not in (None, "0") or whole and pnl not in (None, "0"):
-            # A reviewed XML priority can only cover a single closing
-            # difference reflected identically in the month's P&L.
-            if not whole or not closing or pnl != closing or not report["pdf_sha256"]:
+            if not report["pdf_sha256"]:
                 raise _Incomplete("incompatible_basis")
+            crossing |= not whole or not closing or pnl != closing
             conflicts.append(
                 (
                     plan["source_sha256"],
@@ -139,8 +140,21 @@ def xml_priority_key(session, native, start, end, identity):
             )
     if not conflicts:
         return None
+    if crossing:
+        if len(conflicts) != 2:
+            raise _Incomplete("incompatible_basis")
+        evidence = settlement_evidence(session, native, start, end)
+        if details is not None:
+            details.update(evidence)
+        return hashlib.sha256(
+            json.dumps(["reviewed_xml_settlement_v1", identity, evidence], sort_keys=True).encode()
+        ).hexdigest()
     if len(conflicts) != 1:
         raise _Incomplete("incompatible_basis")
+    if details is not None:
+        details.update(
+            closing_delta_kopecks=conflicts[0][3], pnl_delta_kopecks=conflicts[0][4], trades=[]
+        )
     return hashlib.sha256(
         json.dumps(["reviewed_xml_priority", identity, conflicts]).encode()
     ).hexdigest()
