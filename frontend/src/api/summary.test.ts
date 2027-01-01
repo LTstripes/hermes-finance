@@ -32,8 +32,8 @@ describe("getMonthSummary", () => {
     const summary = await getMonthSummary(7);
 
     expect(summary.month.id).toBe(7);
-    expect(summary.salary_tax.tax.amount).toBe("");
-    expect(summary.salary_tax.calculated_net.amount).toBe("");
+    expect(summary.salary_tax.tax?.amount).toBe("");
+    expect(summary.salary_tax.calculated_net?.amount).toBe("");
   });
 
   it("does not hide unrelated summary failures", async () => {

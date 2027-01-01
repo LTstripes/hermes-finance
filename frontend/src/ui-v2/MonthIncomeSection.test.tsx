@@ -5,8 +5,6 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiClientError } from "../api/client";
-import { getPayroll } from "../api/payroll";
-import { payrollFixture } from "../test/monthSalaryTaxFixtures";
 import {
   createIncome,
   deleteIncome,
@@ -14,14 +12,16 @@ import {
   replaceSalaryIncome,
   updateIncome,
 } from "../api/incomes";
+import { getPayroll } from "../api/payroll";
 import { listSberCredits, type SberCredit } from "../api/sberIncome";
 import { getMonthSummary } from "../api/summary";
 import type { IncomeEntry, IncomeType, MonthSummary, ReportingMonth } from "../api/types";
 import { formatMoney } from "../lib/format";
-import { displayMonthNumber as formatMoneyInput } from "./MonthMoneyInput";
 import { isBlankMoney } from "../lib/money";
 import { createQueryClient } from "../queryClient";
+import { payrollFixture } from "../test/monthSalaryTaxFixtures";
 import { MonthIncomeSection } from "./MonthIncomeSection";
+import { displayMonthNumber as formatMoneyInput } from "./MonthMoneyInput";
 import type { MonthEditorContext } from "./UiV2MonthEditorPage";
 
 vi.mock("../api/incomes", () => ({
@@ -75,8 +75,8 @@ function entry(
 function cloneEntry(row: IncomeEntry): IncomeEntry {
   return {
     ...row,
-    gross_amount: { ...row.gross_amount },
-    tax_amount: { ...row.tax_amount },
+    gross_amount: row.gross_amount && { ...row.gross_amount },
+    tax_amount: row.tax_amount && { ...row.tax_amount },
     net_amount: { ...row.net_amount },
   };
 }
@@ -194,8 +194,8 @@ beforeEach(() => {
         (row) => !(row.reporting_month_id === monthId && row.income_type === "salary"),
       );
       const zero =
-        isBlankMoney(payload.gross_amount.amount) &&
-        isBlankMoney(payload.tax_amount.amount) &&
+        isBlankMoney(payload.gross_amount?.amount ?? "") &&
+        isBlankMoney(payload.tax_amount?.amount ?? "") &&
         isBlankMoney(payload.net_amount.amount);
       if (zero) return null;
       sequence += 1;
@@ -211,8 +211,8 @@ beforeEach(() => {
         ...base,
         income_type: "salary",
         name: "Зарплата",
-        gross_amount: { ...payload.gross_amount },
-        tax_amount: { ...payload.tax_amount },
+        gross_amount: payload.gross_amount && { ...payload.gross_amount },
+        tax_amount: payload.tax_amount && { ...payload.tax_amount },
         net_amount: { ...payload.net_amount },
         is_recurring: true,
         include_in_cash_flow: true,
@@ -457,8 +457,8 @@ describe("native month editor income leaf", () => {
       reporting_month_id: 7,
       income_type: "bonus",
       name: "Премия",
-      gross_amount: money("5000.00"),
-      tax_amount: money("0.00"),
+      gross_amount: null,
+      tax_amount: null,
       net_amount: money("5000.00"),
       is_recurring: false,
       include_in_cash_flow: true,

@@ -45,21 +45,25 @@ class SalaryTaxSnapshot:
     taxable_gross_ytd_kopecks: int | None
     current_marginal_rate_bps: int | None
     warning_codes: tuple[str, ...]
-    gross_kopecks: int = 0
+    gross_kopecks: int | None = 0
     calculated_tax_kopecks: int | None = None
     calculated_net_kopecks: int | None = None
     actual_net_kopecks: int = 0
     rates_bps: tuple[int, ...] = ()
 
 
-def _salary_gross_for_month(session: Session, reporting_month_id: int) -> int:
-    total = session.execute(
-        select(func.coalesce(func.sum(IncomeEntry.gross_amount_kopecks), 0)).where(
+class MissingPayrollComponents(SalaryTaxHistoryIncompleteError):
+    """A paid net is known, but its gross has not been supplied."""
+
+
+def _salary_gross_for_month(session: Session, reporting_month_id: int) -> int | None:
+    values = session.scalars(
+        select(IncomeEntry.gross_amount_kopecks).where(
             IncomeEntry.reporting_month_id == reporting_month_id,
             IncomeEntry.income_type == IncomeType.SALARY.value,
         )
-    ).scalar_one()
-    return int(total)
+    ).all()
+    return None if None in values else sum(values)
 
 
 def prior_taxable_gross_ytd(session: Session, reporting_month: ReportingMonth) -> tuple[int, bool]:
@@ -90,6 +94,7 @@ def prior_taxable_gross_ytd(session: Session, reporting_month: ReportingMonth) -
         select(
             ReportingMonth.month,
             func.coalesce(func.sum(IncomeEntry.gross_amount_kopecks), 0),
+            func.count(IncomeEntry.id) - func.count(IncomeEntry.gross_amount_kopecks),
         )
         .join(
             IncomeEntry,
@@ -110,7 +115,11 @@ def prior_taxable_gross_ytd(session: Session, reporting_month: ReportingMonth) -
         )
         .group_by(ReportingMonth.month)
     ).all()
-    known_months = {int(month_number): int(gross or 0) for month_number, gross in known_month_rows}
+    if any(unknown for _, _, unknown in known_month_rows):
+        raise MissingPayrollComponents(
+            "Неизвестно начисление зарплаты за один из предыдущих месяцев"
+        )
+    known_months = {int(number): int(gross or 0) for number, gross, _ in known_month_rows}
     required_months = set(range(first_required_month, month))
     missing_months = sorted(required_months - known_months.keys())
     if missing_months:
@@ -155,6 +164,8 @@ def calculate_salary_tax(session: Session, reporting_month_id: int) -> SalaryTax
     """
     reporting_month = get_reporting_month(session, reporting_month_id)
     payment_gross = _salary_gross_for_month(session, reporting_month_id)
+    if payment_gross is None:
+        raise MissingPayrollComponents("Сохранена только сумма на руки")
     if payment_gross == 0:
         return SalaryTaxResult(tax_kopecks=0, calculated_net_kopecks=0, parts=())
     ytd_gross, _opening = prior_taxable_gross_ytd(session, reporting_month)
@@ -175,10 +186,12 @@ def salary_tax_snapshot_for_month(session: Session, reporting_month_id: int) -> 
     """
     reporting_month = get_reporting_month(session, reporting_month_id)
     opening_available = get_salary_tax_year_context(session, reporting_month.year) is not None
+    gross = _salary_gross_for_month(session, reporting_month_id)
     try:
+        if gross is None:
+            raise MissingPayrollComponents("Сохранена только сумма на руки")
         ytd_before, opening_available = prior_taxable_gross_ytd(session, reporting_month)
     except SalaryTaxHistoryIncompleteError:
-        gross = _salary_gross_for_month(session, reporting_month_id)
         return SalaryTaxSnapshot(
             tax_year=reporting_month.year,
             history_complete=False,
@@ -189,7 +202,7 @@ def salary_tax_snapshot_for_month(session: Session, reporting_month_id: int) -> 
             gross_kopecks=gross,
             actual_net_kopecks=actual_net_for_month(session, reporting_month_id).kopecks,
         )
-    payment_gross = _salary_gross_for_month(session, reporting_month_id)
+    payment_gross = gross
     result = _progressive_tax(
         session,
         year=reporting_month.year,

@@ -141,8 +141,12 @@ def _report_for_month(
         IncomeReportRow(
             name=item.name,
             income_type=item.income_type,
-            gross=RubleAmount(item.gross_amount_kopecks),
-            tax=RubleAmount(item.tax_amount_kopecks),
+            gross=RubleAmount(item.gross_amount_kopecks)
+            if item.gross_amount_kopecks is not None
+            else None,
+            tax=RubleAmount(item.tax_amount_kopecks)
+            if item.tax_amount_kopecks is not None
+            else None,
             net=RubleAmount(item.net_amount_kopecks),
         )
         for item in month_rows(session, IncomeEntry, month_id)

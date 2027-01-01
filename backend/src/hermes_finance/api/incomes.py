@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
@@ -31,8 +31,8 @@ class IncomeCreate(BaseModel):
     reporting_month_id: int
     income_type: str = Field(min_length=1, max_length=32)
     name: str = Field(min_length=1, max_length=128)
-    gross_amount: MoneyValue
-    tax_amount: MoneyValue
+    gross_amount: MoneyValue | None
+    tax_amount: MoneyValue | None
     net_amount: MoneyValue
     received_at: date | None = None
     is_recurring: bool = False
@@ -59,8 +59,8 @@ class IncomeUpdate(BaseModel):
 class SalaryReplace(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    gross_amount: MoneyValue
-    tax_amount: MoneyValue
+    gross_amount: MoneyValue | None
+    tax_amount: MoneyValue | None
     net_amount: MoneyValue
 
 
@@ -73,8 +73,8 @@ class IncomeResponse(BaseModel):
     reporting_month_id: int
     income_type: str
     name: str
-    gross_amount: MoneyValue
-    tax_amount: MoneyValue
+    gross_amount: MoneyValue | None
+    tax_amount: MoneyValue | None
     net_amount: MoneyValue
     received_at: date | None
     is_recurring: bool
@@ -106,8 +106,12 @@ def _response(entry: object) -> IncomeResponse:
         reporting_month_id=entry.reporting_month_id,
         income_type=entry.income_type,
         name=entry.name,
-        gross_amount=_money(entry.gross_amount_kopecks),
-        tax_amount=_money(entry.tax_amount_kopecks),
+        gross_amount=_money(entry.gross_amount_kopecks)
+        if entry.gross_amount_kopecks is not None
+        else None,
+        tax_amount=_money(entry.tax_amount_kopecks)
+        if entry.tax_amount_kopecks is not None
+        else None,
         net_amount=_money(entry.net_amount_kopecks),
         received_at=entry.received_at,
         is_recurring=entry.is_recurring,
@@ -192,8 +196,8 @@ def create_income(
         reporting_month_id=payload.reporting_month_id,
         income_type=payload.income_type,
         name=payload.name,
-        gross_amount=_amount(payload.gross_amount),
-        tax_amount=_amount(payload.tax_amount),
+        gross_amount=_amount(payload.gross_amount) if payload.gross_amount is not None else None,
+        tax_amount=_amount(payload.tax_amount) if payload.tax_amount is not None else None,
         net_amount=_amount(payload.net_amount),
         received_at=payload.received_at,
         is_recurring=payload.is_recurring,
@@ -213,11 +217,40 @@ def replace_salary(
     entry = replace_salary_entry(
         session,
         month_id,
-        gross_amount=_amount(payload.gross_amount),
-        tax_amount=_amount(payload.tax_amount),
+        gross_amount=_amount(payload.gross_amount) if payload.gross_amount is not None else None,
+        tax_amount=_amount(payload.tax_amount) if payload.tax_amount is not None else None,
         net_amount=_amount(payload.net_amount),
     )
     return _response(entry) if entry is not None else None
+
+
+class Payslip(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reporting_month_id: int
+    expected_net: MoneyValue
+    gross_amount: MoneyValue
+    tax_amount: MoneyValue
+    income_type: Literal["salary", "bonus"]
+
+
+@router.post("/{entry_id}/payslip", response_model=IncomeResponse)
+def link_payslip(entry_id: int, payload: Payslip, session: Session = Depends(session_for_request)):
+    from hermes_finance.services._guard import require_editable_reporting_month
+
+    require_editable_reporting_month(session, payload.reporting_month_id)
+    item = get_income_entry(session, entry_id)
+    if (
+        item.reporting_month_id != payload.reporting_month_id
+        or item.income_type != payload.income_type
+        or item.gross_amount_kopecks is not None
+        or item.tax_amount_kopecks is not None
+        or item.net_amount_kopecks != _amount(payload.expected_net).kopecks
+    ):
+        raise HTTPException(409, "Выплата изменилась. Перечитай доходы.")
+    gross, tax = _amount(payload.gross_amount), _amount(payload.tax_amount)
+    if gross.kopecks - tax.kopecks != item.net_amount_kopecks:
+        raise HTTPException(422, "Начисление за вычетом налога не совпало с выплатой.")
+    return _response(update_income_entry(session, entry_id, gross_amount=gross, tax_amount=tax))
 
 
 @router.get("/{entry_id}", response_model=IncomeResponse)

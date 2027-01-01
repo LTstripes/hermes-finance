@@ -176,8 +176,8 @@ class RawIncomeEntry(ExportModel):
     reporting_month_id: int
     income_type: str
     name: str
-    gross_amount: MoneyValue
-    tax_amount: MoneyValue
+    gross_amount: MoneyValue | None
+    tax_amount: MoneyValue | None
     net_amount: MoneyValue
     received_at: date | None
     is_recurring: bool
@@ -316,8 +316,8 @@ class RawSourceData(ExportModel):
 class ReportIncomeRow(ExportModel):
     name: str
     income_type: str
-    gross: MoneyValue
-    tax: MoneyValue
+    gross: MoneyValue | None
+    tax: MoneyValue | None
     net: MoneyValue
 
 
@@ -366,7 +366,7 @@ class DerivedData(ExportModel):
 
 
 class JsonExport(ExportModel):
-    schema_version: Literal["1.4"]
+    schema_version: Literal["1.4", "1.5"]
     calculation_version: str
     raw: RawSourceData
     derived: DerivedData
@@ -569,8 +569,8 @@ def build_raw_source_data(
                 reporting_month_id=item.reporting_month_id,
                 income_type=item.income_type,
                 name=item.name,
-                gross_amount=_required_money(item.gross_amount_kopecks),
-                tax_amount=_required_money(item.tax_amount_kopecks),
+                gross_amount=_money(item.gross_amount_kopecks),
+                tax_amount=_money(item.tax_amount_kopecks),
                 net_amount=_required_money(item.net_amount_kopecks),
                 received_at=item.received_at,
                 is_recurring=item.is_recurring,
@@ -699,8 +699,8 @@ def build_report_data(report: MarkdownReport) -> ReportData:
             ReportIncomeRow(
                 name=item.name,
                 income_type=item.income_type,
-                gross=_required_money(item.gross.kopecks),
-                tax=_required_money(item.tax.kopecks),
+                gross=_money(item.gross.kopecks if item.gross is not None else None),
+                tax=_money(item.tax.kopecks if item.tax is not None else None),
                 net=_required_money(item.net.kopecks),
             )
             for item in report.income_rows
@@ -756,7 +756,10 @@ def build_json_export(
     report: MarkdownReport,
 ) -> JsonExport:
     return JsonExport(
-        schema_version=JSON_SCHEMA_VERSION,
+        schema_version="1.5"
+        if dashboard.summary.salary_tax.tax is None
+        or any(row.gross is None for row in report.income_rows)
+        else JSON_SCHEMA_VERSION,
         calculation_version=dashboard.calculation_version,
         raw=raw,
         derived=DerivedData(dashboard=dashboard, report=build_report_data(report)),

@@ -101,14 +101,31 @@ def get_income_entry(session: Session, entry_id: int) -> IncomeEntry:
     return entry
 
 
+def _pay_components(kind, gross, tax, net):
+    if gross is None or tax is None:
+        if (
+            kind not in (IncomeType.SALARY, IncomeType.BONUS)
+            or gross is not None
+            or tax is not None
+            or net <= 0
+        ):
+            raise ValueError(
+                "Только для зарплаты и премии можно сохранить положительную выплату без начисления и налога"
+            )
+        return None, None
+    return _normalize_amount(gross, field="gross_amount"), _normalize_amount(
+        tax, field="tax_amount"
+    )
+
+
 def create_income_entry(
     session: Session,
     *,
     reporting_month_id: int,
     income_type: IncomeType | str,
     name: str,
-    gross_amount: RubleAmount | str,
-    tax_amount: RubleAmount | str,
+    gross_amount: RubleAmount | str | None,
+    tax_amount: RubleAmount | str | None,
     net_amount: RubleAmount | str,
     received_at: date | None = None,
     is_recurring: bool = False,
@@ -120,13 +137,15 @@ def create_income_entry(
     normalized_type = _coerce_income_type(income_type)
     if normalized_type is IncomeType.SALARY:
         _require_salary_slot(session, reporting_month_id)
+    net = _normalize_amount(net_amount, field="net_amount")
+    gross, tax = _pay_components(normalized_type, gross_amount, tax_amount, net)
     entry = IncomeEntry(
         reporting_month_id=reporting_month_id,
         income_type=normalized_type.value,
         name=_normalize_name(name),
-        gross_amount_kopecks=_normalize_amount(gross_amount, field="gross_amount"),
-        tax_amount_kopecks=_normalize_amount(tax_amount, field="tax_amount"),
-        net_amount_kopecks=_normalize_amount(net_amount, field="net_amount"),
+        gross_amount_kopecks=gross,
+        tax_amount_kopecks=tax,
+        net_amount_kopecks=net,
         received_at=received_at,
         is_recurring=is_recurring,
         include_in_cash_flow=include_in_cash_flow,
@@ -143,16 +162,17 @@ def replace_salary_entry(
     session: Session,
     reporting_month_id: int,
     *,
-    gross_amount: RubleAmount | str,
-    tax_amount: RubleAmount | str,
+    gross_amount: RubleAmount | str | None,
+    tax_amount: RubleAmount | str | None,
     net_amount: RubleAmount | str,
 ) -> IncomeEntry | None:
     """Replace the month salary aggregate atomically and collapse legacy duplicates."""
 
     require_editable_reporting_month(session, reporting_month_id)
-    gross_kopecks = _normalize_amount(gross_amount, field="gross_amount")
-    tax_kopecks = _normalize_amount(tax_amount, field="tax_amount")
     net_kopecks = _normalize_amount(net_amount, field="net_amount")
+    gross_kopecks, tax_kopecks = _pay_components(
+        IncomeType.SALARY, gross_amount, tax_amount, net_kopecks
+    )
     rows = _salary_entries(session, reporting_month_id)
 
     try:
@@ -239,6 +259,13 @@ def update_income_entry(
         entry.tax_amount_kopecks = _normalize_amount(tax_amount, field="tax_amount")
     if net_amount is not None:
         entry.net_amount_kopecks = _normalize_amount(net_amount, field="net_amount")
+    if entry.gross_amount_kopecks is None or entry.tax_amount_kopecks is None:
+        _pay_components(
+            final_type,
+            entry.gross_amount_kopecks,
+            entry.tax_amount_kopecks,
+            entry.net_amount_kopecks,
+        )
     if received_at is not None:
         entry.received_at = received_at
     if is_recurring is not None:

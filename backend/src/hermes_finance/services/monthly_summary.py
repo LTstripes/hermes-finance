@@ -48,6 +48,7 @@ from hermes_finance.services.portfolio_source_coverage import (
 )
 from hermes_finance.services.reporting_months import get_reporting_month
 from hermes_finance.services.salary import (
+    MissingPayrollComponents,
     actual_net_for_month,
     calculate_salary_tax,
 )
@@ -132,6 +133,8 @@ def monthly_summary(
     cash_bal = cash_balance_for_month(session, reporting_month_id)
     try:
         salary_tax = calculate_salary_tax(session, reporting_month_id)
+    except MissingPayrollComponents:
+        salary_tax = None
     except SalaryTaxHistoryIncompleteError:
         if not allow_incomplete_salary_tax:
             raise

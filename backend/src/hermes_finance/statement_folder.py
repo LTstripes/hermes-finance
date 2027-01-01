@@ -48,14 +48,28 @@ def _read(path: Path, index: int, month: str) -> File:
         content = stream.read(size + 1)
     if len(content) > size:
         return File(index, problem="too_large")
+    return describe_file(content, path.name, index, month)
+
+
+def describe_file(content, name, index, month):
     try:
-        scopes = parse_scopes(content, path.name, month)
+        scopes = parse_scopes(content, name, month)
+        if name.casefold().endswith(".xml"):
+            from xml.etree.ElementTree import fromstring
+
+            # Already parsed by the bounded native adapter. Read only the bank's
+            # own header, never infer a warning from a trade or client memo.
+            header = fromstring(content.decode("utf-8-sig"))
+            if any(
+                re.search(r"\bошибк[аиуией]+\b|\berror\b", v, re.I) for v in header.attrib.values()
+            ):
+                return File(index, problem="broker_header_error")
     except FileProblem as error:
         return File(index, problem=error.code)
     except Exception:
         # No parser exceptions, document fragments or private paths in output.
         return File(index, problem="unrecognized_document")
-    return File(index, tuple(scopes), hashlib.sha256(content).hexdigest(), digest(path.name))
+    return File(index, tuple(scopes), hashlib.sha256(content).hexdigest(), digest(name))
 
 
 def _scan(folder: Path, month: str):
@@ -180,11 +194,10 @@ def _primary(files, saved, bounds):
 
 
 def inspect_folder(folder: Path, month: str, *, database: Path | None = None, accounts=None):
-    bounds = month_bounds(month)
+    month_bounds(month)
     roster = _roster([] if accounts is None else accounts)
     files = _scan(folder, month)
-    earlier, roles = set(), {}
-    saved = defaultdict(list)
+    data = ([], set(), {})
     comparison = "not_requested"
     if database is not None:
         try:
@@ -194,11 +207,17 @@ def inspect_folder(folder: Path, month: str, *, database: Path | None = None, ac
             # No partially read snapshot and no attempt to create or migrate a DB.
             comparison = "unavailable"
         else:
-            receipts, earlier, roles = data
-            for receipt in receipts:
-                saved[receipt.scope.key].append(receipt)
             comparison = "checked"
+    return compare_sources(files, month, roster, data, comparison)
 
+
+def compare_sources(files, month, roster, data, comparison="checked"):
+    """One inventory algorithm for a local folder and explicitly selected files."""
+    bounds = month_bounds(month)
+    receipts, earlier, roles = data
+    saved = defaultdict(list)
+    for receipt in receipts:
+        saved[receipt.scope.key].append(receipt)
     primary, disputed = _primary(files, saved, bounds)
     found = defaultdict(list)
     inventory = []

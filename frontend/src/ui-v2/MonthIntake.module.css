@@ -1,0 +1,80 @@
+.wrap {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px 18px;
+  margin-bottom: 18px;
+  color: var(--text);
+  line-height: 1.5;
+  font-size: var(--t-sm);
+  overflow-wrap: anywhere;
+}
+.wrap summary {
+  cursor: pointer;
+  font-weight: var(--w-semibold);
+}
+.wrap summary span,
+.note,
+.wrap small {
+  color: var(--muted);
+  font-weight: 400;
+}
+.wrap details {
+  padding: 7px 0;
+}
+.wrap details summary {
+  font-weight: 400;
+}
+.wrap small {
+  display: block;
+  font-size: var(--t-xs);
+  margin-top: 3px;
+}
+.wrap p {
+  margin: 8px 0;
+}
+.tools,
+.file {
+  display: flex;
+  align-items: center;
+  gap: 10px 18px;
+  flex-wrap: wrap;
+  padding: 10px 0;
+}
+.file {
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+}
+.file > div {
+  min-width: 0;
+  flex: 1;
+}
+.figures {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 15px;
+  border-block: 1px solid var(--line);
+  padding: 16px 0;
+  margin: 8px 0;
+}
+.figures dt {
+  color: var(--muted);
+}
+.figures dd {
+  font-size: var(--t-xl);
+  font-weight: var(--w-semibold);
+  margin: 3px 0;
+  font-variant-numeric: tabular-nums;
+}
+.block,
+.wrap section {
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.wrap h3 {
+  margin: 4px 0;
+  font-size: var(--t-base);
+}
+.warn {
+  border-left: 3px solid var(--warning, #bd813a);
+  padding-left: 10px;
+}

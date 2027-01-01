@@ -177,8 +177,8 @@ class TaxPartOut(BaseModel):
 class SalaryTaxOut(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    tax: MoneyValue
-    calculated_net: MoneyValue
+    tax: MoneyValue | None
+    calculated_net: MoneyValue | None
     parts: list[TaxPartOut]
 
 
@@ -505,8 +505,8 @@ def _summary_out(month: object, summary: MonthlySummaryResult) -> MonthlySummary
             ),
         ),
         salary_tax=SalaryTaxOut(
-            tax=_money(tax.tax_kopecks),
-            calculated_net=_money(tax.calculated_net_kopecks),
+            tax=_money(tax.tax_kopecks) if tax is not None else None,
+            calculated_net=_money(tax.calculated_net_kopecks) if tax is not None else None,
             parts=[
                 TaxPartOut(
                     from_kopecks=_money(part.from_kopecks),
@@ -517,7 +517,7 @@ def _summary_out(month: object, summary: MonthlySummaryResult) -> MonthlySummary
                     taxable=_money(part.taxable_kopecks),
                     tax=_money(part.tax_kopecks),
                 )
-                for part in tax.parts
+                for part in (tax.parts if tax is not None else ())
             ],
         ),
         salary_actual_net=_money(summary.salary_actual_net),

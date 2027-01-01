@@ -375,8 +375,8 @@ export type IncomeEntry = {
   reporting_month_id: number;
   income_type: IncomeType;
   name: string;
-  gross_amount: MoneyValue;
-  tax_amount: MoneyValue;
+  gross_amount: MoneyValue | null;
+  tax_amount: MoneyValue | null;
   net_amount: MoneyValue;
   received_at: string | null;
   is_recurring: boolean;
@@ -389,8 +389,8 @@ export type IncomeCreate = {
   reporting_month_id: number;
   income_type: string;
   name: string;
-  gross_amount: MoneyValue;
-  tax_amount: MoneyValue;
+  gross_amount: MoneyValue | null;
+  tax_amount: MoneyValue | null;
   net_amount: MoneyValue;
   received_at?: string | null;
   is_recurring?: boolean;
@@ -414,8 +414,8 @@ export type IncomeUpdate = {
 
 /** Minimal summary slice used by E04 salary editor. */
 export type SalaryTaxSummary = {
-  tax: MoneyValue;
-  calculated_net: MoneyValue;
+  tax: MoneyValue | null;
+  calculated_net: MoneyValue | null;
   parts?: Array<{ rate_bps: number; taxable: MoneyValue; tax: MoneyValue }>;
 };
 

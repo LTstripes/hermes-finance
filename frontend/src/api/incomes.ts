@@ -18,7 +18,11 @@ export function createIncome(payload: IncomeCreate, signal?: AbortSignal): Promi
 
 export function replaceSalaryIncome(
   monthId: number,
-  payload: { gross_amount: MoneyValue; tax_amount: MoneyValue; net_amount: MoneyValue },
+  payload: {
+    gross_amount: MoneyValue | null;
+    tax_amount: MoneyValue | null;
+    net_amount: MoneyValue;
+  },
   signal?: AbortSignal,
 ): Promise<IncomeEntry | null> {
   return apiRequest<IncomeEntry | null>(`/api/incomes/salary/${monthId}`, {

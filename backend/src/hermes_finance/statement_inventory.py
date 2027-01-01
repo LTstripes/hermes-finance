@@ -202,7 +202,9 @@ def _diary(session, month, previous):
         area = row.date_from, row.date_to
         state = "superseded" if any(common(area, p) for p in later[key]) else "accepted"
         later[key].append(area)
-        issue = None
+        issue = (
+            "closing_mismatch" if getattr(row, "closing_delta_kopecks", None) is not None else None
+        )
         if row.period_from and row.period_to:
             period = row.period_from, row.period_to
         else:

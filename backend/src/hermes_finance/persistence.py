@@ -2104,6 +2104,12 @@ class IncomeEntry(Base):
         CheckConstraint("gross_amount_kopecks >= 0", name="ck_income_entries_gross_nonnegative"),
         CheckConstraint("tax_amount_kopecks >= 0", name="ck_income_entries_tax_nonnegative"),
         CheckConstraint("net_amount_kopecks >= 0", name="ck_income_entries_net_nonnegative"),
+        CheckConstraint(
+            "(gross_amount_kopecks IS NOT NULL AND tax_amount_kopecks IS NOT NULL) OR "
+            "(income_type IN ('salary', 'bonus') AND gross_amount_kopecks IS NULL AND "
+            "tax_amount_kopecks IS NULL AND net_amount_kopecks > 0)",
+            name="ck_income_entries_components",
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -2115,8 +2121,8 @@ class IncomeEntry(Base):
     )
     income_type: Mapped[str] = mapped_column(String(16), nullable=False)
     name: Mapped[str] = mapped_column(String(128), nullable=False)
-    gross_amount_kopecks: Mapped[int] = mapped_column(BigInteger, nullable=False)
-    tax_amount_kopecks: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    gross_amount_kopecks: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    tax_amount_kopecks: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     net_amount_kopecks: Mapped[int] = mapped_column(BigInteger, nullable=False)
     received_at: Mapped[date | None] = mapped_column(Date, nullable=True)
     is_recurring: Mapped[bool] = mapped_column(
