@@ -26,6 +26,14 @@ _HEAD = re.compile(rf"^({_DATE}) (\d\d:\d\d) (.+?) ([+-]?{_MONEY}) (-?{_MONEY})$
 _DETAIL = re.compile(
     rf"^({_DATE}) (\d{{6}}) (.+?)\.? Операция по (?:сч[её]ту|карте)(?: \*{{4}}\d{{4}})?$"
 )
+_SIGNATURE = (
+    "*Согласно статье 6 закона № 63-ФЗ «Об электронной подписи» электронные документы, "
+    "подписанные квалифицированной электронной подписью, признаются равнозначными документам, "
+    "подписанным собственноручно и могут применяться в любых правоотношениях в соответствии "
+    "с законодательством РФ. Скачать электронный формат подписи можно в веб-версии "
+    "СберБанк Онлайн в разделе «Выписки и справки». Проверить подпись можно в сервисе "
+    "портала Госуслуг «Проверка квалифицированной электронной подписи»."
+)
 _PAYROLL = (
     ("отпускные", "vacation"),
     ("годовая премия", "annual_bonus"),
@@ -98,7 +106,49 @@ def payment_account_key(digits: str) -> str:
     return "sber-" + digest(["sber-payment", digits])[:24] + "-" + digits[-4:]
 
 
-def _parse_pages(pages: list[str], month: str | None) -> dict:
+def _ledger_pages(pages: list[str]):
+    """Accept only a numbered, known signature notice in place of a final ledger."""
+    issued = False
+    for number, page in enumerate(pages, 1):
+        expected = f"Выписка по платёжному счёту Страница {number} из {len(pages)}"
+        numbered = re.findall(r"Страница \d+ из \d+", page)
+        if number > 1 or numbered:
+            if (
+                numbered != [f"Страница {number} из {len(pages)}"]
+                or expected not in page.splitlines()
+            ):
+                raise _error(page=number)
+        if (
+            number == len(pages)
+            and number > 1
+            and page.replace("\n", " ") == expected + " " + _SIGNATURE
+        ):
+            if not issued:
+                raise _error(page=number)
+            continue
+        header = "В валюте счёта\n"
+        if issued or page.count(header) != 1:
+            raise _error(page=number)
+        prefix, body = page.split(header)
+        block, footer, tail = body.partition("Дата формирования документа")
+        # A second table or transaction before the header / after issuance must
+        # never disappear simply because the printed totals still reconcile.
+        if (
+            re.search(rf"^{_DATE} (?:\d\d:\d\d|\d{{6}})\b", prefix + "\n" + tail, re.M)
+            or "Дата формирования документа" in prefix + tail
+            or "Операция по " in tail
+            or re.search(_MONEY, tail)
+        ):
+            raise _error(page=number)
+        issued = bool(footer)
+        if issued and not re.match(rf"^ {_DATE}(?:\n|$)", tail):
+            raise _error(page=number)
+        if not issued and number == len(pages):
+            raise _error(page=number)
+        yield number, block.splitlines()
+
+
+def _parse_pages(pages: list[str], month: str | None, *, allow_partial: bool = False) -> dict:
     pages = [
         "\n".join(" ".join(line.split()) for line in page.splitlines() if line.strip())
         for page in pages
@@ -107,7 +157,7 @@ def _parse_pages(pages: list[str], month: str | None) -> dict:
     if (
         "СберБанк Онлайн" not in first
         or "Выписка по платёжному счёту" not in first
-        or "Валюта Российский рубль" not in first
+        or _single(r"^Валюта (.+)$", first) != "Российский рубль"
     ):
         raise _error()
     bounds = _single(rf"^За период ({_DATE}) [—–-] ({_DATE})$", first)
@@ -121,19 +171,15 @@ def _parse_pages(pages: list[str], month: str | None) -> dict:
     balances = re.findall(rf"^Остаток на ({_DATE}) (-?{_MONEY})$", first, re.M)
     if len(balances) != 2 or [_date(s[0]) for s in balances] != [start, end]:
         raise _error()
-    opening, closing = (_amount(s[1]) for s in balances)
+    opening, bank_closing = (_amount(s[1]) for s in balances)
     incoming = _amount(_single(rf"^Пополнение ({_MONEY})$", first))
     outgoing = _amount(_single(rf"^Списание ({_MONEY})$", first))
     rows = []
-    balance = closing
-    for number, page in enumerate(pages, 1):
-        if number > 1 and not re.search(rf"Страница {number} из {len(pages)}\b", page):
-            raise _error()
-        header = "В валюте счёта\n"
-        if header not in page:
-            raise _error()
-        block = page.split(header, 1)[1].split("Дата формирования документа", 1)[0]
-        lines = block.splitlines()
+    # Reconstruct from the other three independent controls. A bad first row
+    # cannot be accepted by opting into a different closing balance.
+    closing = balance = opening + incoming - outgoing
+    first_position = None
+    for number, lines in _ledger_pages(pages):
         idx = 0
         while idx < len(lines):
             line = lines[idx]
@@ -141,6 +187,8 @@ def _parse_pages(pages: list[str], month: str | None) -> dict:
             if re.fullmatch(r"\*{4}\d{4}|Продолжение на следующей странице", line):
                 continue
             location = dict(page=number, operation=len(rows) + 1)
+            if first_position is None:
+                first_position = location
             row = _HEAD.fullmatch(line)
             if not row or idx == len(lines):
                 raise _error(**location)
@@ -209,7 +257,17 @@ def _parse_pages(pages: list[str], month: str | None) -> dict:
         or sum(max(0, -r["amount_kopecks"]) for r in rows) != incoming
     ):
         raise _error("sber_balance")
-    # Only split a fully reconciled original. A monthly balance is meaningful only
+    mismatch = None
+    if closing != bank_closing:
+        if not allow_partial or not rows:
+            raise _error("sber_balance", **(first_position or {}))
+        mismatch = dict(
+            bank_kopecks=bank_closing,
+            ledger_kopecks=closing,
+            difference_kopecks=closing - bank_closing,
+            **first_position,
+        )
+    # Split only after checking the complete ledger. A monthly balance is meaningful only
     # when the month boundaries are contiguous in the bank's reverse ledger.
     if selected != (start, end) or (month is None and start.replace(day=1) != end.replace(day=1)):
         if any(
@@ -229,6 +287,7 @@ def _parse_pages(pages: list[str], month: str | None) -> dict:
         raise _error("sber_balance")
     return dict(
         rows=_ordinals(rows),
+        closing_mismatch=mismatch,
         account=account,
         period=selected,
         errors=[],
@@ -244,7 +303,7 @@ def _parse_pages(pages: list[str], month: str | None) -> dict:
     )
 
 
-def _read_document(content: bytes, month: str | None) -> dict:
+def _read_document(content: bytes, month: str | None, *, allow_partial: bool = False) -> dict:
     if len(content) > MAX_HISTORY_STATEMENT_BYTES or not content.startswith(b"%PDF-"):
         raise _error()
     try:
@@ -252,7 +311,7 @@ def _read_document(content: bytes, month: str | None) -> dict:
         if document.is_encrypted or not 0 < len(document.pages) <= 200:
             raise _error()
         pages = [page.extract_text() for page in document.pages]
-        return _parse_pages(pages, month)
+        return _parse_pages(pages, month, allow_partial=allow_partial)
     except FileProblem:
         raise
     except Exception:
@@ -260,10 +319,10 @@ def _read_document(content: bytes, month: str | None) -> dict:
         raise _error() from None
 
 
-def sber_operations(content: bytes, month: str) -> dict:
+def sber_operations(content: bytes, month: str, *, allow_partial: bool = False) -> dict:
     if month is None:
         raise _error()
-    return _read_document(content, month)
+    return _read_document(content, month, allow_partial=allow_partial)
 
 
 def payment_statement_scope(content: bytes) -> tuple[str, tuple[date, date]]:

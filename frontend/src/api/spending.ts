@@ -11,6 +11,7 @@ export type SpendingSource =
   | "month_entries";
 export type Coverage = { from: string | null; to: string | null; full: boolean };
 export type StatementCoverage = Coverage & {
+  closing_unverified?: boolean;
   source: "sber_pdf" | "alfa_csv";
   label: string;
   periods: Pick<Coverage, "from" | "to">[];
@@ -99,6 +100,8 @@ type Day = { day: number; cumulative: MoneyValue };
 export type SpendingMonth = SpendingHistoryItem & {
   known_subtotal: MoneyValue;
   processing_count: number;
+  accepted_pending_count?: number;
+  reviewable_pending_count?: number;
   processing_total: MoneyValue;
   by_source: Partial<Record<SpendingSource, MoneyValue>>;
   categories: CategoryAmount[];
@@ -150,6 +153,8 @@ export type PreviewRow = {
   amount_kopecks: number;
   currency: string;
   kind?: string;
+  status?: string;
+  pending_decision?: "accept" | "exclude" | null;
   fingerprint: string;
   ordinal: number;
 };
@@ -165,6 +170,7 @@ export type ExceptionGroup =
 export type RowAction = "expense" | "refund" | "not_spending" | "separate" | "duplicate";
 type PreviousDecision = { action?: RowAction; decision?: RowAction; description?: string };
 export type SpendingException = {
+  status?: string;
   source?: PreviewRow["source"];
   transfer_candidates?: PreviewRow[];
   suggested_entry?: { category: string; amount: MoneyValue } | null;
@@ -199,7 +205,12 @@ export type Resolution = {
   operation_ids?: number[];
   remember?: boolean;
 };
+export type PendingDecision = Pick<PreviewRow, "fingerprint" | "ordinal"> & {
+  action: "accept" | "exclude" | "defer";
+};
 export type PreviewDecision = {
+  pending?: PendingDecision[];
+  revision?: string;
   choices?: (Omit<Resolution, "id" | "action" | "operation_ids"> & {
     action: RowAction;
     fingerprint: string;
@@ -214,6 +225,9 @@ export type PreviewDecision = {
   skip_error_lines?: number[];
 };
 export type SpendingPreview = {
+  revision?: string;
+  pending_items?: PreviewRow[];
+  delta?: MoneyValue | null;
   preview_id: string;
   month: string;
   stale: boolean;
@@ -224,6 +238,13 @@ export type SpendingPreview = {
   sets: {
     source?: PreviewRow["source"];
     control?: Record<"opening" | "credits" | "debits" | "closing", MoneyValue>;
+    closing_mismatch?: {
+      bank: MoneyValue;
+      ledger: MoneyValue;
+      difference: MoneyValue;
+      page: number;
+      operation: number;
+    };
     income_by_kind?: Record<string, MoneyValue>;
     label: string;
     kind: FileKind;
@@ -233,7 +254,8 @@ export type SpendingPreview = {
     total_before: MoneyValue | null;
     total_after: MoneyValue;
     removed_items: PreviewRow[];
-    changed_items: PreviewRow[];
+    added_items?: PreviewRow[];
+    changed_items: (PreviewRow & { previous?: PreviewRow })[];
   }[];
   exceptions: SpendingException[];
   operations: PreviewRow[];
@@ -242,13 +264,19 @@ export type SpendingPreview = {
   coverage: Coverage;
   out_of_month: { count: number; from: string | null; to: string | null };
   file_errors: FileProblem[];
-  blocking: { needs_removal_confirmation: boolean; unreadable_manual_rows: number[] };
+  blocking: {
+    needs_removal_confirmation: boolean;
+    needs_partial_confirmation?: boolean;
+    unreadable_manual_rows: number[];
+  };
   entry_links: EntryLink[];
   added: number;
   changed: number;
   removed: number;
 };
 type Exceptions = {
+  pending_items?: PreviewRow[];
+  pending_token?: string;
   month: string;
   items: SpendingException[];
   count: number;
@@ -314,13 +342,29 @@ export const spendingApi = {
     apiRequest<SpendingPreview>(`${root}/preview/${id}/decisions`, { method: "POST", body }),
   appliedResult: (id: string) =>
     apiRequest<ApplyResult>(`${root}/preview/${id}/result`, { method: "GET", cache: "no-store" }),
-  apply: (id: string, confirm_removal: boolean, skip_unreadable_manual: boolean) =>
+  apply: (
+    id: string,
+    confirm_removal: boolean,
+    skip_unreadable_manual: boolean,
+    confirm_partial = false,
+    revision?: string,
+  ) =>
     apiRequest<ApplyResult>(`${root}/preview/${id}/apply`, {
       method: "POST",
-      body: { confirm_removal, skip_unreadable_manual },
+      body: {
+        confirm_removal,
+        skip_unreadable_manual,
+        ...(confirm_partial ? { confirm_partial } : {}),
+        revision,
+      },
     }),
   exceptions: (month: string, signal?: AbortSignal) =>
     apiRequest<Exceptions>(`${root}/exceptions${query({ month })}`, { signal, cache: "no-store" }),
+  savePending: (month: string, token: string, pending: PendingDecision[]) =>
+    apiRequest<Exceptions>(`${root}/exceptions/pending${query({ month })}`, {
+      method: "POST",
+      body: { token, pending },
+    }),
   resolve: (month: string, decision: Resolution) =>
     apiRequest<{ exceptions: Exceptions; month: SpendingMonth }>(
       `${root}/exceptions/decisions${query({ month })}`,

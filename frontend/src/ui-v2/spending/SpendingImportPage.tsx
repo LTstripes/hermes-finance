@@ -14,6 +14,7 @@ import {
 } from "../../api/spending";
 import { Button, ConfirmDialog } from "../../components/ui";
 import { formatMonthKey, pluralRu } from "../../lib/format";
+import {useSelectedStatement, useIntake} from "../IntakeFiles";
 import { MonthNavigationGuard } from "../MonthNavigationGuard";
 import sheet from "../ReportSheet.module.css";
 import { UiV2Shell } from "../UiV2Shell";
@@ -31,6 +32,7 @@ import {
   validMonth,
 } from "./common";
 import { previewHeading } from "./previewCopy";
+import { PendingPayments } from "./PendingPayments";
 import styles from "./Spending.module.css";
 import { useDiaryReturn } from "./ExpenseTabs";
 import { type ResolvedException, SpendingExceptions } from "./SpendingExceptions";
@@ -103,8 +105,7 @@ function UploadFiles({
         <MonthSelect month={month} onChange={changeMonth} />
         {(month === now || (month === shiftMonth(now, -1) && today.getDate() <= 5)) && (
           <p className={sheet.muted}>
-            Банк ещё проводит покупки за этот месяц. Лучше загрузить выписку после 5-го числа, иначе
-            часть операций будет „в обработке“.
+            Банк ещё проводит покупки за этот месяц. Платежи в обработке можно проверить отдельно.
           </p>
         )}
         {(
@@ -193,18 +194,29 @@ function SavedReview({ month }: { month: string }) {
     queryFn: ({ signal }) => spendingApi.categories(signal),
   });
   async function resolve(item: SpendingException, decision: Resolution) {
+    await save(
+      async () => (await spendingApi.resolve(month, decision)).exceptions,
+      () => setResolved((previous) => [...previous, { item, decision }]),
+    );
+  }
+  async function save(
+    send: () => ReturnType<typeof spendingApi.exceptions>,
+    onSuccess?: () => void,
+  ) {
+    if (busy) return;
     setBusy(true);
     setFailed(false);
     try {
-      const result = await spendingApi.resolve(month, decision);
+      const result = await send();
       const confirmed = await spendingApi.exceptions(month);
-      if (JSON.stringify(result.exceptions) !== JSON.stringify(confirmed)) throw new Error();
+      if (JSON.stringify(result) !== JSON.stringify(confirmed)) throw new Error();
       cache.setQueryData(["spending", "exceptions", month], confirmed);
       await cache.invalidateQueries({ queryKey: ["spending"] });
-      setResolved((previous) => [...previous, { item, decision }]);
+      onSuccess?.();
     } catch {
       setFailed(true);
       await exceptions.refetch();
+      await cache.invalidateQueries({ queryKey: ["spending"], refetchType: "none" });
     } finally {
       invalidateDiaryComparison(cache);
       setBusy(false);
@@ -231,6 +243,18 @@ function SavedReview({ month }: { month: string }) {
         <UiV2Skeleton label="Загружаем исключения" />
       ) : (
         <Section title="Нужно решить">
+          {exceptions.data.pending_items?.length && exceptions.data.pending_token ? (
+            <PendingPayments
+              key={exceptions.data.pending_token}
+              items={exceptions.data.pending_items}
+              disabled={busy || exceptions.isFetching}
+              saved
+              onChoose={(pending) => {
+                const token = exceptions.data?.pending_token;
+                if (token) void save(() => spendingApi.savePending(month, token, pending));
+              }}
+            />
+          ) : null}
           <SpendingExceptions
             month={month}
             items={exceptions.data.items}
@@ -240,7 +264,7 @@ function SavedReview({ month }: { month: string }) {
             saved
             onResolve={(item, decision) => void resolve(item, decision)}
           />
-          {exceptions.data.items.length === 0 && (
+          {exceptions.data.items.length === 0 && !exceptions.data.pending_items?.length && (
             <UiV2WidgetState title="Открытых исключений нет" />
           )}
         </Section>
@@ -261,13 +285,15 @@ function Upload(props: UploadProps) {
   const history = "history" in props ? props.history : null;
   const navigate = useNavigate();
   const cache = useQueryClient();
-  const [files, setFiles] = useState<Files>(() => (history ? { statement: history.file } : {}));
+  const selected = useSelectedStatement(month);
+  const [files, setFiles] = useState<Files>(() => (history ? { statement: history.file } : selected));
   const [confirmSkip, setConfirmSkip] = useState(false);
   const [choices, setChoices] = useState<DraftChoice[]>([]);
   const [lostChoices, setLostChoices] = useState(false);
   const [preview, setPreview] = useState<SpendingPreview | null>(null);
   const resolved = choices.filter((choice) => "item" in choice);
   const [confirmed, setConfirmed] = useState(false);
+  const [partial, setPartial] = useState(false);
   const [skipped, setSkipped] = useState(false);
   const [busy, setBusy] = useState<Request | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
@@ -287,6 +313,7 @@ function Upload(props: UploadProps) {
     setLostChoices(false);
     setFailure(null);
     setConfirmed(false);
+    setPartial(false);
     setSkipped(false);
   }
   function begin(next: Request) {
@@ -306,6 +333,7 @@ function Upload(props: UploadProps) {
   async function check(replay = false) {
     if (!begin("preview")) return;
     setConfirmed(false);
+    setPartial(false);
     try {
       let next = await spendingApi.preview(month, files);
       if (next.month !== month) throw new Error();
@@ -371,7 +399,9 @@ function Upload(props: UploadProps) {
       } else {
         setSkipped(false);
       }
-      setLostChoices(replay && carried.length !== choices.length);
+      setLostChoices(
+        replay && (carried.length !== choices.length || Boolean(preview?.pending_items?.length)),
+      );
       setChoices(carried);
       setPreview(next);
     } catch {
@@ -394,8 +424,11 @@ function Upload(props: UploadProps) {
   async function decide(body: PreviewDecision, entry?: DraftChoice) {
     if (!preview || !begin("decide")) return false;
     try {
-      setPreview(await spendingApi.decide(preview.preview_id, body));
+      setPreview(
+        await spendingApi.decide(preview.preview_id, { ...body, revision: preview.revision }),
+      );
       setConfirmed(false);
+      setPartial(false);
       if (entry)
         setChoices((previous) => [
           ...previous.filter(
@@ -447,7 +480,13 @@ function Upload(props: UploadProps) {
     if (!preview || blocked || !begin("apply")) return;
     let result: Awaited<ReturnType<typeof spendingApi.apply>>;
     try {
-      result = await spendingApi.apply(preview.preview_id, confirmed, skipped);
+      result = await spendingApi.apply(
+        preview.preview_id,
+        confirmed,
+        skipped,
+        partial,
+        preview.revision,
+      );
     } catch (error) {
       setFailure(
         error instanceof ApiClientError && [404, 409].includes(error.status) ? "stale" : "readback",
@@ -487,6 +526,7 @@ function Upload(props: UploadProps) {
     needsRecheck ||
     failure === "readback" ||
     !preview?.applicable ||
+    (preview.blocking.needs_partial_confirmation && !partial) ||
     (preview.blocking.needs_removal_confirmation && !confirmed);
   const hasPreview = Boolean(preview);
   const exceptions =
@@ -507,7 +547,14 @@ function Upload(props: UploadProps) {
       disabled={busy !== null}
       onClick={(event) => {
         if (event.detail > 1) return;
-        if (choices.length || confirmed || failure === "readback") setConfirmSkip(true);
+        if (
+          choices.length ||
+          confirmed ||
+          partial ||
+          preview?.pending_items?.some((r) => r.pending_decision) ||
+          failure === "readback"
+        )
+          setConfirmSkip(true);
         else skip();
       }}
     >
@@ -633,6 +680,9 @@ function Upload(props: UploadProps) {
                   preview={preview}
                   confirmed={confirmed}
                   setConfirmed={setConfirmed}
+                  partial={partial}
+                  setPartial={setPartial}
+                  onPending={(pending) => void decide({ pending })}
                   disabled={busy !== null || Boolean(needsRecheck)}
                   onSeparate={(expense_entry_id) => {
                     const link = preview.entry_links.find(
@@ -719,6 +769,11 @@ function Upload(props: UploadProps) {
               {preview.blocking.needs_removal_confirmation && !confirmed && (
                 <p className={sheet.muted}>Подтверди, что операции будут удалены.</p>
               )}
+              {preview.blocking.needs_partial_confirmation && !partial && (
+                <p className={sheet.muted}>
+                  Проверь разницу в остатках Сбера и подтверди частичную выписку.
+                </p>
+              )}
               {!preview.applicable && manualRows.length > 0 && (
                 <p className={sheet.muted}>Подтверди пропуск нечитаемых строк.</p>
               )}
@@ -761,6 +816,7 @@ function UploadSession({ month }: { month: string }) {
 
 export default function SpendingImportPage() {
   const [params] = useSearchParams();
+  const {selection}=useIntake();
   const requested = params.get("month");
   const month = requested ?? shiftMonth(currentMonth(), -1);
   const valid = validMonth(month) && params.getAll("month").length <= 1;
@@ -772,6 +828,7 @@ export default function SpendingImportPage() {
       header={
         <div className={`${styles.actions} ${styles.screenHeader}`}>
           <h1>Загрузка расходов</h1>
+          {selection&&selection.month===month&&<Link to={"/v2/close?month="+selection.id}>← К сверке месяца</Link>}
           <Link to={valid ? back.to : "/v2/spending"} state={back.state}>
             {back.review ? "← К разбору" : "← К расходам"}
           </Link>

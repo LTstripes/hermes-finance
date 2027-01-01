@@ -5,9 +5,12 @@ import { shortDate } from "./common";
 
 export function previewProblem(problem: FileProblem, month: string, count = 1) {
   if (problem.file === "statement") {
-    const position = problem.page
-      ? `Страница ${problem.page}, операция ${problem.operation}. `
-      : "";
+    const position =
+      problem.page && problem.operation
+        ? `Страница ${problem.page}, операция ${problem.operation}. `
+        : problem.page
+          ? `Страница ${problem.page}. `
+          : "";
     if (problem.code === "sber_format")
       return {
         title: "Не удалось прочитать выписку Сбера",

@@ -12,6 +12,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     Numeric,
     String,
     Text,
@@ -180,6 +181,9 @@ class SpendingOperation(Base):
     decision_category_id: Mapped[int | None] = mapped_column(ForeignKey("spending_categories.id"))
     duplicate_of_id: Mapped[int | None] = mapped_column(ForeignKey("spending_operations.id"))
     needs_review: Mapped[bool] = mapped_column(Boolean, default=False)
+    pending_decision: Mapped[str | None] = mapped_column(
+        String(8), CheckConstraint("pending_decision IN ('accept','exclude')")
+    )
 
 
 class SpendingUpload(Base):
@@ -200,6 +204,16 @@ class SpendingUpload(Base):
     period_to: Mapped[date | None] = mapped_column(Date)
     account_name: Mapped[str] = mapped_column(Text, default="", server_default="")
     uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    closing_delta_kopecks: Mapped[int | None] = mapped_column(BigInteger)
+
+
+class SpendingPartialStatement(Base):
+    """Private evidence only for an explicitly accepted closing discrepancy."""
+
+    __tablename__ = "spending_partial_statements"
+    upload_id: Mapped[int] = mapped_column(ForeignKey("spending_uploads.id"), primary_key=True)
+    bank_kopecks: Mapped[int] = mapped_column(BigInteger)
+    original_pdf: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
 
 
 class SpendingExpenseLink(Base):

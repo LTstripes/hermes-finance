@@ -72,6 +72,7 @@ export type CloseExpenses = {
   statement_coverage?: StatementCoverage[];
   returns_kopecks: number;
   pending_count: number;
+  accepted_pending_count?: number;
   pending_kopecks: number;
   linked_count: number;
   excluded_count: number;

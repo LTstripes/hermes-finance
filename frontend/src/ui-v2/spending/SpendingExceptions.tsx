@@ -43,7 +43,8 @@ export type ResolvedException = { item: SpendingException; decision: Resolution 
 
 function actionsFor(item: SpendingException, saved: boolean): Action[] {
   if (item.saved_only && !saved) return [];
-  if (item.group === "foreign_currency") return ["not_spending"];
+  if (item.group === "foreign_currency" || item.kind_hint === "unknown_status")
+    return ["not_spending"];
   if (item.review_id) return saved ? ["acknowledge"] : [];
   if (item.link_id) return saved ? ["unlink"] : [];
   switch (item.group) {
@@ -79,6 +80,7 @@ export function PreviewRowText({ row }: { row: PreviewRow }) {
       {shortDate(row.operation_date)} · {row.description}
       {row.category ? ` · ${row.category}` : ""} ·{" "}
       <Money
+        exact
         value={
           amount === null
             ? null
@@ -340,6 +342,12 @@ function ExceptionRow({
           операции. Если перевод свой, исключи обе из трат.
         </p>
       ))}
+      {item.kind_hint === "unknown_status" && (
+        <p>
+          Статус банка «{item.status}». Операция исключена из итога. Подтверди исключение или
+          загрузи исправленную выписку.
+        </p>
+      )}
       {item.kind_hint === "loan_payment" && (
         <p className={sheet.muted}>
           Возможно, это платёж по кредиту. Погашение кредитной карты исключи из расходов.{" "}

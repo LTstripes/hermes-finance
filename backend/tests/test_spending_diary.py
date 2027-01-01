@@ -2553,6 +2553,358 @@ def test_screen_preview_applies_only_valid_input(db, invalid):
         assert saved["has_statement"] == (invalid != "csv_row")
 
 
+_WRONG_CLOSE = ("Остаток на 31.10.2030 1 024,60", "Остаток на 31.10.2030 1 030,00")
+
+
+@pytest.mark.parametrize("signature", [False, True])
+def test_sber_isolated_header_mismatch_only_after_all_ledger_checks(signature):
+    from hermes_finance.sber_statement import FileProblem, payment_statement_scope, sber_operations
+
+    content = sber_pdf(replace=_WRONG_CLOSE, signature=signature)
+    assert sber_operations(sber_pdf(signature=signature), MONTH)["closing_mismatch"] is None
+    with pytest.raises(FileProblem):
+        payment_statement_scope(content)
+    with pytest.raises(FileProblem):
+        sber_operations(content, MONTH)
+    parsed = sber_operations(content, MONTH, allow_partial=True)
+    assert parsed["closing_mismatch"] == {
+        "page": 1,
+        "operation": 1,
+        "bank_kopecks": 103000,
+        "ledger_kopecks": 102460,
+        "difference_kopecks": -540,
+    }
+    assert parsed["control"]["closing_kopecks"] == 102460
+    assert parsed["rows"] == sber_operations(sber_pdf(), MONTH)["rows"]
+    for wrong in (
+        ("Страница 2 из", "Страница 3 из"),
+        ("Покупка 5,40 1 024,60", "Покупка 5,40 1 024,61"),
+        ("70,00 1 030,00", "70,00 1 030,01"),
+        ("Пополнение 1 000,00", "Пополнение 1 000,01"),
+        ("Остаток на 01.10.2030 100,00", "Остаток на 01.10.2030 100,01"),
+        ("Российский рубль", "Доллар"),
+        ("14.10.2030", "29.09.2030"),
+    ):
+        with pytest.raises(FileProblem):
+            sber_operations(
+                sber_pdf(signature=signature, changes=(_WRONG_CLOSE, wrong)),
+                MONTH,
+                allow_partial=True,
+            )
+    with pytest.raises(FileProblem):
+        sber_operations(
+            sber_pdf(
+                signature=signature,
+                changes=(_WRONG_CLOSE,),
+                extra=["10.10.2030 15:55 Покупка 5,40 1 024,60"],
+            ),
+            MONTH,
+            allow_partial=True,
+        )
+    for change in (("Страница 3 из 3", "Страница 3 из 4"), ("Проверить подпись", "Другая строка")):
+        with pytest.raises(FileProblem):
+            sber_operations(sber_pdf(signature=True, replace=change), MONTH, allow_partial=True)
+
+
+def test_sber_partial_to_verified_ledger_preserves_manual_and_loan_and_closed_receipt(session, db):
+    from test_ai_spending_review_api import _read_zip
+
+    from hermes_finance.persistence import MonthDiaryExpense, SpendingPartialStatement
+    from hermes_finance.services.ai_spending_review import assemble_ai_spending_review
+    from hermes_finance.services.reporting_months import close_reporting_month
+
+    month = create_reporting_month(session, year=2030, month=10, snapshot_date=date(2030, 10, 31))
+    loan = create_expense_entry(
+        session,
+        reporting_month_id=month.id,
+        category="Ипотека",
+        amount="70",
+        expense_type="mandatory",
+        is_recurring=True,
+    )
+    changes = (("Перевод с карты", "Прочие операции"), ("Перевод для Теста", "BRANCH KARTA-CREDIT"))
+    partial = sber_pdf(signature=True, changes=changes + (_WRONG_CLOSE,))
+    corrected = sber_pdf(signature=True, changes=changes)
+    manual = md_file(
+        ("14.10", "5,40", "Покупка", "Внесено раньше", "сбер"),
+        ("14.10", "2", "Покупка", "Наличные", "нал"),
+    )
+    session.commit()
+    close_path = f"/api/spending/close/{month.id}"
+    with TestClient(create_app(db)) as client:
+
+        def preview(content, manual_file=None):
+            files = {"statement": ("test.pdf", content)}
+            if manual_file:
+                files["manual"] = ("synthetic.md", manual_file)
+            response = client.post("/api/spending/preview", data={"month": MONTH}, files=files)
+            assert response.status_code == 200 and "00000 000" not in response.text
+            p = response.json()
+            return p, "/api/spending/preview/" + p["preview_id"]
+
+        p, path = preview(partial, manual)
+        assert p["blocking"]["needs_partial_confirmation"] and not p["coverage"]["full"]
+        assert p["sets"][0]["closing_mismatch"]["difference"]["amount"] == "-5.40"
+        assert p["sets"][0]["income_by_kind"] == {
+            "vacation": {"amount": "1000.00", "currency": "RUB"}
+        }
+        assert client.post(path + "/apply", json={}).status_code == 422
+        assert not client.get("/api/spending/month/" + MONTH).json()["loaded"]
+        choices = []
+        for item in p["exceptions"]:
+            choice = dict(fingerprint=item["fingerprint"], ordinal=item["ordinal"])
+            if item["group"] == "possible_duplicate":
+                choice.update(action="duplicate", duplicate_of_id=item["candidates"][0]["id"])
+            else:
+                assert item["kind_hint"] == "loan_payment"
+                choice.update(action="expense", category="Ипотека")
+            choices.append(choice)
+        revised = client.post(path + "/decisions", json={"choices": choices}).json()
+        (link,) = revised["exceptions"]
+        assert link["expense_entry_id"] == loan.id
+        revised = client.post(
+            path + "/decisions",
+            json={
+                "entry_links": [
+                    dict(
+                        expense_entry_id=loan.id,
+                        action="link",
+                        operation_ids=[link["candidates"][0]["id"]],
+                    )
+                ]
+            },
+        ).json()
+        assert revised["total_after"]["amount"] == "77.40" and not revised["exceptions"]
+        response = client.post(path + "/apply", json={"confirm_partial": True})
+        assert response.status_code == 200, response.text
+        first = response.json()["month"]
+        assert first["partial"] and first["statement_coverage"][0]["closing_unverified"]
+        assert first["total_kopecks"] == 7740 and len(first["entry_links"]) == 1
+        assert client.get(path + "/result").json() == response.json()
+        assert client.post(path + "/apply", json={"confirm_partial": True}).status_code == 409
+        assert session.scalar(select(SpendingPartialStatement)).original_pdf == partial
+        first_ids = [item["id"] for item in first["operations"]]
+        again, repeat = preview(partial)
+        assert again["changed"] == again["added"] == again["removed"] == 0
+        assert (
+            client.post(repeat + "/apply", json={"confirm_partial": True}).json()["month"] == first
+        )
+        assert len(list(session.scalars(select(SpendingPartialStatement)))) == 1
+        session.commit()
+        preview_close = client.get(close_path).json()
+        assert preview_close["status"] == "available" and preview_close["partial"]
+        assert (
+            client.post(
+                close_path, json=dict(basis="diary", token=preview_close["token"])
+            ).status_code
+            == 200
+        )
+        close_reporting_month(session, month.id)
+        session.commit()
+        before = session.get(MonthDiaryExpense, month.id).receipt_json
+        session.commit()
+        for query in ("?include_purchases=true", "?overview=true"):
+            finance, spending = _read_zip(client.get("/api/export/ai-reviews/zip" + query))
+            row = spending["months"][0]
+            assert row["total"] == "77.40" and not row["statement_coverage"][0]["full"]
+            assert row["statement_income"] == {"vacation": "1000.00"}
+            assert len(row["bank_credits"]) == 1
+            (report,) = finance["expense_reconciliation"]["months"]
+            assert report["basis"] == "diary" and report["report_kopecks"] == 7740
+            assert "synthetic.md" not in str(spending) and "test.pdf" not in str(finance)
+        fresh, path = preview(corrected)
+        assert fresh["coverage"]["full"] and not fresh["blocking"]["needs_partial_confirmation"]
+        assert (
+            fresh["changed"] == fresh["added"] == fresh["removed"] == 0
+            and fresh["delta"]["amount"] == "0.00"
+        )
+        assert not fresh["exceptions"]
+        final = client.post(path + "/apply", json={}).json()["month"]
+        assert [item["id"] for item in final["operations"]] == first_ids
+        assert not final["partial"] and final["total_kopecks"] == 7740
+        assert final["entry_links"] == first["entry_links"]
+        after = client.get(close_path).json()
+        assert after["changed"] and after["report_partial"] and after["report_kopecks"] == 7740
+        assert session.get(MonthDiaryExpense, month.id).receipt_json == before
+        assert session.scalar(select(SpendingPartialStatement)).original_pdf == partial
+        for paired in (True, False):
+            exported = assemble_ai_spending_review(
+                session, generated_at="2030-11-01T00:00:00+00:00", _overview=not paired
+            )["months"][0]
+            assert exported["statement_income"] == {"vacation": "1000.00"}
+            assert exported["total"] == "77.40" and exported["statement_coverage"][0]["full"]
+
+
+def test_saved_holds_and_preview_review_require_fresh_scope_and_explicit_actions(db, session):
+    from hermes_finance.services.ai_spending_review import assemble_ai_spending_review
+
+    month = create_reporting_month(session, year=2030, month=10, snapshot_date=date(2030, 10, 31))
+    session.commit()
+    holds = [
+        bank_row(merchant="Столовая", status="В обработке"),
+        bank_row(merchant="Лавка", amount="90", status="В обработке"),
+    ]
+    technical = bank_row(
+        merchant="Между своими", category="Между своими счетами", status="В обработке"
+    )
+    path = f"/api/spending/close/{month.id}"
+
+    with TestClient(create_app(db)) as client:
+        preview = client.post(
+            "/api/spending/preview",
+            data={"month": MONTH},
+            files={"statement": ("a.csv", csv_file(*holds, technical))},
+        ).json()
+        hold_path = "/api/spending/preview/" + preview["preview_id"]
+        first, second = preview["pending_items"]
+
+        def act(row, action):
+            return dict(action=action, fingerprint=row["fingerprint"], ordinal=row["ordinal"])
+
+        before = dict(revision=preview["revision"])
+        invalid = act(preview["technical"]["items"][0], "accept")
+        assert (
+            client.post(
+                hold_path + "/decisions", json=dict(**before, pending=[invalid])
+            ).status_code
+            == 422
+        )
+        group = [act(first, "accept"), act(second, "exclude")]
+        assert client.post(hold_path + "/decisions", json=dict(pending=group)).status_code == 409
+        checked = client.post(hold_path + "/decisions", json=dict(**before, pending=group)).json()
+        assert checked["total_after"]["amount"] == "500.00"
+        assert client.post(hold_path + "/apply", json=before).status_code == 409
+        assert client.get(path).json()["status"] == "missing"
+        accepted = client.post(hold_path + "/apply", json=dict(revision=checked["revision"]))
+        assert accepted.status_code == 200, accepted.text
+        saved = accepted.json()["month"]
+        assert saved["accepted_pending_count"] == saved["processing_count"] == 1
+        assert saved["reviewable_pending_count"] == 2
+        assert {op["status"] for op in saved["operations"]} == {"В обработке"}
+        assert client.get(hold_path + "/result").json() == accepted.json()
+        ok = client.get(path).json()
+        assert ok["status"] == "available" and ok["diary_kopecks"] == 50000
+        assert ok["pending_count"] == ok["accepted_pending_count"] == 1
+        exceptions = "/api/spending/exceptions"
+        current = client.get(exceptions, params={"month": MONTH}).json()
+
+        def review(saved, decisions):
+            return client.post(
+                exceptions + "/pending",
+                params={"month": MONTH},
+                json=dict(token=saved["pending_token"], pending=decisions),
+            )
+
+        deferred = review(current, [act(first, "defer")])
+        assert (
+            deferred.status_code == 200
+            and deferred.json() == client.get(exceptions, params={"month": MONTH}).json()
+        )
+        assert client.get(path).json()["status"] == "pending"
+        assert review(current, group).status_code == 409
+        assert client.post(path, json=dict(basis="diary", token=ok["token"])).status_code == 409
+        assert (
+            review(deferred.json(), [act(first, "accept"), act(second, "accept")]).status_code
+            == 200
+        )
+        fresh = client.get(path).json()
+        assert fresh["status"] == "available" and fresh["diary_kopecks"] == 59000
+        assert client.post(path, json=dict(basis="diary", token=fresh["token"])).status_code == 200
+        assert not client.get(path).json()["changed"]
+        for overview in (True, False):
+            export = assemble_ai_spending_review(
+                session, generated_at="2030-11-01T00:00:00+00:00", _overview=overview
+            )["months"][0]
+            assert export["total"] == "590.00" and export["processing"] == {
+                "count": 2,
+                "amount": "590.00",
+            }
+        session.commit()
+        completed = [dict(r, status="Выполнен") for r in holds]
+        changed = client.post(
+            "/api/spending/preview",
+            data={"month": MONTH},
+            files={"statement": ("b.csv", csv_file(*completed, technical))},
+        ).json()
+        assert changed["added"] == changed["removed"] == 0 and changed["changed"] == 2
+        assert all(
+            row["previous"]["status"] == "В обработке" and row["status"] == "Выполнен"
+            for row in changed["sets"][0]["changed_items"]
+        )
+        saved_again = client.post(
+            "/api/spending/preview/" + changed["preview_id"] + "/apply", json={}
+        ).json()["month"]
+        assert saved_again["accepted_pending_count"] == saved_again["processing_count"] == 0
+        assert saved_again["total_kopecks"] == 59000
+        assert [r["id"] for r in saved_again["operations"]] == [
+            r["id"] for r in saved["operations"]
+        ]
+        assert client.get(path).json()["changed"]
+
+
+def test_replacement_reviews_only_affected_groups_and_cancellation(session):
+    original = [bank_row(), bank_row(), bank_row(merchant="Кино", status="В обработке")]
+    first = upload(session, csv_file(*original))["month"]["operations"]
+    diary.decide_operation(session, first[0]["id"], action="not_spending")
+    diary.decide_operation(session, first[2]["id"], action="expense", category="Отдых")
+    changed = csv_file(
+        original[0],
+        original[1],
+        dict(original[2], amount="125"),
+        bank_row(merchant="Цветы", amount="700"),
+    )
+    result = upload(session, changed, confirm_disappearance=True)["month"]
+    assert len(result["reviews"]) == 1
+    one, two, three, four = result["operations"]
+    assert one["effective_action"] == "not_spending" and not one["included"]
+    assert two["included"] and four["included"] and not four["effective_reason"]
+    assert not three["included"] and three["effective_reason"] == "decision_not_transferred"
+
+
+def test_settled_replacement_exclusion_and_cancelled_hold(session):
+    holds = [
+        bank_row(merchant="Зал", status="В обработке"),
+        bank_row(merchant="Танцы", status="В обработке"),
+    ]
+    saved = upload(session, csv_file(*holds))["month"]
+    choices = [
+        dict(action=action, fingerprint=row["fingerprint"], ordinal=row["ordinal"])
+        for row, action in zip(saved["operations"], ["accept", "exclude"], strict=True)
+    ]
+    diary.decide_pending(session, MONTH, choices, diary.pending_token(session, MONTH))
+    content = csv_file(dict(holds[0], status="Отменён"), dict(holds[1], status="Выполнен"))
+    updated = upload(session, content)["month"]
+    assert updated["total_kopecks"] == 0 and updated["processing_count"] == 0
+    assert updated["operations"][0]["effective_reason"] == "unknown_status"
+    assert updated["operations"][1]["effective_action"] == "not_spending"
+    assert len(updated["exceptions"]) == 1
+
+
+def test_statement_partial_migration_keeps_rows_and_guards_downgrade(tmp_path):
+    from _migration_helpers import run_alembic
+
+    path = tmp_path / "synthetic-bank.db"
+    revision = "0092_statement_partial"
+    assert run_alembic(path, "upgrade", "0090_diary_labels").returncode == 0
+    with sqlite3.connect(path) as conn:
+        conn.execute(
+            "INSERT INTO spending_uploads(id,source,month,account,filename,sha256,date_from,date_to,uploaded_at) VALUES (1,'sber_pdf','2030-10','synthetic','synthetic.pdf',?,'2030-10-01','2030-10-31','2030-11-05')",
+            ("a" * 64,),
+        )
+    upgraded = run_alembic(path, "upgrade", revision)
+    assert upgraded.returncode == 0, upgraded.stderr
+    assert run_alembic(path, "downgrade", "-1").returncode == 0
+    assert run_alembic(path, "upgrade", revision).returncode == 0
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("SELECT id,closing_delta_kopecks FROM spending_uploads").fetchall() == [
+            (1, None)
+        ]
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        conn.execute("INSERT INTO spending_partial_statements VALUES (1,1000,?)", (sber_pdf(),))
+    rejected = run_alembic(path, "downgrade", "-1")
+    assert rejected.returncode and "cannot discard reviewed statement evidence" in rejected.stderr
+
+
 def test_sber_original_controls_and_redaction():
 
     from hermes_finance.sber_statement import FileProblem, sber_operations

@@ -100,6 +100,7 @@ def coverage_status(
             period_to=u.period_to,
             date_from=u.date_from,
             date_to=u.date_to,
+            closing_delta_kopecks=u.closing_delta_kopecks,
         )
         for u in (
             saved_uploads if saved_uploads is not None else diary._objects(session, SpendingUpload)
@@ -108,10 +109,20 @@ def coverage_status(
     ]
     uploads += overrides or []
     latest, intervals = {}, defaultdict(list)
+    disputed = defaultdict(set)
     for upload in uploads:
         latest[upload["source"], upload["account"]] = upload
         key = upload["source"], upload["account"]
         if upload["source"] in diary.BANK_SOURCES:
+            if upload["source"] == "sber_pdf":
+                # Only a later verified ledger for the same dates and account
+                # can remove a discrepancy. Do not let a historical full upload
+                # conceal a later partial replacement, or vice versa.
+                dates = range(upload["date_from"].toordinal(), upload["date_to"].toordinal() + 1)
+                if upload.get("closing_delta_kopecks") is not None:
+                    disputed[key].update(dates)
+                else:
+                    disputed[key].difference_update(dates)
             if upload["period_from"] is None or upload["period_to"] is None:
                 intervals[key] = []
             else:
@@ -128,7 +139,9 @@ def coverage_status(
                 merged[-1] = (merged[-1][0], max(last, merged[-1][1]))
             else:
                 merged.append((first, last))
-        covered = any(first <= start and last >= end for first, last in merged)
+        covered = not disputed[key] and any(
+            first <= start and last >= end for first, last in merged
+        )
         full = full and covered
         if merged:
             a, b = merged[0][0], merged[-1][1]
@@ -143,6 +156,7 @@ def coverage_status(
                 "from": a,
                 "to": b,
                 "full": covered,
+                **({"closing_unverified": True} if disputed[key] else {}),
                 "periods": [{"from": first, "to": last} for first, last in merged],
             }
         )
@@ -377,6 +391,7 @@ def exception_views(session: Session, result: dict) -> list[dict]:
                 ordinal=row["ordinal"],
                 group=GROUPS.get(group_reason, "unknown_debit"),
                 reason_code=reason,
+                status=row["status"],
                 date=row["operation_date"],
                 description=row["description"],
                 amount=money(
@@ -779,6 +794,7 @@ def enrich_preview(
     parsed: dict,
     rule_overrides: dict | None = None,
 ) -> None:
+    mismatch = parsed.get("closing_mismatch")
     effective = diary._effective(session, projected, rule_overrides)
     overrides = [
         dict(
@@ -788,6 +804,7 @@ def enrich_preview(
             period_to=period[1] if period else None,
             date_from=span[0],
             date_to=span[1],
+            closing_delta_kopecks=(mismatch or {}).get("difference_kopecks"),
         )
         for account, span in scopes.items()
     ]
@@ -796,6 +813,15 @@ def enrich_preview(
         month=month,
         total_before=money(public["before"]["total_kopecks"]),
         total_after=money(public["after"]["total_kopecks"]),
+        pending_items=[
+            diary._public(row)
+            for row in effective
+            if row["pending_reviewable"]
+            and row["source"] == source
+            and row["account"] in scopes
+            and scopes[row["account"]][0] <= row["operation_date"] <= scopes[row["account"]][1]
+        ],
+        delta=money(public["delta_kopecks"]),
         coverage=coverage["coverage"],
         statement_coverage=coverage["statement_coverage"],
         out_of_month={
@@ -815,6 +841,7 @@ def enrich_preview(
         ],
         blocking=dict(
             needs_removal_confirmation=bool(public["disappearing"]),
+            needs_partial_confirmation=bool(mismatch),
             unreadable_manual_rows=[error["line"] for error in parsed["errors"]]
             if source == "manual_md"
             else [],
@@ -836,6 +863,9 @@ def enrich_preview(
             row["previous_decisions"] = receipts
     public["exceptions"] = exceptions
     public["sets"] = []
+    previous_rows = diary._month_rows(session, month)
+    previous_effective = diary._effective(session, previous_rows)
+    uploads = diary._objects(session, SpendingUpload)
     for account in scopes:
         rows = [row for row in incoming if row["account"] == account]
         account_name = next(
@@ -849,18 +879,16 @@ def enrich_preview(
             else "Ручной файл"
         )
         identities = {diary._identity(row) for row in rows}
-        removed = [
-            row
-            for row in public["disappearing"]
-            if any(
-                old["account"] == account and diary._identity(old) == diary._identity(row)
-                for old in diary._month_rows(session, month)
-            )
-        ]
+        old_by_key = {
+            diary._identity(r): r
+            for r in previous_rows
+            if r["source"] == source and r["account"] == account
+        }
+        removed = [row for row in public["disappearing"] if diary._identity(row) in old_by_key]
         changed = [row for row in public["changed"] if diary._identity(row) in identities]
         before = [
             row
-            for row in diary._effective(session, diary._month_rows(session, month))
+            for row in previous_effective
             if row["source"] == source and row["account"] == account and row["included"]
         ]
         after = [
@@ -879,6 +907,18 @@ def enrich_preview(
                             for name, amount in parsed["control"].items()
                         },
                         income_by_kind=income_by_kind(rows),
+                        **(
+                            {
+                                "closing_mismatch": {
+                                    name.removesuffix("_kopecks"): money(value)
+                                    if name.endswith("_kopecks")
+                                    else value
+                                    for name, value in mismatch.items()
+                                }
+                            }
+                            if mismatch
+                            else {}
+                        ),
                     )
                     if source == "sber_pdf"
                     else {}
@@ -890,12 +930,19 @@ def enrich_preview(
                 total_before=money(sum(row["amount_kopecks"] for row in before))
                 if any(
                     upload.source == source and upload.month == month and upload.account == account
-                    for upload in diary._objects(session, SpendingUpload)
+                    for upload in uploads
                 )
                 else None,
                 total_after=money(sum(row["amount_kopecks"] for row in after)),
                 removed_items=removed,
-                changed_items=changed,
+                added_items=[row for row in public["added"] if diary._identity(row) in identities],
+                changed_items=[
+                    {
+                        **row,
+                        "previous": diary._public(old_by_key[diary._identity(row)]),
+                    }
+                    for row in changed
+                ],
             )
         )
     technical = [
@@ -916,6 +963,14 @@ def exceptions(session: Session, month: str) -> dict:
     return dict(
         month=month,
         items=items,
+        **(
+            {
+                "pending_items": [r for r in result["operations"] if r["pending_reviewable"]],
+                "pending_token": diary.pending_token(session, month),
+            }
+            if result["reviewable_pending_count"]
+            else {}
+        ),
         count=len(items),
         total=money(result["total_kopecks"]) if result["loaded"] else None,
     )

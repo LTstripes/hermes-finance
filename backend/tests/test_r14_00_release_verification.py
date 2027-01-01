@@ -49,6 +49,7 @@ TRANSITION = (
     "0088_diary_analysis",
     "0089_owner_reference",
     "0090_diary_labels",
+    "0092_statement_partial",
     "0093_net_receipts",
 )
 

@@ -301,13 +301,20 @@ export function MonthlyBreakdown({
           </button>
         </p>
       )}
-      {(processing_count > 0 || open_exceptions.count > 0) && (
+      {(processing_count > 0 ||
+        open_exceptions.count > 0 ||
+        Boolean(data.reviewable_pending_count)) && (
         <div className={`${styles.actions} ${styles.warning}`}>
           {processing_count > 0 && (
             <p>
               В обработке {processing_count} {pluralRu(processing_count, operationForms)} на{" "}
               {moneyText(data.processing_total)}. Сумма может измениться.
             </p>
+          )}
+          {Boolean(data.reviewable_pending_count) && (
+            <Link to={importPath(month, true)} state={state}>
+              Проверить платежи в обработке →
+            </Link>
           )}
           {open_exceptions.count > 0 && (
             <>
