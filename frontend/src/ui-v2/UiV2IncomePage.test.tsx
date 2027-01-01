@@ -724,7 +724,7 @@ describe("UI v2 Income and plans", () => {
       if (available) {
         expect(tip).toHaveTextContent("Проценты без даты · ≈ 700 ₽");
         expect(tip).not.toHaveTextContent("1 200 ₽");
-        expect(screen.getByText(/Оценка по вкладам может включать/)).toBeVisible();
+        expect(screen.getByText(/Проценты с датой заменяют оценку/)).toBeVisible();
       } else {
         expect(tip).not.toHaveTextContent("Проценты без даты");
         expect(screen.getByText(/Нет снимков вкладов/)).toBeVisible();

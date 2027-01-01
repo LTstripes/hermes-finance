@@ -1804,7 +1804,7 @@ def assemble_ai_analysis_bundle(
             select(AppliedProviderPayout).where(
                 AppliedProviderPayout.reporting_month_id == current.id,
                 AppliedProviderPayout.account_id.not_in(
-                    excluded_accounts(session, current.snapshot_date)
+                    excluded_accounts(session, current.snapshot_date, current.id)
                 ),
                 AppliedProviderPayout.lifecycle == "active",
                 AppliedProviderPayout.payment_date >= window_start,

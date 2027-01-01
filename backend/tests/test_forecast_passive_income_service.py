@@ -240,6 +240,26 @@ def test_dividend_expected_flow_does_not_affect_annual(tmp_path: Path) -> None:
 # --- dividend component from closed months only ---
 
 
+def test_dividend_history_checks_cutoff_and_original_account_scope(tmp_path):
+    from hermes_finance.services.accounts import update_account
+
+    session, database = session_for(tmp_path)
+    try:
+        mid, account, _ = build_environment(session)
+        update_account(session, account, include_in_capital=False, include_in_returns=False)
+        for m in [4, 6]:
+            closed = build_month(session, 2030, m)
+            add_dividend(session, closed, account, 2030, m, "300.00")
+            close_fixture_month(session, closed)
+        update_account(session, account, include_in_capital=True, include_in_returns=True)
+        result = forecast_passive_income(session, mid, FORECAST_VERSION)
+        assert result.dividend_month_keys_used == ("2030-04",)
+        assert result.breakdown.expected_dividend_component == RubleAmount(0)
+    finally:
+        session.close()
+        database.engine.dispose()
+
+
 def test_dividend_component_uses_closed_months_only(tmp_path: Path) -> None:
     session, database = session_for(tmp_path)
     try:

@@ -32,10 +32,7 @@ def _summary(items, deposits, complete):
         estimated_income=money(estimated, zero=complete),
         deposit_estimate=money(deposits),
         principal=money(principal, zero=complete),
-        # Without a deposit-level link an interest flow could cover an estimate.
-        income=None
-        if deposits and any(i.flow_type == "interest" for i in income)
-        else money(dated + deposits, zero=complete),
+        income=money(dated + deposits, zero=complete),
     )
 
 
@@ -115,7 +112,7 @@ def annual_forecast(session, month, version, current, start, merged, deposits):
     months = []
     for n in range(12 + int(stop.day != 1)):
         key = month_add(start.year, start.month, n)
-        values = [d.monthly[n] for d in deposits if n < 12 and d.monthly[n] is not None]
+        values = [d.monthly[n] for d in deposits if d.monthly[n] is not None]
         months.append(
             dict(
                 month=f"{key[0]:04}-{key[1]:02}",

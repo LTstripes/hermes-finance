@@ -489,7 +489,10 @@ function WindowSummary({
               {whole(dated)} по датам + ≈ {whole(window.deposit_interest_estimate)} по вкладам
             </span>
           )}
-        {!window && ladder.period && ladder.upcoming_30_days.deposit_estimates?.length ? (
+        {!window &&
+        ladder.period &&
+        ladder.forecast?.totals.deposit_estimate !== null &&
+        ladder.upcoming_30_days.deposit_estimates?.length ? (
           <span>Вклады отдельно · ≈ {whole(ladder.period.deposit_interest)}</span>
         ) : null}
         {(incomplete || (principal && !isZeroMoney(principal))) && (
@@ -563,9 +566,8 @@ function LadderMonth({
           </p>
           {withInterest && (
             <p className={sheet.muted}>
-              Доход по датам · {money(datedMonthlyIncome(month))}. В месячном прогнозе вместо
-              датированных процентов используется оценка по снимкам вкладов. Без снимков в прогнозе
-              нет процентов.
+              Доход по датам · {money(datedMonthlyIncome(month))}. Проценты с датой заменяют оценку
+              по тому же счёту за этот месяц.
             </p>
           )}
           <EventList events={month.items} />

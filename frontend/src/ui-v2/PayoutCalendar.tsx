@@ -381,11 +381,12 @@ export function PayoutCalendar({
       ),
     };
   });
-  const deposits = !hasSnapshots
-    ? undefined
-    : short
-      ? window?.deposit_interest_estimate && [window.deposit_interest_estimate]
-      : ladder?.months.map((row) => row.deposit_interest);
+  const deposits =
+    !hasSnapshots || (!short && ladder?.forecast?.totals.deposit_estimate === null)
+      ? undefined
+      : short
+        ? window?.deposit_interest_estimate && [window.deposit_interest_estimate]
+        : ladder?.months.map((row) => row.deposit_interest);
   const datedIncome = window
     ? [window.passive_income]
     : broader

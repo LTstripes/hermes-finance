@@ -167,6 +167,151 @@ def test_forecast_evidence_contract_scope_and_terms(tmp_path):
         database.engine.dispose()
 
 
+def test_fixed_deposit_uses_daily_amounts_and_keeps_last_partial_month(tmp_path):
+    from hermes_finance.services.forecast_passive_income import forecast_passive_income
+    from hermes_finance.services.saving_contracts import SavingChange, SavingTerms, save_contract
+
+    session, database = session_for(tmp_path)
+    try:
+        mid, _, instrument, _ = build_environment(session)
+        bank = create_account(session, name="Bank", account_type=AccountType.DEPOSIT)
+        create_deposit_snapshot(
+            session,
+            reporting_month_id=mid,
+            account_id=bank.id,
+            name="Term",
+            deposit_type="deposit",
+            balance="36500.00",
+            annual_rate="10.00",
+        )
+        start = date(2030, 5, 12)
+        save_contract(
+            session,
+            bank.id,
+            SavingChange(
+                confirmed=True,
+                terms=SavingTerms(
+                    effective_on=start, term_kind="fixed", end_date=date(2031, 5, 10)
+                ),
+            ),
+        )
+        ladder = build_cash_flow_ladder(session, mid, from_date=start)
+        assert ladder.forecast["totals"]["income"] == "3640.00"
+        assert ladder.period.deposit_interest.kopecks == 364000
+        assert [r.deposit_interest.kopecks // 100 for r in ladder.months] == [
+            200,
+            300,
+            310,
+            310,
+            300,
+            310,
+            300,
+            310,
+            310,
+            280,
+            310,
+            300,
+            100,
+        ]
+        assert ladder.forecast["months"][-1]["income"] == "100.00"
+        assert forecast_passive_income(session, mid, "v1").annual_total.kopecks == 364000
+        expected_flow(
+            session,
+            month_id=mid,
+            account_id=bank.id,
+            instrument_id=instrument,
+            flow_type=ExpectedCashFlowType.INTEREST,
+            expected_date=date(2030, 5, 19),
+            amount="200.00",
+        )
+        ladder = build_cash_flow_ladder(session, mid, from_date=start)
+        assert ladder.forecast["months"][0]["income"] == "200.00"
+        assert ladder.forecast["totals"]["income"] == "3640.00"
+        assert ladder.forecast["totals"]["deposit_estimate"] == "3440.00"
+        assert sum(r.passive_income.kopecks for r in ladder.months) == 364000
+        assert ladder.upcoming_14_days.forecast_passive_income.kopecks == 20000
+        assert ladder.upcoming_30_days.forecast_passive_income.kopecks == 20000
+        c04 = forecast_passive_income(session, mid, "v1")
+        assert c04.annual_total.kopecks == 384000
+        assert any("двойной учёт" in w for w in c04.warnings)
+    finally:
+        session.close()
+        database.engine.dispose()
+
+
+def test_history_outside_closed_month_cannot_reintroduce_excluded_account(tmp_path):
+    from hermes_finance.services.accounts import update_account
+    from hermes_finance.services.historical_membership import (
+        Interval,
+        stage_replace,
+        state_identity,
+    )
+    from hermes_finance.services.reporting_months import close_reporting_month
+
+    session, database = session_for(tmp_path)
+    try:
+        mid, account, instrument, _ = build_environment(session)
+        expected_flow(
+            session,
+            month_id=mid,
+            account_id=account,
+            instrument_id=instrument,
+            flow_type=ExpectedCashFlowType.COUPON,
+            expected_date=date(2030, 5, 19),
+            amount="100.00",
+        )
+        update_account(session, account, include_in_capital=False, include_in_returns=False)
+        close_reporting_month(session, mid)
+        assert build_cash_flow_ladder(session, mid).forecast["totals"]["income"] is None
+        stage_replace(
+            session,
+            account_id=account,
+            expected_identity=state_identity(session),
+            replaced_ids=[],
+            replacements=[Interval(date(2030, 6, 1), date(2030, 6, 30), False)],
+        )
+        session.commit()
+        assert build_cash_flow_ladder(session, mid).forecast["totals"]["income"] is None
+    finally:
+        session.close()
+        database.engine.dispose()
+
+
+def test_same_snapshot_date_preserves_distinct_month_scopes(tmp_path):
+    from hermes_finance.persistence import ReportingMonth
+    from hermes_finance.services.accounts import update_account
+    from hermes_finance.services.reporting_months import close_reporting_month
+
+    session, database = session_for(tmp_path)
+    try:
+        mid, account, instrument, _ = build_environment(session)
+        common = date(2030, 6, 1)
+        session.get(ReportingMonth, mid).snapshot_date = common
+        session.commit()
+
+        def add(mid):
+            expected_flow(
+                session,
+                month_id=mid,
+                account_id=account,
+                instrument_id=instrument,
+                flow_type=ExpectedCashFlowType.COUPON,
+                expected_date=date(2030, 6, 19),
+                amount="100.00",
+            )
+
+        add(mid)
+        close_reporting_month(session, mid)
+        update_account(session, account, include_in_capital=False, include_in_returns=False)
+        june = create_reporting_month(session, year=2030, month=6, snapshot_date=common)
+        add(june.id)
+        assert build_cash_flow_ladder(session, mid).forecast["totals"]["income"] == "100.00"
+        assert build_cash_flow_ladder(session, june.id).forecast["totals"]["income"] is None
+    finally:
+        session.close()
+        database.engine.dispose()
+
+
 def test_closed_forecast_retains_membership_on_catalog_changes(tmp_path):
     from hermes_finance.persistence import AccountPerformanceScopeMembership
     from hermes_finance.services.accounts import update_account
@@ -513,7 +658,7 @@ def test_calendar_period_has_exact_edges_and_no_thirteenth_estimate(tmp_path):
         assert year.source_to_date == date(2031, 5, 12)
         assert year.passive_income.kopecks == 6 * 1234
         assert year.redemption_principal.kopecks == 1234
-        assert year.deposit_interest.kopecks == 12 * 120000
+        assert year.deposit_interest.kopecks == 11 * 120000
         assert len(result.months) == 12
         assert [item.expected_date for item in year.final_month_items] == [date(2031, 12, 19)]
         assert [item.expected_date for item in year.earlier_items] == [date(2030, 12, 19)]

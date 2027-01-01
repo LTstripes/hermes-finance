@@ -352,7 +352,7 @@ def _unresolved_payout_items(session: Session, month) -> list[CloseReadinessItem
             select(AppliedProviderPayout).where(
                 AppliedProviderPayout.reporting_month_id == month.id,
                 AppliedProviderPayout.account_id.not_in(
-                    excluded_accounts(session, month.snapshot_date)
+                    excluded_accounts(session, month.snapshot_date, month.id)
                 ),
                 AppliedProviderPayout.lifecycle == AppliedPayoutLifecycle.ACTIVE.value,
                 AppliedProviderPayout.payment_date >= window_start,

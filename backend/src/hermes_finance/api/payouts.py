@@ -455,7 +455,7 @@ def _resolve_context(
                 "position snapshot must match the requested reporting month, account and instrument"
             )
 
-        if account_id in excluded_accounts(session, month.snapshot_date):
+        if account_id in excluded_accounts(session, month.snapshot_date, month.id):
             raise ValueError("account is outside the payout forecast")
         mapping = get_instrument_mapping(session, instrument_id)
         if mapping.state is not MarketMappingState.MAPPED or mapping.identity is None:
@@ -579,7 +579,7 @@ def _refresh_status(
     if month is None:
         raise ReportingMonthNotFoundError(f"reporting month {reporting_month_id} was not found")
 
-    excluded = excluded_accounts(session, month.snapshot_date)
+    excluded = excluded_accounts(session, month.snapshot_date, month.id)
     snapshots = _status_snapshots(session, reporting_month_id)
     payouts = list(
         session.scalars(
@@ -919,7 +919,9 @@ def _batch_local_context(
 
         snapshot_query = select(PositionSnapshot).where(
             PositionSnapshot.reporting_month_id == month_id,
-            PositionSnapshot.account_id.not_in(excluded_accounts(session, month.snapshot_date)),
+            PositionSnapshot.account_id.not_in(
+                excluded_accounts(session, month.snapshot_date, month.id)
+            ),
         )
         if payload.position_snapshot_ids is not None:
             snapshot_query = snapshot_query.where(

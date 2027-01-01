@@ -40,7 +40,9 @@ def schedules(session, month):
             .where(
                 PositionSnapshot.reporting_month_id == month.id,
                 PositionSnapshot.quantity > 0,
-                PositionSnapshot.account_id.not_in(excluded_accounts(session, month.snapshot_date)),
+                PositionSnapshot.account_id.not_in(
+                    excluded_accounts(session, month.snapshot_date, month.id)
+                ),
             )
             .order_by(PositionSnapshot.id)
         ).all()

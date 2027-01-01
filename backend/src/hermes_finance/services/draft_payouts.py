@@ -248,7 +248,7 @@ def _is_refreshable(session, month, current):
 def _position_items(session, month, *, current):
     from hermes_finance.services.payout_scope import excluded_accounts
 
-    excluded = excluded_accounts(session, month.snapshot_date)
+    excluded = excluded_accounts(session, month.snapshot_date, month.id)
     month_id = month.id
     receipts = [
         r

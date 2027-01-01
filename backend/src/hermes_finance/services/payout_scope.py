@@ -31,32 +31,58 @@ def preserve_closed_scope(session, account, capital, returns):
     )
 
 
-def excluded_accounts(session, as_of):
+def excluded_accounts(session, as_of, reporting_month_id=None):
     """Only both exclusions suppress payouts. Explicit return history takes precedence."""
 
     def read():
         history = {}
-        for row in session.scalars(select(Membership)):
-            covered = history.setdefault(row.account_id, [])
-            if row.effective_from <= as_of and (
-                row.effective_to is None or as_of <= row.effective_to
-            ):
-                covered.append(row.include_in_returns)
-        saved = {
-            row.account_id: row
-            for row in session.scalars(
-                select(PayoutAccountScope)
-                .join(ReportingMonth, ReportingMonth.id == PayoutAccountScope.reporting_month_id)
-                .where(ReportingMonth.snapshot_date == as_of, ReportingMonth.status == "closed")
-            )
-        }
+        for account_id, start, end, enabled in snapshot_read_result(
+            session,
+            "payout_membership",
+            (),
+            lambda: session.execute(
+                select(
+                    Membership.account_id,
+                    Membership.effective_from,
+                    Membership.effective_to,
+                    Membership.include_in_returns,
+                )
+            ).all(),
+        ):
+            if start <= as_of and (end is None or as_of <= end):
+                history.setdefault(account_id, []).append(enabled)
+        scope = PayoutAccountScope
+        saved = snapshot_read_result(
+            session,
+            "payout_saved_scope",
+            (),
+            lambda: {
+                (row.reporting_month_id, row.account_id): (
+                    row.include_in_capital,
+                    row.include_in_returns,
+                )
+                for row in session.execute(
+                    select(
+                        scope.reporting_month_id,
+                        scope.account_id,
+                        scope.include_in_capital,
+                        scope.include_in_returns,
+                    )
+                )
+            },
+        )
         result = set()
-        for account in session.scalars(select(Account)):
-            flags = saved.get(account.id, account)
-            if not flags.include_in_capital and history.get(
-                account.id, [flags.include_in_returns]
-            ) == [False]:
-                result.add(account.id)
+        for aid, capital, returns in snapshot_read_result(
+            session,
+            "payout_accounts",
+            (),
+            lambda: session.execute(
+                select(Account.id, Account.include_in_capital, Account.include_in_returns)
+            ).all(),
+        ):
+            capital, returns = saved.get((reporting_month_id, aid), (capital, returns))
+            if not capital and history.get(aid, [returns]) == [False]:
+                result.add(aid)
         return frozenset(result)
 
-    return snapshot_read_result(session, "payout_exclusions", as_of, read)
+    return snapshot_read_result(session, "payout_exclusions", (reporting_month_id, as_of), read)

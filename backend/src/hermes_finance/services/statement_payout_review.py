@@ -63,6 +63,11 @@ def forecast_view(kind, f, month):
 
 
 def month_forecasts(session, start, accounts):
+    month, forecasts = scoped_month_forecasts(session, start, accounts)
+    return month.snapshot_date if month else None, forecasts
+
+
+def scoped_month_forecasts(session, start, accounts):
     end = start.replace(day=monthrange(start.year, start.month)[1])
     # Compare against the latest available opening snapshot. A first month can
     # have only its own plan; explicitly identify that vintage in the response.
@@ -80,7 +85,7 @@ def month_forecasts(session, start, accounts):
         )
     if month is None:
         return None, []
-    accounts = set(accounts) - excluded_accounts(session, month.snapshot_date)
+    accounts = set(accounts) - excluded_accounts(session, month.snapshot_date, month.id)
     forecasts = []
     for model, kind in ((ExpectedCashFlow, "ecf"), (AppliedProviderPayout, "app")):
         manual = kind == "ecf"
@@ -102,7 +107,7 @@ def month_forecasts(session, start, accounts):
         )
         for f in session.scalars(query):
             forecasts.append(forecast_view(kind, f, month))
-    return month.snapshot_date, forecasts
+    return month, forecasts
 
 
 def accepted_flow(session, provider, row):
@@ -286,8 +291,9 @@ def payout_review(session: Session, preparation, *, target_month: date | None, t
         accounts = {
             r.expected_hermes_account_id for r in rows if r.expected_hermes_account_id is not None
         }
-        stamp, pool = month_forecasts(session, start, accounts)
-        excluded = excluded_accounts(session, stamp or start)
+        month, pool = scoped_month_forecasts(session, start, accounts)
+        stamp = month.snapshot_date if month else None
+        excluded = excluded_accounts(session, stamp or start, month.id if month else None)
         scoped = [r for r in scoped if r.expected_hermes_account_id not in excluded]
         vintages.append({"month": start, "snapshot": stamp})
         settled = settled_forecast_keys(session, pool)

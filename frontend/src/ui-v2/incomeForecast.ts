@@ -3,7 +3,7 @@ import { fromKopecks, rub, toKopecks } from "../lib/money";
 
 export const noDepositSnapshots = "Нет снимков вкладов. Оценка процентов недоступна.";
 export const interestNote =
-  "Проценты с датой входят в выплаты по датам. Оценка по вкладам может включать те же проценты, поэтому суммы показаны отдельно.";
+  "Проценты с датой заменяют оценку по тому же счёту за соответствующий месяц.";
 
 export function hasDepositSnapshots(ladder: CashFlowLadder | null | undefined) {
   const estimates = ladder?.upcoming_30_days.deposit_estimates;
@@ -22,8 +22,7 @@ export function hasDatedInterest(month: Pick<CashFlowLadderMonth, "items">) {
   );
 }
 
-// The server's monthly forecast substitutes the deposit estimate for all dated
-// interest. For the dates series use only calendar events, excluding principal.
+// For the dated series use only calendar events, excluding principal.
 export function datedMonthlyIncome(month: Pick<CashFlowLadderMonth, "items">) {
   return rub(
     fromKopecks(

@@ -144,7 +144,7 @@ def _merged_payout_calendar(
         if month is None:
             raise ReportingMonthNotFoundError(f"reporting month {reporting_month_id} was not found")
         start = from_date or month.snapshot_date
-        excluded = excluded_accounts(session, month.snapshot_date)
+        excluded = excluded_accounts(session, month.snapshot_date, month.id)
         end_exclusive = before_date or _one_year_after(start)
         if current:
             from hermes_finance.services.draft_payouts import latest_closed_id

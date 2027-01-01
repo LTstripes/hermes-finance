@@ -252,7 +252,7 @@ def build_cash_flow_ladder(
 
     # A draft may have a future snapshot. Its rate and balance cannot support
     # an estimate that starts before the observation.
-    deposit_rows = projections(session, month, start)
+    deposit_rows = projections(session, month, start, merged)
 
     events.sort(key=lambda event: (event.expected_date, event.source_kind.value, event.source_id))
     all_events = tuple(events)
@@ -261,7 +261,8 @@ def build_cash_flow_ladder(
         by_month.setdefault((event.expected_date.year, event.expected_date.month), []).append(event)
 
     ladder_months: list[CashFlowLadderMonth] = []
-    for offset in range(12):
+    tail = any(len(row.monthly) > 12 and row.monthly[12] is not None for row in deposit_rows)
+    for offset in range(12 + int(tail)):
         year, month_number = _month_add(start.year, start.month, offset)
         items = tuple(by_month.get((year, month_number), ()))
         amounts = {
@@ -284,6 +285,11 @@ def build_cash_flow_ladder(
             ),
         }
         passive = sum(amounts[key] for key in amounts if key != "redemption_principal")
+        passive += sum(
+            item.expected_net_amount.kopecks
+            for item in items
+            if item.component == "deposit_interest"
+        )
         total = passive + amounts["redemption_principal"]
         ladder_months.append(
             CashFlowLadderMonth(
@@ -296,7 +302,8 @@ def build_cash_flow_ladder(
                 redemption_principal=RubleAmount(amounts["redemption_principal"]),
                 passive_income=RubleAmount(passive),
                 total_cash_flow=RubleAmount(total),
-                is_approximate=bool(deposit_rows) or any(item.is_approximate for item in items),
+                is_approximate=any(row.monthly[offset] is not None for row in deposit_rows)
+                or any(item.is_approximate for item in items),
                 items=items,
             )
         )
@@ -366,7 +373,9 @@ def build_cash_flow_ladder(
             deposit_interest=RubleAmount(
                 sum(row.deposit_interest.kopecks for row in ladder_months)
             ),
-            final_month_items=tuple(by_month.get(_month_add(start.year, start.month, 12), ())),
+            final_month_items=()
+            if tail
+            else tuple(by_month.get(_month_add(start.year, start.month, 12), ())),
             earlier_items=tuple(
                 _event(item) for row in earlier for item in row.items if item.expected_date < start
             ),

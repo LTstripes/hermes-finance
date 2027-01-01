@@ -45,10 +45,10 @@ from hermes_finance.domain.reporting import ReportingMonthStatus
 from hermes_finance.persistence import (
     APP_SETTINGS_ID,
     AppSettings,
+    InvestmentCashFlow,
     ReportingMonth,
 )
-from hermes_finance.services.forecast_deposits import projections
-from hermes_finance.services.passive_income import passive_income_for_months
+from hermes_finance.services.forecast_deposits import dated_interest_months, month_add, projections
 from hermes_finance.services.payout_calendar import (
     INCOMPLETE_PAYOUT_WARNING,
     merged_payout_calendar,
@@ -77,10 +77,8 @@ def forecast_passive_income(
        are skipped early to keep the list small; dividend rows are kept so
        the pure calculator's ignore-branch remains defense in depth.
     3. Use the same term-bounded deposit estimates as the cash flow ladder.
-    4. Load actual net dividends from all closed reporting months ordered
-       by year/month.  For each closed month, call the C02 per-month
-       calculator and take ``breakdown.dividends`` (NOT total) to build
-       :class:`MonthlyPassiveIncome` entries.
+    4. Load actual net dividends from closed months through the observation.
+       Preserve the event date to evaluate historical account membership.
     5. Delegate to the pure domain calculator.
     """
     # 1. Resolve reporting month
@@ -111,32 +109,42 @@ def forecast_passive_income(
 
     # 4. Actual net dividends from closed reporting months
     closed_months = session.execute(
-        select(ReportingMonth.id, ReportingMonth.year, ReportingMonth.month)
-        .where(ReportingMonth.status == ReportingMonthStatus.CLOSED.value)
+        select(
+            ReportingMonth.id,
+            ReportingMonth.year,
+            ReportingMonth.month,
+            ReportingMonth.snapshot_date,
+        )
+        .where(
+            ReportingMonth.status == ReportingMonthStatus.CLOSED.value,
+            ReportingMonth.period_start <= month.period_start,
+            ReportingMonth.snapshot_date <= month.snapshot_date,
+        )
         .order_by(ReportingMonth.year, ReportingMonth.month)
     ).all()
 
-    result_by_month = passive_income_for_months(
-        session, [month_id for month_id, _, _ in closed_months]
-    )
-    dividend_months: list[MonthlyPassiveIncome] = []
-    excluded = excluded_accounts(session, month.snapshot_date)
-    for month_id, year, month in closed_months:
-        result = result_by_month[month_id]
-        dividend_months.append(
-            MonthlyPassiveIncome(
-                year=year,
-                month=month,
-                amount=RubleAmount(
-                    result.breakdown.dividends.kopecks
-                    - sum(
-                        source.amount.kopecks
-                        for source in result.sources
-                        if source.account_id in excluded and source.bucket == "dividends"
-                    )
-                ),
-            )
+    excluded = excluded_accounts(session, month.snapshot_date, month.id)
+    totals = {row.id: 0 for row in closed_months}
+    historical = {row.id: row.snapshot_date for row in closed_months}
+    flow = InvestmentCashFlow
+    for mid, account, day, net in session.execute(
+        select(
+            flow.reporting_month_id, flow.account_id, flow.event_date, flow.net_amount_kopecks
+        ).where(
+            flow.reporting_month_id.in_(totals.keys()),
+            flow.flow_type == "dividend",
+            flow.event_date <= month.snapshot_date,
+            flow.account_id.not_in(excluded),
         )
+    ):
+        if account not in excluded_accounts(
+            session, historical[mid], mid
+        ) and account not in excluded_accounts(session, day, mid):
+            totals[mid] += net
+    dividend_months = [
+        MonthlyPassiveIncome(year=row.year, month=row.month, amount=RubleAmount(totals[row.id]))
+        for row in closed_months
+    ]
 
     # 5. Delegate to pure calculator
     # Settings are optional for this read path. Do not call
@@ -156,4 +164,21 @@ def forecast_passive_income(
     )
     if any(month.actual_attribution_coverage == "unknown" for month in merged_months):
         result = replace(result, warnings=(*result.warnings, INCOMPLETE_PAYOUT_WARNING))
+    # C04 explicitly adds manual interest and snapshot projections. The dated
+    # calendar substitutes matching amounts, so disclose a potential overlap.
+    dated = dated_interest_months(merged_months)
+    start = month.snapshot_date
+    if dated and any(
+        (d.account_id, *month_add(start.year, start.month, n)) in dated
+        for d in deposits
+        for n, value in enumerate(d.monthly)
+        if value is not None
+    ):
+        result = replace(
+            result,
+            warnings=(
+                *result.warnings,
+                "В этом прогнозе проценты с датой и оценка по снимку одного счёта сложены. Возможен двойной учёт.",
+            ),
+        )
     return result

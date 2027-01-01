@@ -28,6 +28,9 @@ export function ForecastCoverage({ data }: { data: AnnualForecast }) {
           {formatMoney(totals.estimated_income)}
         </span>
       )}
+      {totals.deposit_estimate != null && totals.income != null && (
+        <span>Прогноз дохода с процентами · ≈ {formatMoney(totals.income)}</span>
+      )}
       {!!(positions.length || deposits.length) && (
         <details className={styles.earlier}>
           <summary>Что вошло в прогноз</summary>
@@ -50,7 +53,12 @@ export function ForecastCoverage({ data }: { data: AnnualForecast }) {
                   )}`
                 : row.state === "multiple"
                   ? "Не учтён · несколько остатков на одном счёте"
-                  : "Не учтён · договор завершён"}
+                  : ["redeemed", "check_rollover"].includes(row.state) ||
+                      (row.end_date && row.end_date < data.from_date)
+                    ? "Не учтён · договор завершён"
+                    : data.from_date && totals.dated_income != null
+                      ? "Проценты учтены по датам"
+                      : "Оценка недоступна"}
               {row.end_date
                 ? ` · условия до ${formatDate(row.end_date)} включительно`
                 : " · срок не указан"}
