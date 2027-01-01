@@ -1789,14 +1789,11 @@ already saved XML for a closed month and confirm the evidence. A price gap
 leaves the reminder unavailable. No new evidence is required to import or
 close a month. The comparison changes neither holdings nor investment results.
 
-The recommended portfolio JSON is a full-history financial review in format `3.30.0`
-(`3.31.0` with a selected benchmark),
-served by `GET /api/export/ai-financial-review/json`. Both variants include all
-accounts, active instruments and archived cards with an ISIN or saved references. The
-default keeps the same financial totals, dates, units and coverage,
-without the FIFO purchase rows. Select «Включить историю покупок» for the same
-report with FIFO details. Compactness does not guarantee that the file fits any
-model's context. The option changes presentation, not financial calculations.
+The financial report uses format `3.32.0` or `3.33.0` with a selected benchmark.
+Use «Ежемесячный анализ» for an overview and «Подробная сверка» for FIFO lots
+and the detailed reference. Both use the same financial calculations. The
+separate financial JSON endpoint remains available when the diary is absent.
+Report size depends on the history and may exceed a model's context.
 Its optional `instrument_reference_data` section reuses saved reference cards
 for instruments found in the report's historical position snapshots, including
 sold instruments. It carries provider observation and save dates separately

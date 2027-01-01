@@ -16242,7 +16242,7 @@ Read-only `GET /api/export/ai-spending-review/period` returns `first`, `last`
 and the distinct count `months` across uploads and report expenses. An empty
 history has null endpoints and zero months.
 
-[Spending schema 1.4.0](schemas/ai_spending_review.v1_4.schema.json) uses RUB decimal
+The standalone [spending schema 1.4.0](schemas/ai_spending_review.v1_4.schema.json) uses RUB decimal
 strings and an offset-aware `generated_at`. Each `statement_coverage` item describes
 one uploaded bank account with its own date intervals and completeness. Sber PDF
 credits are grouped by kind in `statement_income`. Compare them with monthly
@@ -16306,7 +16306,7 @@ rates across accounts. Missing positions or partial coverage cannot prove no act
 For the same export_pair_id, resolve analysis.spending_month against the
 spending file's months[].month. Only identical shared fields may be omitted.
 Mortgage and financial evidence stay with the financial report. Spending
-1.5 uses analysis.accounts for periods and gaps. It also retains separate
+[1.5](schemas/ai_spending_review.v1_5.schema.json) uses analysis.accounts for periods and gaps. It also retains separate
 statement_coverage bounds when the bank's dates cannot be recovered there.
 The presence of a manual file, accepted contributions and reporting rows
 are separate facts. Use category_ref within this pair only. Counts and
@@ -16478,9 +16478,9 @@ Existing 3.20 and 3.21 files retain their original price-source enum.
 ### Financial review composition and consumer constraints
 
 **Current generation** uses `GET /api/export/ai-financial-review/json` for
-the ordinary read-only `3.30.0` download. With a selected [index comparison](#c7-single-account-comparison),
+the read-only `3.32.0` financial download. With a selected [index comparison](#c7-single-account-comparison),
 POST to the same route with the same input and `revision`. This emits
-[`3.31.0`](schemas/ai_financial_review.v3_31.schema.json) with
+[`3.33.0`](schemas/ai_financial_review.v3_33.schema.json) with
 `sections.returns_summary.data.benchmark` containing the same backend comparison
 and a file-local `account_ref`. The report excludes raw CSV, revision, database
 and source account IDs. Recompute in the report snapshot and return 409 when
@@ -16530,7 +16530,10 @@ No migration, provider refresh, cloud upload, LLM call or persisted export is ad
 
 **Schema name:** `hermes.finance.ai_financial_review`
 
-**Ordinary download schema** [`3.30.0`](schemas/ai_financial_review.v3_30.schema.json).
+**Current financial schema** [3.32.0](schemas/ai_financial_review.v3_32.schema.json)
+uses [the shared contract](schemas/ai_financial_review.v3_32_33.common.schema.json).
+Saved [3.30.0](schemas/ai_financial_review.v3_30.schema.json) and
+[3.31.0](schemas/ai_financial_review.v3_31.schema.json) keep the previous contract.
 Saved [3.26.0](schemas/ai_financial_review.v3_26.schema.json) and
 [3.27.0](schemas/ai_financial_review.v3_27.schema.json) predate the annual document checks.
 Saved [3.24.0](schemas/ai_financial_review.v3_24.schema.json) and
