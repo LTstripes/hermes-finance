@@ -119,6 +119,15 @@ def _frozen_ladder(ladder) -> FrozenLadder:
                 coupon_kopecks=item.coupon.kopecks,
                 dividend_kopecks=item.dividend.kopecks,
                 deposit_interest_kopecks=item.deposit_interest.kopecks,
+                dated_interest_kopecks=sum(amounts)
+                if (
+                    amounts := [
+                        event.expected_net_amount.kopecks
+                        for event in item.items
+                        if event.component == "deposit_interest"
+                    ]
+                )
+                else None,
                 other_capital_income_kopecks=item.other_capital_income.kopecks,
                 redemption_principal_kopecks=item.redemption_principal.kopecks,
                 passive_income_kopecks=item.passive_income.kopecks,
@@ -440,6 +449,11 @@ def materialize_frozen_base(
             "coupon_kopecks": item.coupon_kopecks,
             "dividend_kopecks": item.dividend_kopecks,
             "deposit_interest_kopecks": item.deposit_interest_kopecks,
+            **(
+                {"dated_interest_kopecks": item.dated_interest_kopecks}
+                if item.dated_interest_kopecks is not None
+                else {}
+            ),
             "other_capital_income_kopecks": item.other_capital_income_kopecks,
             "redemption_principal_kopecks": item.redemption_principal_kopecks,
             "is_approximate": item.is_approximate,

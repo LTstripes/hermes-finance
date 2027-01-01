@@ -117,6 +117,7 @@ class FrozenLadderMonth:
     passive_income_kopecks: int
     total_cash_flow_kopecks: int
     is_approximate: bool
+    dated_interest_kopecks: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

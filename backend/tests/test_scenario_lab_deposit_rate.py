@@ -687,7 +687,21 @@ def test_dated_interest_is_preserved_alongside_the_scenario_estimate(session):
         session, month.id, {"deposit_rate_assumption": {**RATE_ALL, "all_eligible_deposits": True}}
     )
     for case, monthly in ((result.base, 60_000), (result.stressed, 120_000)):
-        assert case["cash_flow_ladder"]["months"][0]["passive_income_kopecks"] == monthly + 2_000
+        first, *rest = case["cash_flow_ladder"]["months"]
+        assert first["deposit_interest_kopecks"] == monthly
+        assert first["dated_interest_kopecks"] == 2000 and first["dated_interest"] == "20.00"
+        assert all("dated_interest_kopecks" not in item for item in rest)
+        assert first["passive_income_kopecks"] == monthly + 2_000
+        assert first["passive_income_kopecks"] == sum(
+            first[field + "_kopecks"]
+            for field in (
+                "coupon",
+                "dividend",
+                "other_capital_income",
+                "deposit_interest",
+                "dated_interest",
+            )
+        )
         assert case["forecast_passive_income"]["annual_total_kopecks"] == monthly * 12 + 2_000
 
 

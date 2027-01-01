@@ -1240,6 +1240,14 @@ def _project_ladder(ladder: Any, *, deposit_monthly: int | None) -> list[dict]:
                 "dividend": _money_api(dividend),
                 "deposit_interest_kopecks": deposit_kopecks,
                 "deposit_interest": _money_api(deposit_kopecks),
+                **(
+                    {
+                        "dated_interest_kopecks": month.dated_interest_kopecks,
+                        "dated_interest": _money_api(month.dated_interest_kopecks),
+                    }
+                    if month.dated_interest_kopecks is not None
+                    else {}
+                ),
                 "other_capital_income_kopecks": other,
                 "other_capital_income": _money_api(other),
                 "redemption_principal_kopecks": redemption,
@@ -1374,6 +1382,11 @@ def _ladder_fingerprint_dict(ladder_dict: dict) -> dict:
                 "coupon_kopecks": month["coupon_kopecks"],
                 "dividend_kopecks": month["dividend_kopecks"],
                 "deposit_interest_kopecks": month["deposit_interest_kopecks"],
+                **(
+                    {"dated_interest_kopecks": month["dated_interest_kopecks"]}
+                    if "dated_interest_kopecks" in month
+                    else {}
+                ),
                 "other_capital_income_kopecks": month["other_capital_income_kopecks"],
                 "redemption_principal_kopecks": month["redemption_principal_kopecks"],
                 "passive_income_kopecks": month["passive_income_kopecks"],
