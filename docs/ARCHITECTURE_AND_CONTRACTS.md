@@ -328,11 +328,21 @@ The Sber adapter accepts original unencrypted ruble payment-account PDFs with a 
 layer whose period intersects the selected month. It validates page sequence, row pairs,
 operation dates, each running balance, credits, debits and opening/closing balances.
 Failures return `sber_format`, `sber_balance` or `sber_period` with page and operation
-positions when available. No partial bank replacement is allowed. A successful import
+positions when available. Individual rows cannot be skipped. A successful import
 replaces only this source, local account key and exact statement period. The account
 key contains a digest and last four digits. The occurrence fingerprint uses the bank,
 account key, operation day and time, authorization code, signed amount and normalized
-description. Retain both operation and processing dates. The PDF is transient.
+description. Retain both operation and processing dates. The complete PDF is transient
+except for the explicitly accepted discrepancy below.
+
+Migration `0092_statement_partial` retains the original local Sber PDF and the
+closing discrepancy on explicit acceptance. Require consecutive ledger pages,
+one statement scope, both turnover controls, the opening balance and every row
+balance. A final numbered signature notice is valid only in the known format.
+A mismatch isolated to the printed closing amount requires a second decision.
+Keep disputed days partial until a verified replacement covers them. Include
+the discrepancy in the approval receipt. Never manufacture a balancing operation,
+infer missing income or update a CLOSED report through a diary replacement.
 For a multi-month original, verify the complete ledger before partitioning by
 operation month. Require contiguous months in reverse ledger order. The selected
 period is the intersection with the calendar month. Derive its opening and
@@ -370,8 +380,12 @@ a spending criterion: ordinary debits without a card are purchases.
 Replenishments require refund/not-spending
 confirmation. Foreign currencies remain exceptions without conversion and cannot
 be included by a rule. Cash withdrawal cannot be classified as spending. Status
-`В обработке` is included for otherwise included spending, counted separately;
-unknown statuses stay exceptions. MCC never overrides bank category.
+`В обработке` is counted separately on eligible purchases. The owner can
+accept, exclude or defer each occurrence in preview or in the saved diary.
+Only accepted pending contributions may enter the approved expense basis.
+Preserve the original status. On replacement retain decisions on unambiguous
+identities, including exclusions on settlement. Recheck changed multiplicities,
+amounts and unsupported statuses. MCC never overrides bank category.
 An old expense decision conflicting with a newly technical bank class remains
 visible as `technical_decision_conflict` and cannot include a technical row.
 
@@ -455,7 +469,7 @@ exceptions, coverage, cash-flow income, saving allocations and balances.
 Unique manual plus unmatched bank plus confirmed payments equals the known
 diary subtotal. Refunds already have a negative sign. A missing upload has
 no diary total. A loaded empty month may have zero. Partial statement periods
-are eligible, unresolved questions or processing payments remain provisional.
+are eligible. Unresolved questions and undecided processing payments remain provisional.
 
 `POST /api/spending/close/{month_id}` requires the matching preview token
 and `basis=diary|manual` under the DRAFT writer reservation. A stale choice
@@ -622,6 +636,46 @@ API operation DTOs use an allowlist without account/card/raw CSV. Those values
 stay in the local DB; no diary data is added to export/AI bundles. Public fixtures
 are synthetic. Diary downgrade refuses populated data. No UI, bank ledger,
 deposit writer or capital bridge is introduced by T1.
+
+<a id="c2-month-intake"></a>
+#### Monthly intake and evidence (#1507, #1609, #1611, #1613, #1614)
+
+- `POST /api/months/{id}/intake/preview` reads one snapshot with no financial
+  writes. Use bare filenames. The browser selects top-level PDF, CSV, XML and MD
+  files, at most 64 files and 64 MiB total with existing per-file limits.
+  Scope conflicts and invalid originals are isolated. The revision covers the
+  originals and saved state. Rescan after writes. Only the active tab carries
+  the selected files. Each writer validates its own fresh preview. Diary, report,
+  financial Apply and return readiness are separate.
+- `0091_saving_renewals` retains the previous terms and dated successor on the
+  account chain. `/api/owner-reference/renewals/{id}` reads, previews and
+  applies confirmed DRAFT evidence. Use booked Alfa rows from this and the prior
+  month. Bind by source occurrence, booking date, account and contract evidence.
+  A transit amount alone cannot identify a contract. Reject conflicting contracts
+  and reuse. Flag changed evidence. Revisions preserve prior records. New principal
+  equals reused principal plus reinvested interest plus other savings plus fresh
+  funding when known. The remaining balance equals returned principal plus interest
+  less the reused amounts and withdrawal. Bound unknown components by available
+  funds, preserve unknowns and never generate income, deposits or contributions.
+- `0093_net_receipts` permits both payroll components to be NULL together on
+  positive salary and bonus receipts. Only the known net enters cash flow.
+  Preserve incomplete payroll bases in summaries and exports. Monthly JSON uses
+  version 1.5 for unknown payroll components or unknown computed tax and 1.4
+  otherwise. `POST /api/incomes/{id}/payslip` checks DRAFT, identity, type, date,
+  name and expected net under the writer reservation. Require gross less tax to
+  equal net exactly. The existing receipt is enriched once. Explicit Alfa payroll
+  labels and Sber bank codes are evidence for comparison only. Ignore expense
+  category overrides when reading bank purpose.
+- Broker package preview and apply under `/api/months/{id}/broker-sources`
+  recheck original XML and PDF identities, account scope, dates and actual payout
+  multiplicity. Show XML and PDF endpoint discrepancies independently. XML remains
+  the source for booked quantities. Keep pending trades out of realised money.
+  Resume base receipts per account, then confirm new registration links and money
+  evidence together. An incomplete or conflicting source cannot authorise a link.
+  Accepted analytical projections never replace original financial evidence.
+- Follow-ups are recomputed from the prior period, the merged payout calendar,
+  bank evidence, trades and current contract links. Date and amount matches alone
+  are suggestions. Reminders have no financial effect and create no recurring rules.
 
 <a id="c2-master_spec-295-9-модель-данных"></a>
 #### 9. Модель данных

@@ -29,7 +29,7 @@ const states = { pending: "К учёту", accepted: "Учтено", declined: "
 function Account({ row }: { row: PackageAccount }) {
   const conflicts = row.position_checks?.filter((p) => p.mismatch).length ?? 0;
   return (
-    <div className={styles.workflowResult}>
+    <article className={styles.workflowResult}>
       <h4>
         {row.account_name} · {row.source_account}
       </h4>
@@ -120,10 +120,10 @@ function Account({ row }: { row: PackageAccount }) {
         </div>
       )}
       <p className={styles.note}>
-        Доходность счёта за период по методу Модифицированного Дитца — {statuses[row.return_status]}
+        Доходность счёта за период по методу модифицированного Дитца — {statuses[row.return_status]}
         .
       </p>
-    </div>
+    </article>
   );
 }
 
@@ -193,6 +193,7 @@ export function BrokerPackageReview({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const active = useRef(false);
+  const choose = useRef<HTMLInputElement>(null);
   const generation = useRef(0);
   const source = useRef({ monthId, xmlFiles, pdf });
   const files = picked ?? (pdf ? [...xmlFiles, pdf] : xmlFiles);
@@ -313,25 +314,35 @@ export function BrokerPackageReview({
             {review ? "Перечитать сверку" : "Сверить XML и PDF вместе"}
           </Button>
         )}
-        <label className={styles.note}>
-          Исходные документы для сверки{" "}
-          <input
-            type="file"
-            multiple
-            accept=".xml,.pdf"
-            disabled={blocked}
-            onChange={(event) => {
-              const selected = Array.from(event.currentTarget.files ?? []);
-              if (!selected.length) return;
-              setPicked(selected);
-              setReview(null);
-              setAccepted(false);
-              setLinks(false);
-              setError("");
-              setNotice("");
-            }}
-          />
-        </label>
+        <Button
+          type="button"
+          size="sm"
+          variant="secondary"
+          disabled={blocked}
+          onClick={() => choose.current?.click()}
+        >
+          {complete ? "Выбрать другие оригиналы" : "Выбрать XML и PDF"}
+        </Button>
+        <input
+          aria-label="Исходные документы для сверки"
+          hidden
+          ref={choose}
+          type="file"
+          multiple
+          accept=".xml,.pdf"
+          disabled={blocked}
+          onChange={(event) => {
+            const selected = Array.from(event.currentTarget.files ?? []);
+            event.currentTarget.value = "";
+            if (!selected.length) return;
+            setPicked(selected);
+            setReview(null);
+            setAccepted(false);
+            setLinks(false);
+            setError("");
+            setNotice("");
+          }}
+        />
       </div>
       {complete && (
         <p className={styles.note}>

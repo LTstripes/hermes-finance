@@ -113,7 +113,7 @@ function oldTerms(t: Terms) {
     .filter(Boolean)
     .join(" · ");
 }
-function legLabel(leg: Leg) {
+function legLabel(leg: Leg, alternatives: Leg[] = []) {
   return [
     formatDate(leg.booked),
     formatMoney(leg.amount),
@@ -121,7 +121,19 @@ function legLabel(leg: Leg) {
     leg.contract_hint ? "договор ··" + leg.contract_hint : "",
     leg.started ? "от " + formatDate(leg.started) : "",
     leg.maturity ? "до " + formatDate(leg.maturity) : "",
-    "метка " + leg.key.slice(0, 6),
+
+    alternatives.some(
+      (other) =>
+        other.key !== leg.key &&
+        other.suffix === leg.suffix &&
+        other.booked === leg.booked &&
+        other.amount === leg.amount &&
+        other.contract_hint === leg.contract_hint &&
+        other.started === leg.started &&
+        other.ordinal === leg.ordinal,
+    )
+      ? "метка " + leg.key.slice(0, 6)
+      : "",
     leg.occurrences > 1 ? `строка ${leg.ordinal} из ${leg.occurrences}` : "",
   ]
     .filter(Boolean)
@@ -365,7 +377,7 @@ function Fields({ data, d, set }: { data: Report; d: Draft; set: (patch: Draft) 
           )}
           {options.map((l) => (
             <option key={l.key} value={l.key}>
-              {legLabel(l)}
+              {legLabel(l, options)}
             </option>
           ))}
         </select>
@@ -400,6 +412,12 @@ function Fields({ data, d, set }: { data: Report; d: Draft; set: (patch: Draft) 
         </label>
         {accountChoice(false)}
       </div>
+      {previous && !fixed && !target && (
+        <p>
+          Выбери отдельный счёт для нового банковского номера. Если его ещё нет в списке, добавь в
+          справочник счетов.
+        </p>
+      )}
       {prior && oldTerms(prior) && <p>Прежние условия · {oldTerms(prior)}</p>}
       {!prior && previous?.last_closed && (
         <p>

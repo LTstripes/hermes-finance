@@ -378,9 +378,13 @@ def _plan(p, report):
                 and old_reference["contract"] != interest["contract"]
                 or interest["contract"] == new_reference
                 or any(
-                    prior["legs"].get("opening", {}).get("contract") == interest["contract"]
-                    and (not parent or prior["id"] != parent["id"])
+                    prior["legs"].get("interest", {}).get("contract") == interest["contract"]
+                    or (
+                        prior["legs"].get("opening", {}).get("contract") == interest["contract"]
+                        and (not parent or prior["id"] != parent["id"])
+                    )
                     for prior in history
+                    if prior["id"] != p.revises_id
                 )
             ):
                 raise ValueError("Выплата относится к другому договору.")
@@ -390,7 +394,12 @@ def _plan(p, report):
         if prior["id"] == p.revises_id:
             continue
         if (
-            new_reference and prior["legs"].get("opening", {}).get("contract") == new_reference
+            new_reference
+            and new_reference
+            in {
+                prior["legs"].get("opening", {}).get("contract"),
+                prior["legs"].get("interest", {}).get("contract"),
+            }
         ) or (
             " ".join(prior["reference"].casefold().split())
             == " ".join(p.reference.casefold().split())

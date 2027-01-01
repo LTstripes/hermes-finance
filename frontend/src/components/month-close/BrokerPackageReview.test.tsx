@@ -129,7 +129,8 @@ it("resumes with original files and clears consent if a same-named file changes"
     }),
   );
   const view = render(<BrokerPackageReview {...props} xmlFiles={[]} pdf={null} />);
-  expect(screen.queryByRole("button")).toBeNull();
+  expect(screen.getByRole("button")).toHaveTextContent("Выбрать XML и PDF");
+  expect(request).not.toHaveBeenCalled();
   fireEvent.change(screen.getByLabelText("Исходные документы для сверки"), {
     target: { files: [props.pdf, ...props.xmlFiles] },
   });

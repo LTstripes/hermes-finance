@@ -193,6 +193,29 @@ def test_new_savings_number_requires_a_different_account(env):
     assert client.post(url + "/preview", json=same).status_code == 422
 
 
+def test_unrelated_chains_cannot_claim_different_payments_of_one_old_contract(env):
+    client, db, url, (_, b, _, _) = env
+    with db.session_factory() as s:
+        _bank(s, extra=(_credit("29.04.2030", "5.76", PAYOUT),))
+    _apply(client, url, _linked(client, url))
+    other = next(
+        r
+        for r in client.get(url).json()["legs"]
+        if r["kind"] == "deposit_interest" and not r["reserved_by"]
+    )
+    conflict = _form(
+        client,
+        url,
+        previous_id=b,
+        target_id=b,
+        opened="2030-05-27",
+        returned_on="2030-05-27",
+        reference="B",
+        interest_key=other["key"],
+    )
+    assert client.post(url + "/preview", json=conflict).status_code == 422
+
+
 def test_cannot_assign_other_chain_interest(env):
     cl, db, url, (a, b, _, _) = env
     with db.session_factory() as s:

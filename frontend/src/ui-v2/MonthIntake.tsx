@@ -389,6 +389,7 @@ export function MonthIntake({ id, month, closed }: { id: number; month: string; 
     setError("");
     setData(null);
     setBusy(true);
+    set(null);
     setFiles(next);
     setNotice("");
     const body = new FormData();
