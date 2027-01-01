@@ -11,8 +11,7 @@ from hermes_finance.settings import Settings
 config = context.config
 
 if config.config_file_name is not None:
-    # In-process upgrades must not silence existing application diagnostics.
-    fileConfig(config.config_file_name, disable_existing_loggers=False)
+    fileConfig(config.config_file_name)
 
 target_metadata = Base.metadata
 
