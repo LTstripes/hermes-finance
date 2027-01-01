@@ -6,6 +6,9 @@ from decimal import Decimal
 from types import SimpleNamespace as Obj
 
 import pytest
+from test_statement_import_mybroker import ACCOUNT
+from test_statement_import_mybroker import database as database
+from test_statement_settlement_service import FEB, _pair
 
 from hermes_finance.services import statement_endpoints as endpoints
 
@@ -145,6 +148,92 @@ def test_account_total_excludes_analytical_adjustments_and_requires_all_controls
         {"repo_legs": 1},
     ]:
         assert not exact(i=interval | {"reconciliation": interval["reconciliation"] | invalid})
+
+
+def test_account_close_never_uses_settlement_to_waive_another_difference():
+    report, interval = _proof()
+    interval["reason_codes"].append("source_control_mismatch")
+    interval["reconciliation"]["pdf_pnl_delta_kopecks"] = "25"
+
+    def covers(delta):
+        return endpoints._controlled_total(
+            report, interval, "1", {"B": (Decimal(2), 2000)}, 200, settlement_pnl=delta
+        )
+
+    assert covers("25")
+    assert not covers(None) and not covers("24")
+    interval["reason_codes"].append("unclassified_money")
+    assert not covers("25")
+    interval["reason_codes"].pop()
+    for key in ("cash_delta_kopecks", "pdf_closing_delta_kopecks"):
+        interval["reconciliation"][key] = "1"
+        assert not covers("25")
+        interval["reconciliation"][key] = "0"
+    report["positions"][0][3] -= 1
+    assert not covers("25")
+
+
+@pytest.mark.parametrize("fault", [None, "unexplained_penny", "delivery", "wrong_proof"])
+def test_settled_account_total_uses_the_same_current_pair_only(database, monkeypatch, fault):
+    from hermes_finance.persistence import PositionSnapshot
+    from hermes_finance.services import bond_valuation, statement_settlement
+    from hermes_finance.services.source_monthly_returns import (
+        _source_read_inputs,
+        source_read_snapshot,
+    )
+    from hermes_finance.services.source_native import NATIVE_SOURCE
+
+    _pair(database, monkeypatch, bond=True, fault=fault)
+    with database.session_factory() as session, source_read_snapshot(session):
+        inputs, _ = _source_read_inputs(session, ACCOUNT)
+        (doc,) = (v["document"] for r, v, _ in inputs if r.covered_to == FEB)
+        source = Obj(id=5, document_sha256=doc["document_sha256"])
+        month = Obj(id=4, period_start=FEB.replace(day=1), snapshot_date=FEB)
+        row = Obj(
+            id=1,
+            account_id=1,
+            instrument_id=1,
+            source_import_id=5,
+            price_source=NATIVE_SOURCE,
+            price_carry_reason=None,
+            quantity=Decimal(12),
+            market_value_kopecks=138000,
+            bond_nkd_basis="unknown",
+            market_price_per_unit_kopecks=None,
+            accrued_interest_kopecks=None,
+        )
+        # Supply only the closed snapshot readback. Both statement proofs, the
+        # account link, Money and the deliveries come from the synthetic DB.
+        scalars = session.scalars
+
+        def select_rows(query):
+            return (
+                [row]
+                if query.column_descriptions[0]["entity"] is PositionSnapshot
+                else scalars(query)
+            )
+
+        monkeypatch.setattr(session, "scalars", select_rows)
+        monkeypatch.setattr(endpoints, "_source", lambda *args: (source, doc))
+        monkeypatch.setattr(endpoints, "position_value", lambda *args: (None, "bond_basis_unknown"))
+        monkeypatch.setattr(
+            bond_valuation,
+            "bond_price_basis",
+            lambda *a, **kw: {"reason_codes": ["bond_valuation_basis_unknown"]},
+        )
+        if fault == "wrong_proof":
+            proof = statement_settlement.settlement_evidence
+            monkeypatch.setattr(
+                statement_settlement,
+                "settlement_evidence",
+                lambda *args: proof(*args) | {"evidence_digest": "a" * 64},
+            )
+        assert endpoints.account_total_covers(session, row, month, "bond_basis_unknown") is (
+            fault is None
+        )
+        assert not endpoints.account_total_covers(session, row, month, "quote_conflict")
+        assert row.bond_nkd_basis == "unknown"
+        assert row.market_price_per_unit_kopecks is row.accrued_interest_kopecks is None
 
 
 def test_opening_requires_unique_account_link_and_alias(monkeypatch):

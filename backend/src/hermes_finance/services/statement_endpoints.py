@@ -17,7 +17,7 @@ from hermes_finance.persistence import (
 from hermes_finance.services import broker_month_journal as journal
 from hermes_finance.services.flow_values import position_value, statement_confirmed
 from hermes_finance.services.source_native import NATIVE_SOURCE
-from hermes_finance.statement_import.mybroker import MyBrokerError
+from hermes_finance.statement_import.mybroker import MyBrokerError, digest
 
 _INVALID = (KeyError, TypeError, ArithmeticError, ValueError, AttributeError, MyBrokerError)
 
@@ -171,16 +171,21 @@ def confirms_opening(session, month, account_id, rows, balances, values):
         return False
 
 
-def _controlled_total(report, interval, account, expected, cash):
+def _controlled_total(report, interval, account, expected, cash, *, settlement_pnl=None):
     """Check every holding and the independently reported account close. Never use adjusted P&L."""
     controls = interval["reconciliation"]
+    allowed = {"source_sections_not_financially_accepted"}
+    if controls.get("pdf_pnl_delta_kopecks") not in (None, "0"):
+        if controls["pdf_pnl_delta_kopecks"] != settlement_pnl:
+            return False
+        allowed.add("source_control_mismatch")
     if (
         report["issues"]
         or report["instrument_issues"]
         or interval["unresolved_movements"]
         or interval["source_account"] != account
         or interval["period_kind"] != "monthly"
-        or set(interval["reason_codes"]) - {"source_sections_not_financially_accepted"}
+        or set(interval["reason_codes"]) - allowed
         or controls["repo_legs"] != 0
         or controls["cash_delta_kopecks"] != "0"
         or controls["pdf_closing_delta_kopecks"] != "0"
@@ -202,6 +207,34 @@ def _controlled_total(report, interval, account, expected, cash):
     )
 
 
+def _settlement_pnl(session, month, plan, reports):
+    """Only the settled close agrees independently. Never select the prior valuation here."""
+    from hermes_finance.services.portfolio_dietz import _Incomplete
+    from hermes_finance.services.source_investment_proofs import _evidence_digest
+    from hermes_finance.services.statement_settlement import settlement_evidence
+
+    start = month.period_start - timedelta(days=1)
+    adjacent = [
+        p
+        for _, p in reports
+        if p["source_account"] == plan["source_account"]
+        and p["native_account"] == plan["native_account"]
+        and p["covered_from"] == str(start.replace(day=1))
+        and p["covered_to"] == str(start)
+    ]
+    if len(adjacent) != 1:
+        return None
+    try:
+        evidence = settlement_evidence(session, plan["native_account"], start, month.snapshot_date)
+    except _Incomplete:
+        return None
+    if evidence["evidence_digest"] != digest(
+        [_evidence_digest(adjacent[0]), _evidence_digest(plan)]
+    ):
+        return None
+    return evidence["pnl_delta_kopecks"]
+
+
 def _confirmed_account(session, month, account_id):
     from hermes_finance.services import source_investment_proofs as proofs
     from hermes_finance.services.bond_valuation import bond_price_basis
@@ -212,9 +245,10 @@ def _confirmed_account(session, month, account_id):
         return False
     source, doc = confirmed
     account = doc["filename_account"]
+    reports = list(proofs._report_rows(session, account))
     ((raw, plan),) = [
         (r, p)
-        for r, p in proofs._report_rows(session, account)
+        for r, p in reports
         if p["covered_from"] == doc["covered_from"] and p["covered_to"] == doc["covered_to"]
     ]
     if (
@@ -271,12 +305,22 @@ def _confirmed_account(session, month, account_id):
         expected[isin] = p.quantity, p.market_value_kopecks
     if len(expected) != len(doc["positions"]):
         return False
+    interval = current["interval"]
+    settlement_pnl = None
+    if "source_control_mismatch" in interval["reason_codes"]:
+        if (
+            interval["reconciliation"]["pdf_closing_delta_kopecks"] != "0"
+            or current["pdf_sha256"] != plan["report"]["sha256"]
+        ):
+            return False
+        settlement_pnl = _settlement_pnl(session, month, plan, reports)
     return _controlled_total(
         plan["report"],
-        current["interval"],
+        interval,
         account,
         expected,
         _minor(doc["rub_money"][0]["ending_amount"]),
+        settlement_pnl=settlement_pnl,
     )
 
 
