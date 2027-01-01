@@ -72,6 +72,7 @@ from hermes_finance.services.properties import (
     list_property_snapshots,
     mortgage_coverage,
     property_equity,
+    property_issues,
     total_mortgage_balance,
     total_property_value,
 )
@@ -794,28 +795,8 @@ def assemble_ai_analysis_bundle(
         "Cash-flow-adjusted investment return is unavailable; market value change must not be interpreted as investment return.",
     )
 
-    # PropertySnapshot has no persisted identity beyond its display name.  A
-    # repeated normalized name therefore cannot be deterministically deduped
-    # by the export layer.  Keep the rows available to the canonical report,
-    # but gate every affected aggregate rather than presenting a sum as exact.
-    property_quality_by_month: dict[int, set[str]] = {}
-    for month_id, rows in properties_by_month.items():
-        names = [row.name.strip().casefold() for row in rows]
-        if len(names) != len(set(names)):
-            property_quality_by_month.setdefault(month_id, set()).add(DUPLICATE_PROPERTY_SNAPSHOT)
-
+    property_quality_by_month = property_issues(properties_by_month, ordered_months)
     property_quality_codes: set[str] = set()
-    previous_property_equity: int | None = None
-    for month in ordered_months:
-        rows = properties_by_month.get(month.id, [])
-        if not rows:
-            continue
-        month_equity = property_equity(session, month.id).kopecks
-        if previous_property_equity and month_equity == previous_property_equity * 2:
-            property_quality_by_month.setdefault(month.id, set()).add(
-                PROPERTY_EQUITY_SUSPICIOUS_JUMP
-            )
-        previous_property_equity = month_equity
 
     for month_reasons in property_quality_by_month.values():
         property_quality_codes.update(month_reasons)

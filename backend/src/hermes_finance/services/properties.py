@@ -1,3 +1,4 @@
+from collections import defaultdict
 from decimal import Decimal
 
 from sqlalchemy import func, select
@@ -104,6 +105,92 @@ def mortgage_coverage(
         Decimal(liquid_capital_net.kopecks) / Decimal(mortgage.kopecks) * Decimal(100)
     ).quantize(Decimal("0.01"), rounding=FINANCIAL_ROUNDING)
     return percentage, gap
+
+
+def property_issues(rows_by_month, ordered_months):
+    """A repeated name cannot be deduplicated. A doubling needs owner verification."""
+    issues = defaultdict(set)
+    previous = None
+    for month in ordered_months:
+        rows = rows_by_month.get(month.id, ())
+        if not rows:
+            continue
+        names = {row.name.strip().casefold() for row in rows}
+        if len(names) < len(rows):
+            issues[month.id].add("duplicate_property_snapshot")
+        equity = sum(row.estimated_value_kopecks - row.mortgage_balance_kopecks for row in rows)
+        if previous and equity == previous * 2:
+            issues[month.id].add("property_equity_suspicious_jump")
+        previous = equity
+    return dict(issues)
+
+
+def mortgage_overlap(debts, month_id, balance):
+    return bool(
+        balance
+        and any(
+            debt.reporting_month_id == month_id
+            and debt.debt_type == "other"
+            and debt.include_in_liquid_capital
+            and debt.current_balance_kopecks > 0
+            for debt in debts
+        )
+    )
+
+
+def total_net_worth(liquid, equity):
+    return RubleAmount(liquid.kopecks + equity.kopecks)
+
+
+def housing_scenarios(session, month, liquid, *, partial=False, inputs=None, coverage=None):
+    """Two independent, read-only scenarios on a single snapshot, never a bank quote."""
+    from hermes_finance.services.debts import list_debts
+    from hermes_finance.services.reporting_months import list_reporting_months
+
+    rows = defaultdict(list)
+    for item in inputs.properties if inputs is not None else list_property_snapshots(session):
+        rows[item.reporting_month_id].append(item)
+    months = inputs.months if inputs is not None else list_reporting_months(session)
+    problems = property_issues(rows, sorted(months, key=lambda m: (m.year, m.month))).get(
+        month.id, set()
+    )
+    known = bool(rows.get(month.id)) and "duplicate_property_snapshot" not in problems
+    debt = total_mortgage_balance(session, month.id) if known else None
+    overlap = known and mortgage_overlap(
+        inputs.debts if inputs is not None else list_debts(session), month.id, debt.kopecks
+    )
+    if not rows.get(month.id):
+        problems.add("property_snapshot_missing")
+    if overlap:
+        problems.add("mortgage_debt_overlap_unverified")
+    if liquid is None:
+        problems.add("capital_unavailable")
+    elif partial:
+        problems.add("capital_partial")
+    eligible = known and not overlap and liquid is not None
+    if eligible:
+        pct, gap = (
+            coverage if coverage is not None else mortgage_coverage(session, month.id, liquid)
+        )
+    else:
+        pct, gap = None, None
+    sale_known = known and "property_equity_suspicious_jump" not in problems
+    price = total_property_value(session, month.id) if sale_known else None
+    equity = property_equity(session, month.id) if sale_known else None
+    net = total_net_worth(liquid, equity) if eligible and sale_known and not partial else None
+    return {
+        "as_of": month.snapshot_date.isoformat(),
+        "unit": "RUB",
+        "status": "unavailable" if gap is None else "partial" if partial else "available",
+        "reason_codes": sorted(problems),
+        "liquid_capital_net": liquid.to_api() if liquid is not None else None,
+        "mortgage_balance": debt.to_api() if debt is not None else None,
+        "coverage_pct": str(pct) if pct is not None else None,
+        "amount": gap.to_api() if gap is not None else None,
+        "estimated_value": price.to_api() if price is not None else None,
+        "property_equity": equity.to_api() if equity is not None else None,
+        "total_net_worth": net.to_api() if net is not None else None,
+    }
 
 
 def _record_balance(session, snapshot, observed_on):

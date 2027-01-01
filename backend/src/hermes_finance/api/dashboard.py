@@ -794,22 +794,50 @@ def dashboard_to_out(dashboard: DashboardResult) -> DashboardOut:
     )
 
 
-@router.get("/{month_id}/dashboard", response_model=DashboardOut)
+class HousingScenarios(BaseModel):
+    as_of: str
+    unit: str
+    status: str
+    reason_codes: list[str]
+    liquid_capital_net: str | None
+    mortgage_balance: str | None
+    coverage_pct: str | None
+    amount: str | None
+    estimated_value: str | None
+    property_equity: str | None
+    total_net_worth: str | None
+
+
+class DashboardDetailOut(DashboardOut):
+    housing: HousingScenarios
+
+
+@router.get("/{month_id}/dashboard", response_model=DashboardDetailOut)
 @cached_read_endpoint
 def get_month_dashboard(
     month_id: int,
     forecast_version: str = Query(default=DEFAULT_FORECAST_VERSION, min_length=1, max_length=32),
     include_capital_change: bool = True,
     session: Session = Depends(session_for_request),
-) -> DashboardOut:
-    return with_event_short_names(
+) -> DashboardDetailOut:
+    from hermes_finance.services.properties import housing_scenarios
+
+    dashboard = build_dashboard(
         session,
-        dashboard_to_out(
-            build_dashboard(
-                session,
-                month_id,
-                forecast_version=forecast_version,
-                include_capital_change=include_capital_change,
-            )
-        ),
+        month_id,
+        forecast_version=forecast_version,
+        include_capital_change=include_capital_change,
+    )
+    source = dashboard.summary.portfolio_source_coverage
+    housing = housing_scenarios(
+        session,
+        dashboard.month,
+        dashboard.summary.liquid_capital.liquid_capital_net
+        if source and source.capital_status != "unavailable"
+        else None,
+        partial=bool(source and source.capital_status == "partial"),
+        coverage=(dashboard.mortgage.coverage_pct, dashboard.mortgage.gap),
+    )
+    return with_event_short_names(
+        session, DashboardDetailOut(**dashboard_to_out(dashboard).model_dump(), housing=housing)
     )

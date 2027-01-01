@@ -549,6 +549,7 @@ def as_saved_review(current):
 
     saved = deepcopy(current)
     del saved["income_summary"]
+    del saved["sections"]["debts_and_real_estate"]["data"]["mortgage_coverage_gap"]
     return saved
 
 

@@ -8975,7 +8975,8 @@
         "property_equity",
         "mortgage_coverage",
         "liquidity_rule",
-        "property_data_quality"
+        "property_data_quality",
+        "mortgage_coverage_gap"
       ],
       "properties": {
         "reporting_period": {
@@ -9004,6 +9005,94 @@
         },
         "property_data_quality": {
           "$ref": "#/$defs/property_quality"
+        },
+        "mortgage_coverage_gap": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "liquid_capital_net": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^-?\\d+\\.\\d{2}$"
+            },
+            "mortgage_balance": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^-?\\d+\\.\\d{2}$"
+            },
+            "amount": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^-?\\d+\\.\\d{2}$"
+            },
+            "property_equity": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^-?\\d+\\.\\d{2}$"
+            },
+            "estimated_value": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^-?\\d+\\.\\d{2}$"
+            },
+            "total_net_worth": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^-?\\d+\\.\\d{2}$"
+            },
+            "coverage_pct": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^-?\\d+\\.\\d{2}$"
+            },
+            "as_of": {
+              "type": "string",
+              "format": "date"
+            },
+            "unit": {
+              "const": "RUB"
+            },
+            "status": {
+              "enum": [
+                "available",
+                "partial",
+                "unavailable"
+              ]
+            },
+            "reason_codes": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "liquid_capital_net",
+            "mortgage_balance",
+            "amount",
+            "property_equity",
+            "estimated_value",
+            "total_net_worth",
+            "coverage_pct",
+            "as_of",
+            "unit",
+            "status",
+            "reason_codes"
+          ]
         }
       }
     },

@@ -440,6 +440,20 @@ export type MonthSummary = {
   };
 };
 
+export type HousingScenarios = {
+  as_of: string;
+  unit: "RUB";
+  status: "available" | "partial" | "unavailable";
+  reason_codes: string[];
+  liquid_capital_net: string | null;
+  mortgage_balance: string | null;
+  coverage_pct: string | null;
+  amount: string | null;
+  estimated_value: string | null;
+  property_equity: string | null;
+  total_net_worth: string | null;
+};
+
 export type DashboardMortgage = {
   mortgage_balance: MoneyValue;
   coverage_pct: string | null;
@@ -947,6 +961,7 @@ export type DashboardSlice = {
     capital_change?: MonthlyCapitalChange | null;
   };
   mortgage: DashboardMortgage;
+  housing?: HousingScenarios;
   historical_series?: CapitalHistoryPoint[];
   asset_allocation?: AssetAllocationPoint[];
   asset_allocation_delta?: AssetAllocationPoint[];

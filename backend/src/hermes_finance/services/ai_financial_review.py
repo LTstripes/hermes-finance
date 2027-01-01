@@ -2219,6 +2219,29 @@ def assemble_ai_financial_review(
         current_month_id=current_month_id,
         debt_ref_by_id=current_debt_ref_by_id,
     )
+    from hermes_finance.services.properties import housing_scenarios
+
+    liquid = capital_data["liquid_capital_net"]
+    housing = housing_scenarios(
+        session,
+        current_month,
+        RubleAmount.from_api(liquid["value"]["amount"]) if liquid["value"] else None,
+        partial=bool(liquid["reason_codes"]),
+        inputs=inputs,
+    )
+    for key in ("property_equity", "total_net_worth"):
+        value = capital_data[key]["value"]
+        housing[key] = value["amount"] if value else None
+    debts_data["mortgage_coverage_gap"] = housing
+    if "mortgage_debt_overlap_unverified" in housing["reason_codes"]:
+        debts_data["mortgage_coverage"] = dict(
+            debts_data["mortgage_coverage"],
+            value_pct=None,
+            availability="unavailable",
+            precision="unknown",
+            reason_codes=["mortgage_debt_overlap_unverified"],
+        )
+        debts_reasons.append("mortgage_debt_overlap_unverified")
     iis_data, iis_reasons = _iis_data(package_context, bundle_iis)
     budget_data, budget_reasons, plan_entered, budget_note_pairs = _budget_data(
         session,
