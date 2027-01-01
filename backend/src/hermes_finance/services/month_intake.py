@@ -148,7 +148,7 @@ def _amounts(result):
     )
 
 
-def _plan(session, month, inputs, inventory, rows):
+def _plan(session, month, inputs, descriptors, inventory, rows):
     # Do not let filename order choose among competing replacements.
     status = defaultdict(set)
     overlaps = set()
@@ -170,8 +170,14 @@ def _plan(session, month, inputs, inventory, rows):
                     left["period"][1], right["period"][1]
                 ):
                     overlaps.update((left["file"], right["file"]))
+
+    # Manual categories depend on the projected bank rows. Keep per-file deltas
+    # stable across selections without reordering the numbered response.
+    def projection_order(doc):
+        return doc.get("source") == MANUAL, descriptors[doc["file"] - 1].sha
+
     projected = rows
-    for doc in inventory["documents"]:
+    for doc in sorted(inventory["documents"], key=projection_order):
         number = doc["file"]
         name, content = inputs[number - 1]
         if doc["status"] != "recognized":
@@ -238,7 +244,7 @@ def inspect_month(session, month_id, inputs, *, database_path=None):
         current = diary.read_month_base(session, month)
         rows = diary._month_rows(session, month)
         report = expense_comparison(session, period, current)
-        projected = _plan(session, month, inputs, inventory, rows)
+        projected = _plan(session, month, inputs, descriptors, inventory, rows)
         after = (
             diary._read(session, month, projected, loaded=True)
             if projected is not rows

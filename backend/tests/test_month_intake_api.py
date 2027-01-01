@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from test_ai_analysis_bundle_export import _forbid_sql_writes
 from test_ai_spending_review_api import _read_zip
-from test_spending_diary import bank_row, csv_file, upload
+from test_spending_diary import bank_row, csv_file, md_file, upload
 from test_spending_diary import db as db
 from test_statement_folder_service import _investment_pdf
 from test_statement_import_mybroker import FILENAME, fixture
@@ -89,6 +89,45 @@ def test_single_folder_and_recheck_after_one_save(db):
             session.commit()
         with _forbid_sql_writes(db.engine):
             assert _preview(client, mid)["closed"]
+
+
+def test_manual_category_uses_bank_evidence_in_either_file_order(db):
+    mid = _month(db, 10)
+    bank = (
+        "Statement 01.10.2030 - 31.10.2030.csv",
+        csv_file(bank_row(category="ОРБИТА", amount="100.00")),
+    )
+    manual = ("oct.md", md_file(("14.10", "30", "ОРБИТА", "Ранее", "нал")))
+    with TestClient(create_app(database=db)) as client, _forbid_sql_writes(db.engine):
+        bank_first = _preview(client, mid, [bank, manual])
+        manual_first = _preview(client, mid, [manual, bank])
+        assert _preview(client, mid, [manual])["after"]["unresolved"]
+    assert (
+        manual_first["after"]
+        == bank_first["after"]
+        == dict(total="130.00", known="130.00", pending=0, unresolved=False)
+    )
+    assert [(d["file"], d["source"]) for d in manual_first["documents"]] == [
+        (1, "manual_md"),
+        (2, "alfa_csv"),
+    ]
+
+
+def test_independent_bank_deltas_stay_with_the_same_files(db):
+    mid = _month(db, 10)
+    first = ("Statement 01.10.2030 - 31.10.2030.csv", csv_file(bank_row(amount="100")))
+    second = (
+        "Statement 01.10.2030 - 30.10.2030.csv",
+        csv_file(bank_row(accountNumber="SYNTHETIC-B", amount="20")),
+    )
+    with TestClient(create_app(database=db)) as client:
+        forward = _preview(client, mid, [first, second])
+        backward = _preview(client, mid, [second, first])
+    assert forward["after"]["total"] == backward["after"]["total"] == "120.00"
+    assert backward["documents"] == [
+        {**forward["documents"][1], "file": 1},
+        {**forward["documents"][0], "file": 2},
+    ]
 
 
 def test_malformed_outside_conflicting_documents_do_not_poison_other_sources(db):
