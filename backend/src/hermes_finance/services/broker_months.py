@@ -496,7 +496,7 @@ def _prepare(
         filename,
         incomplete_draft=True,
         repeated_occurrences=True,
-        allow_pending_trade_captions=True,
+        allow_month_display_variants=True,
     )
     # Effective aliases are authority already; only unbound aliases are proposed.
     # These proposals are zero-write until Apply receives the exact reviewed set.
@@ -1480,7 +1480,7 @@ def apply_broker_month(
                 confirmation_digest=plan["identity"]["confirmation_digest"],
                 incomplete_draft=True,
                 repeated_occurrences=True,
-                allow_pending_trade_captions=True,
+                allow_month_display_variants=True,
                 instrument_decisions=kwargs.get("instrument_decisions"),
             )
             # New public-proof proposals receive IDs only inside this transaction.

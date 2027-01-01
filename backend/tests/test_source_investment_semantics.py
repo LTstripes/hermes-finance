@@ -212,9 +212,10 @@ SEMANTIC_MODULES = (
 # Exact older proofs use their former grammar. The intake-only zero currency
 # fact preserves external Money totals without changing custody or S1 facts.
 # A partial investment report must keep the position blocker on period totals.
+# V42 requires a new investment review for newly matched nine-month tax notes.
 SEMANTICS_PIN = (
-    "source_investment_semantics_v41",
-    "ecf1165d035930c05cb1316fa94440506bc426eba2009b2ad0fb2f92212ea9a8",
+    "source_investment_semantics_v42",
+    "64c1f8cd0d6080ab818c1cbfa70d25b898f5740924aa7c32b43513142b589123",
 )
 
 
@@ -292,9 +293,10 @@ CUSTODY_MODULES = (
 # the custody grammar, quantities or settlement evidence.
 # #1130 never opts custody into the separate tax money inventory. Unknown
 # transfers still block the full report, including after a successful tax read.
+# V5 recognizes the exact final tax caption as a display control only.
 CUSTODY_PIN = (
-    "source_custody_structure_v4",
-    "23eb75c4c0557c14df8c9c6e0b297b2dcf52f10152f457c91600a64da172160a",
+    "source_custody_structure_v5",
+    "33640187aacba929809c78d9c031996c28f5c9e8e0e3773b60eb2ad97ad3a982",
 )
 
 

@@ -27,7 +27,8 @@ from hermes_finance.statement_import import mybroker_return_structure as structu
 VERSION = "source_return_custody_v1"
 LEGACY_STRUCTURE_SEMANTICS = "source_custody_structure_v2"
 PREVIOUS_STRUCTURE_SEMANTICS = "source_custody_structure_v3"
-STRUCTURE_SEMANTICS = "source_custody_structure_v4"
+PRELIMINARY_TAX_STRUCTURE_SEMANTICS = "source_custody_structure_v4"
+STRUCTURE_SEMANTICS = "source_custody_structure_v5"
 
 
 class ProofError(ValueError):
@@ -444,8 +445,9 @@ def resolve_proof(session, source_account, selected, native_scope):
                 != _dependency_for_semantics(session, sources, LEGACY_STRUCTURE_SEMANTICS)
             ):
                 raise ProofError("source_return_proof_dependencies_changed")
-        elif dependency_kind == PREVIOUS_STRUCTURE_SEMANTICS:
-            # V3 already recognises these caption fields and signed IDs.
+        elif dependency_kind in {PREVIOUS_STRUCTURE_SEMANTICS, PRELIMINARY_TAX_STRUCTURE_SEMANTICS}:
+            # Adding a second display caption does not change previously proved
+            # custody trees. Recompute only the exact revision originally sealed.
             if row.dependency_digest != _dependency_for_semantics(
                 session, sources, dependency_kind
             ):

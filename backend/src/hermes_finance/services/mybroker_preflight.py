@@ -347,7 +347,7 @@ def _preview(session, originals, account_bindings, requested_from, requested_to)
     # must not become a false per-document account_alias_unobserved conflict.
     evidence_by_original = {
         (filename, raw): parse_identity(
-            raw, filename, incomplete_draft=True, allow_pending_trade_captions=True
+            raw, filename, incomplete_draft=True, allow_month_display_variants=True
         )
         for filename, raw in originals
     }

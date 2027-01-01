@@ -22,8 +22,11 @@ from hermes_finance.statement_import.mybroker_draft_structure import (
     BLANKS,
     DAILY,
     DEBT,
+    FINAL_FOOTER,
+    FINAL_TAX_CAPTION,
     FOOTER,
     PENDING_TRADE_CAPTIONS,
+    PRELIMINARY_TAX_CAPTION,
     SUMMARIES,
     TOTAL,
     N,
@@ -40,7 +43,7 @@ for _newline in ("", "\n", "\r\n"):
         _WHITESPACE.update(digest(_newline + _indent * count) for count in range(129))
 
 _LABELS = {
-    "Textbox217": ("Предварительный расчет обязательств по НДФЛ",),
+    "Textbox217": (PRELIMINARY_TAX_CAPTION, FINAL_TAX_CAPTION),
     "oper_group": (
         "Внесено по распоряжению Клиента",
         "Дивиденды",
@@ -193,7 +196,7 @@ def _recognized(root, source, references, *, cancellation_tree=None, money_only=
         actual = [node.tag.removeprefix(N) for node in report]
         if actual != [tag for tag in order if tag in actual]:
             return False
-        shapes = {"Tablix3": (FOOTER,)} if outer == "Positions" else {}
+        shapes = {"Tablix3": (FOOTER, FINAL_FOOTER)} if outer == "Positions" else {}
         if outer == "Trades2":
             shapes = {
                 "Tablix2": (_endpoint(True),),
