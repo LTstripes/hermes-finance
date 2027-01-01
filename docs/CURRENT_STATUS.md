@@ -3,15 +3,15 @@
 <a id="s1"></a>
 ## 1. Code, release, installation and UAT
 
-Обновлено 31 декабря 2026 года.
+Обновлено 1 января 2027 года.
 
-31 декабря 2026 года опубликована [Finance 1.54.0](https://github.com/LTstripes/hermes-finance/releases/tag/v1.54.0) из коммита [db3bc32b](https://github.com/LTstripes/hermes-finance/commit/db3bc32beb851809beb0143dba41d53ec880d58a). [PR #1604](https://github.com/LTstripes/hermes-finance/pull/1604) прошёл независимое ревью, [CI кандидата](https://github.com/LTstripes/hermes-finance/actions/runs/52989469567) и [сравнение интерфейса](https://github.com/LTstripes/hermes-finance/actions/runs/52989469465).
+1 января 2027 года опубликована [Finance 1.54.1](https://github.com/LTstripes/hermes-finance/releases/tag/v1.54.1) из коммита [2dc2a73b](https://github.com/LTstripes/hermes-finance/commit/2dc2a73b232c6549426d34194fd69a26c3baecf9). [PR #1606](https://github.com/LTstripes/hermes-finance/pull/1606) прошёл независимое ревью, [CI кандидата](https://github.com/LTstripes/hermes-finance/actions/runs/53099252539) и [сравнение интерфейса](https://github.com/LTstripes/hermes-finance/actions/runs/53099252529).
 
-Владелец принял 1.54.0 на Test до слияния. Test подготовлен через OPS03 на [a1d89f50](https://github.com/LTstripes/hermes-finance/commit/a1d89f50508edb6637948c8573042e80a21c631c). Деревья файлов этого коммита и выпуска совпадают. После [полного CI main](https://github.com/LTstripes/hermes-finance/actions/runs/52992882122) выпуск прошёл через [#124](https://github.com/LTstripes/hermes-finance/issues/124#issuecomment-8258858537) и [Guarded Release](https://github.com/LTstripes/hermes-finance/actions/runs/52994931115). Аннотированный тег, коммит и [описание выпуска](release-notes-1.54.0.md) сверены с публикацией.
+Test подготовлен через OPS03 на [2d9f3c92](https://github.com/LTstripes/hermes-finance/commit/2d9f3c926a7791b59fc6e2fda3c39580c8ed5ef0). Дерево файлов совпало с выпуском. По решению владельца личная приёмка на Test пропущена. На тестовых данных в браузере проверены итоги нескольких выплат, раскрытие, загрузка после ошибки, сохранение соседнего поля, перечитывание и возврат назад.
 
-Stable обновлён через OPS02 с проверенной резервной копией. Схема осталась `0090_diary_labels`. Содержимое всех таблиц в копии и после запуска совпало с исходной базой. Локальные справочники не изменились. Проверки целостности и внешних ключей прошли.
+После [полного CI main](https://github.com/LTstripes/hermes-finance/actions/runs/53100597122) выпуск прошёл через [#124](https://github.com/LTstripes/hermes-finance/issues/124#issuecomment-8275113456) и [Guarded Release](https://github.com/LTstripes/hermes-finance/actions/runs/53102245861). Аннотированный тег, коммит и [описание выпуска](release-notes-1.54.1.md) сверены с публикацией.
 
-На Test и Stable API возвращает версию 1.54.0. На обоих стендах в браузере проверены календарь выплат, раскрытие долей, фильтр по счёту, переход в карточку бумаги и возврат к таблице. На Test дополнительно проверена повторная загрузка после ошибки.
+Stable обновлён через OPS02 с проверенной резервной копией. Схема осталась `0090_diary_labels`. Сразу после запуска содержимое таблиц и локальных справочников совпало с состоянием до обновления. Проверки целостности и внешних ключей прошли. API на Test и Stable возвращает версию 1.54.1. В браузере на Stable проверены суммы и раскрытие премий и кэшбэка.
 
 [#1130](https://github.com/LTstripes/hermes-finance/issues/1130) остаётся открытой для дальнейших этапов годовой сверки, [#1432](https://github.com/LTstripes/hermes-finance/issues/1432) — до проверки реального периода владельцем. Для точной TWRR при внешних движениях нужны подтверждённые оценки до и после них. Дневная TWRR по ценам закрытия остаётся оценкой.
 
