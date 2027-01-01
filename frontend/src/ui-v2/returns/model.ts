@@ -40,6 +40,7 @@ export type Instrument = Omit<Result, "period"> & {
 export type Context = {
   scope_aliases?: Record<string, string>;
   source_periods: Record<string, Period[]>;
+  statement_ranges?: Record<string, Period[]>;
   source_history_periods?: Record<string, Period>;
   accounts: {
     id: string;
@@ -69,7 +70,17 @@ export type AcceptedIncome = AcceptedIncomeAmounts & {
     isin: string | null;
   })[];
 };
+export type PortfolioAccount = {
+  id: number;
+  name: string;
+  account_type: "brokerage" | "iis" | "deposit" | "savings" | "cash" | "other";
+  for_statements: boolean;
+  membership: "included" | "excluded" | "unknown" | "changed";
+  opening_assets: ("gold" | "deposit" | "savings")[];
+  closing_assets: ("gold" | "deposit" | "savings")[];
+};
 export type Overview = {
+  portfolio_scope?: { accounts: PortfolioAccount[]; reporting_month_id: number | null } | null;
   portfolio_return_unavailable_reason?: "portfolio_monthly_return_not_supported" | null;
   contract_version?: "returns_source_v2" | "returns_capital_v1";
   account_link?: AccountLink | null;

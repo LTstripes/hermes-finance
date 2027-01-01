@@ -17,11 +17,13 @@ export function ReturnsHistory({
   selected,
   choose,
   summary,
+  capital = false,
 }: {
   rows: Result[];
   selected: Period;
   choose: (p: Period) => void;
   summary?: ReactNode;
+  capital?: boolean;
 }) {
   const [page, setPage] = useState(() => {
     const selectedIndex = rows.findIndex((row) => samePeriod(row.period, selected));
@@ -37,6 +39,11 @@ export function ReturnsHistory({
     1n,
   );
   const partial = rows.some((row) => isPartialResult(row.pnl));
+  const title = capital
+    ? "Изменение капитала по месяцам"
+    : partial
+      ? "Известная часть по месяцам"
+      : "Результат по месяцам";
   const coupons = rows.some((row) => row.coupons.value !== null && row.coupons.value !== "0");
   const dividends = rows.some((row) => row.dividends.value !== null && row.dividends.value !== "0");
   return (
@@ -49,9 +56,7 @@ export function ReturnsHistory({
             {summary && <div>{summary}</div>}
             <div>
               <div className={styles.sectionHead}>
-                <h2 id="returns-history">
-                  {partial ? "Известная часть по месяцам" : "Результат по месяцам"}
-                </h2>
+                <h2 id="returns-history">{title}</h2>
                 <div className={styles.pager}>
                   <button
                     type="button"
@@ -72,7 +77,12 @@ export function ReturnsHistory({
                 </div>
               </div>
               {values.some((value) => value !== null) && (
-                <fieldset className={styles.chart} aria-label="История результата в рублях">
+                <fieldset
+                  className={styles.chart}
+                  aria-label={
+                    capital ? "Изменение капитала в рублях" : "История результата в рублях"
+                  }
+                >
                   {visible.map((row, index) => {
                     const value = values[index];
                     const negative = value !== null && value < 0n;
@@ -133,15 +143,18 @@ export function ReturnsHistory({
                 : ""}
               Прочерк означает отсутствие подтверждённого значения.
             </p>
-            <table
-              aria-label="Результат по месяцам"
-              className={`${layout.list} ${styles.monthTable}`}
-            >
+            <table aria-label={title} className={`${layout.list} ${styles.monthTable}`}>
               <thead>
                 <tr>
                   <th scope="col">Месяц</th>
-                  <th scope="col">{partial ? "Известная часть, ₽" : "Результат, ₽"}</th>
-                  <th scope="col">За месяц</th>
+                  <th scope="col">
+                    {capital
+                      ? "После вводов и выводов, ₽"
+                      : partial
+                        ? "Известная часть, ₽"
+                        : "Результат, ₽"}
+                  </th>
+                  <th scope="col">{capital ? "Точная TWRR" : "За месяц"}</th>
                   {coupons && <th scope="col">Купоны, ₽</th>}
                   {dividends && <th scope="col">Дивиденды, ₽</th>}
                 </tr>

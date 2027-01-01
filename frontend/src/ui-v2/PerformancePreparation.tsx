@@ -678,8 +678,8 @@ export function PerformancePreparation({
     ? `/v2/returns?${portfolioSelectionQuery(new URLSearchParams(selection))}`
     : null;
   // The diagnostics and the monthly overview expand above this anchor asynchronously.
-  const overviewLoading = useIsFetching({ queryKey: ["returns", "overview"] }) > 0;
-  const loaded = accounts !== undefined && (!returnTo || membershipGaps !== undefined);
+  const overviewLoading = useIsFetching({ queryKey: ["returns"] }) > 0;
+  const loaded = accounts !== undefined && (!membership || membershipGaps !== undefined);
   const target = loaded ? selector : !accounts && retryAccounts ? retryButton : heading;
   const previousTarget = useRef<HTMLElement | null>(null);
   useEffect(() => {
@@ -696,9 +696,14 @@ export function PerformancePreparation({
     target.current?.scrollIntoView?.({ block: "center" });
   }, [target, hash, membership]);
   useEffect(() => {
-    if (returnTo && !overviewLoading && target.current === document.activeElement)
+    if (
+      membership &&
+      hash === "#performance-preparation" &&
+      !overviewLoading &&
+      target.current === document.activeElement
+    )
       target.current?.scrollIntoView?.({ block: "center" });
-  }, [returnTo, overviewLoading, target]);
+  }, [membership, hash, overviewLoading, target]);
   const raw =
     params.get("prepare_account") ??
     (context.accountId === null ? null : String(context.accountId));

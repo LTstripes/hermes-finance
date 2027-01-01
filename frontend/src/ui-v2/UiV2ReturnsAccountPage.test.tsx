@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
 import {
+  april,
   basketFixture,
   contextFixture,
   detailFixture,
@@ -15,13 +16,14 @@ import {
 import { ReturnsLegacyRedirect } from "./returns/ReturnsLegacyRedirect";
 import UiV2ReturnsAccountPage from "./UiV2ReturnsAccountPage";
 import { monthReturnsPath } from "./returns/monthLink";
+import type { Period } from "./returns/model";
 
 test("portfolio month navigation uses calendar boundaries across years and leap days", () => {
   expect(monthReturnsPath({ year: 2031, month: 1 })).toContain("start=2030-12-31&end=2031-01-31");
   expect(monthReturnsPath({ year: 2032, month: 2 })).toContain("start=2032-01-31&end=2032-02-29");
 });
 
-test("shows one portfolio result absence explanation from the backend", async () => {
+test("a legacy portfolio flag never hides the selected exact capital rate", async () => {
   install((url) =>
     url.pathname.endsWith("overview")
       ? Promise.resolve(
@@ -33,9 +35,232 @@ test("shows one portfolio result absence explanation from the backend", async ()
       : undefined,
   );
   setup(`/v2/returns/account?scope=portfolio&start=${may.start}&end=${may.end}`);
-  const notice = await screen.findByRole("region", { name: "Результат общего портфеля" });
-  expect(within(notice).getByText(/Данные разных счетов/)).toBeVisible();
+  const capital = await screen.findByRole("region", { name: /Ликвидный капитал/ });
+  expect(capital).toHaveTextContent("Точная TWRR+1,7%");
+  expect(screen.queryByText(/Данные разных счетов/)).toBeNull();
   expect(screen.queryByRole("region", { name: "Нет данных о доходности" })).toBeNull();
+});
+
+function portfolio(period = may, exact: string | null = null) {
+  const original = overviewFixture("portfolio", period);
+  return {
+    ...original,
+    instruments: [],
+    history: [],
+    all_history: null,
+    selected: {
+      ...original.selected,
+      pnl: { ...original.selected.pnl, method: "PERF04A", value: null, reason_codes: [] },
+      rate: {
+        ...original.selected.rate,
+        method: "twrr",
+        unit: "percentage_points",
+        value: exact,
+        reason_codes:
+          exact === null
+            ? [
+                "not_computable_scope_membership_history_missing",
+                "not_computable_external_flows_incomplete",
+              ]
+            : [],
+      },
+      dividends: { ...original.selected.dividends, value: null },
+      coupons: { ...original.selected.coupons, value: null },
+    },
+    portfolio_scope: {
+      reporting_month_id: period.end === may.end ? 54 : 49,
+      accounts: ["Брокерский", "ИИС", "Вклад", "Резерв"].map((name, index) => ({
+        id: index + 1,
+        name,
+        for_statements: index < 2,
+        account_type: ["brokerage", "iis", "deposit", "other"][index],
+        membership:
+          index === 3 ? "excluded" : index === 0 && exact === null ? "unknown" : "included",
+        opening_assets: index === 2 ? ["deposit"] : [],
+        closing_assets: index === 2 ? ["deposit", "gold"] : [],
+      })),
+    },
+  };
+}
+
+function calendarMonth(period: Period, estimate = {}, exact: string | null = null) {
+  const row = {
+    ...period,
+    kind: "month",
+    estimate: {
+      method: "daily_twrr",
+      status: "estimated",
+      value: "-0.015",
+      reason: null,
+      account_ids: [2, 1],
+      account_count: 2,
+      pnl_kopecks: "-12500",
+      xirr_period: "0.003",
+      modified_dietz: "-0.012",
+      xirr_annualized: "0.77",
+      warnings: ["statement_adjustment", "assumed_flow"],
+      ...estimate,
+    },
+    exact_twrr: exact == null ? null : { basis: "statement_no_external_flows", value: exact },
+  };
+  return { end: period.end, groups: [{ label: "Вместе", account_ids: [1, 2], rows: [row] }] };
+}
+
+const portfolioUrl = `/v2/returns/account?scope=portfolio&start=${may.start}&end=${may.end}`;
+const statementPanel = () => screen.findByRole("region", { name: "Брокерские счета по выпискам" });
+
+test("statement numbers, warnings and links stay separate from historical scope and missing flows", async () => {
+  install((url) => {
+    if (url.pathname.endsWith("overview")) return Promise.resolve(response(portfolio()));
+    if (url.pathname.endsWith("statement-periods"))
+      return Promise.resolve(response(calendarMonth(may)));
+  });
+  setup(portfolioUrl);
+  const panel = await statementPanel();
+  await within(panel).findByText("Дневная TWRR · оценка");
+  expect(panel).toHaveTextContent("−125 ₽");
+  expect(panel).toHaveTextContent("−1,5%");
+  expect(panel).toHaveTextContent("XIRR за период+0,3%");
+  expect(panel).toHaveTextContent("Дитц за период−1,2%");
+  expect(panel).not.toHaveTextContent("77,0%");
+  expect(panel).toHaveTextContent(/комиссий исключена/);
+  expect(panel).toHaveTextContent(/по назначению платежа/);
+  expect(within(panel).getByRole("link")).toHaveAttribute(
+    "href",
+    "/v2/returns?view=results&month=54&statement_year=1&statement_detail=month",
+  );
+  const capital = screen.getByRole("region", { name: /Ликвидный капитал/ });
+  expect(capital).toHaveTextContent("Нужно подтвердить участие · Брокерский");
+  expect(capital).toHaveTextContent("Исключены · Резерв");
+  expect(capital).toHaveTextContent(/внешних пополнений/);
+  expect(capital).not.toHaveTextContent("−125 ₽");
+  fireEvent.click(within(capital).getByText(/Вклады, накопительные/));
+  expect(capital).toHaveTextContent("Золото · Вклад (только конец)");
+  const diagnostics = `/v2/returns/account?start=${may.start}&end=${may.end}&scope=portfolio&diagnostics=performance`;
+  expect(within(capital).getByRole("link", { name: "Проверить состав счетов" })).toHaveAttribute(
+    "href",
+    `${diagnostics}&prepare_reason=membership_history#performance-preparation`,
+  );
+  expect(within(capital).getByRole("link", { name: "Сверить вводы и выводы" })).toHaveAttribute(
+    "href",
+    `${diagnostics}#funding-review`,
+  );
+});
+
+test("exact statement zero wins over daily rate and capital percentage points stay independent", async () => {
+  install((url) => {
+    if (url.pathname.endsWith("overview")) return Promise.resolve(response(portfolio(may, "2.5")));
+    if (url.pathname.endsWith("statement-periods"))
+      return Promise.resolve(response(calendarMonth(may, { pnl_kopecks: "0" }, "0")));
+  });
+  setup(portfolioUrl);
+  const panel = await statementPanel();
+  await within(panel).findByText("Точная TWRR");
+  expect(panel).toHaveTextContent(/Точная TWRR0(,0)?%/);
+  expect(panel).not.toHaveTextContent("−1,5%");
+  expect(screen.getByRole("region", { name: /Ликвидный капитал/ })).toHaveTextContent("+2,5%");
+});
+
+test.each(["account", "dates", "group", "count"])(
+  "rejects a mismatched statement %s",
+  async (mismatch) => {
+    const calendar = calendarMonth(may);
+    const group = calendar.groups[0];
+    if (mismatch === "account") group.account_ids = [1];
+    if (mismatch === "dates") group.rows[0].start = april.start;
+    if (mismatch === "group") group.label = "Брокерский";
+    if (mismatch === "count") group.rows[0].estimate.account_count = 1;
+    install((url) => {
+      if (url.pathname.endsWith("overview"))
+        return Promise.resolve(response(portfolio(may, "2.5")));
+      if (url.pathname.endsWith("statement-periods")) return Promise.resolve(response(calendar));
+    });
+    setup(portfolioUrl);
+    const panel = await statementPanel();
+    await within(panel).findByText(/Общего расчёта за эти даты нет/);
+    expect(panel).not.toHaveTextContent("−125 ₽");
+    expect(screen.getByRole("region", { name: /Ликвидный капитал/ })).toHaveTextContent("+2,5%");
+  },
+);
+
+test("only a verified one-account selection can use its own calendar row", async () => {
+  const data = portfolio();
+  data.portfolio_scope.accounts[1].for_statements = false;
+  const calendar = calendarMonth(may, { account_ids: [1], account_count: 1 });
+  calendar.groups[0].account_ids = [1];
+  calendar.groups[0].label = "Единственный брокерский";
+  install((url) => {
+    if (url.pathname.endsWith("overview")) return Promise.resolve(response(data));
+    if (url.pathname.endsWith("statement-periods")) return Promise.resolve(response(calendar));
+  });
+  setup(portfolioUrl);
+  const panel = await statementPanel();
+  await within(panel).findByText("Дневная TWRR · оценка");
+  expect(panel).toHaveTextContent("Брокерский счёт по выпискам");
+  expect(panel).not.toHaveTextContent("ИИС");
+  expect(panel).toHaveTextContent("−125 ₽");
+});
+
+test("changing month retires a late reply and preserves P&L without intermediate quotes", async () => {
+  let complete: (r: Response) => void = () => {};
+  const calls = install((url) => {
+    const period = url.searchParams.get("end") === may.end ? may : april;
+    if (url.pathname.endsWith("overview") && url.searchParams.get("scope") === "portfolio")
+      return Promise.resolve(
+        response(portfolio({ ...period, start: url.searchParams.get("start") ?? period.start })),
+      );
+    if (!url.pathname.endsWith("statement-periods")) return;
+    return period === may
+      ? new Promise((resolve) => {
+          complete = resolve;
+        })
+      : Promise.resolve(
+          response(
+            calendarMonth(april, {
+              status: "unavailable",
+              value: null,
+              pnl_kopecks: "123400",
+              reason: "missing_price",
+            }),
+          ),
+        );
+  });
+  setup(portfolioUrl);
+  await statementPanel();
+  fireEvent.change(screen.getByRole("combobox", { name: "Отчётный месяц" }), {
+    target: { value: `${april.start}/${april.end}` },
+  });
+  await screen.findByText(/проверь котировки/);
+  await act(async () => complete(response(calendarMonth(may))));
+  const panel = await statementPanel();
+  expect(panel).toHaveTextContent("+1 234 ₽");
+  expect(panel).toHaveTextContent("XIRR за период+0,3%");
+  expect(panel).not.toHaveTextContent("−125 ₽");
+  choosePeriod(april.start, may.end);
+  await screen.findByRole("region", { name: /Ликвидный капитал/ });
+  expect(screen.queryByRole("region", { name: "Брокерские счета по выпискам" })).toBeNull();
+  expect(calls.filter((path) => path.includes("statement-periods"))).toHaveLength(2);
+});
+
+test("month is retained between statement account and portfolio and a failed calendar can retry", async () => {
+  let attempt = 0;
+  install((url) => {
+    if (url.pathname.endsWith("overview") && url.searchParams.get("scope") === "portfolio")
+      return Promise.resolve(response(portfolio(april, "0")));
+    if (url.pathname.endsWith("statement-periods"))
+      return Promise.resolve(++attempt === 1 ? response({}, 503) : response(calendarMonth(april)));
+  });
+  setup(`/v2/returns/account?scope=source:SYNTH-A&start=${april.start}&end=${april.end}`);
+  fireEvent.click(await screen.findByRole("button", { name: "Общий портфель" }));
+  const panel = await statementPanel();
+  fireEvent.click(await within(panel).findByRole("button", { name: "Повторить" }));
+  await within(panel).findByText("Дневная TWRR · оценка");
+  expect(screen.getByTestId("location")).toHaveTextContent(`start=${april.start}&end=${april.end}`);
+  fireEvent.click(screen.getByRole("button", { name: "Учебный счёт Б" }));
+  await waitFor(() =>
+    expect(screen.queryByRole("region", { name: "Брокерские счета по выпискам" })).toBeNull(),
+  );
+  expect(screen.getByTestId("location")).toHaveTextContent("scope=source%3ASYNTH-B");
 });
 
 function choosePeriod(start: string, end: string) {

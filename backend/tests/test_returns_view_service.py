@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import event
+from sqlalchemy import event, select
 from test_source_instrument_returns_service import BOND, save
 from test_source_monthly_returns_service import snapshot
 from test_statement_import_mybroker import ACCOUNT, ISIN
@@ -405,6 +405,10 @@ def test_basket_current_gold_cost_gain_is_not_period_return(db):
     )
     assert result.components[0].cells[0].value_kopecks is None
     assert "physical_gold_period_evidence_unavailable" in result.components[0].cells[0].reason_codes
+    with db.session_factory() as session:
+        overview = view.read_clean_source_overview(session, scope="portfolio", start=START, end=END)
+        assert overview["portfolio_scope"]["accounts"][0]["closing_assets"] == ["gold"]
+        assert overview["selected"]["rate"]["value"] is None
 
 
 @pytest.mark.parametrize(
@@ -994,6 +998,10 @@ def test_source_context_groups_only_proved_aliases_keeps_ranges_and_accepted_com
     assert sources[0].account_link.status == "linked"
     assert context.scope_aliases == {"source:1234567": SCOPE}
     assert {p.end.month for p in context.source_periods[SCOPE]} == {4, 6}
+    assert [(p.start, p.end) for p in context.statement_ranges[SCOPE]] == [
+        (date(2030, 4, 1), date(2030, 4, 30)),
+        (date(2030, 6, 1), date(2030, 6, 30)),
+    ]
     assert any(a.id == deposit_scope and a.basis == "accepted" for a in context.accounts)
     assert compatible["selected"]["pnl"]["method"] == "PERF04A"
     assert snapshot(db) == before
@@ -1489,17 +1497,64 @@ def test_detail_bond_decomposition_is_once_and_conditional_result_is_separate(db
     assert snapshot(db) == before
 
 
-def test_portfolio_monthly_absence_is_explicit_without_changing_existing_fields(db):
+def test_portfolio_month_availability_is_per_metric_without_changing_existing_fields(db):
     with db.session_factory() as session:
         selection = dict(scope="portfolio", start=date(2031, 1, 31), end=date(2031, 2, 28))
         original = view.read_overview(session, **selection)
         updated = view.read_clean_source_overview(session, **selection)
-        assert (
-            updated.pop("portfolio_return_unavailable_reason")
-            == "portfolio_monthly_return_not_supported"
-        )
+        assert "portfolio_return_unavailable_reason" not in updated
+        assert updated["selected"]["rate"]["reason_codes"]
+        assert updated.pop("portfolio_scope") == {"accounts": [], "reporting_month_id": None}
         assert updated.pop("contract_version") == "returns_capital_v1"
         assert updated == original
+
+
+def test_portfolio_scope_separates_statement_selection_historical_membership_and_snapshots(db):
+    from hermes_finance.persistence import Account, AccountPerformanceScopeMembership
+
+    savings = deposit_cell(db)
+    with db.session_factory() as session:
+        for kind in ("brokerage", "iis", "other"):
+            session.add(Account(name=kind, account_type=kind, include_in_returns=kind != "iis"))
+        session.flush()
+        ids = dict(session.execute(select(Account.account_type, Account.id)).all())
+        for aid, included, day in [
+            (ids["brokerage"], False, START),
+            (ids["iis"], True, START),
+            (ids["other"], True, START),
+            (ids["other"], False, date(2030, 4, 15)),
+        ]:
+            session.add(
+                AccountPerformanceScopeMembership(
+                    account_id=aid,
+                    effective_from=day,
+                    effective_to=date(2030, 4, 14) if aid == ids["other"] and included else None,
+                    include_in_returns=included,
+                )
+            )
+        session.commit()
+    before = snapshot(db)
+    with db.session_factory() as session:
+
+        def read(start):
+            result = view.read_clean_source_overview(
+                session, scope="portfolio", start=start, end=END
+            )
+            return Overview.model_validate(result).portfolio_scope
+
+        assert read(date(2030, 4, 1)).reporting_month_id is None
+        scope = read(START)
+        assert scope.reporting_month_id is not None
+        rows = {a.id: a for a in scope.accounts}
+        assert rows[ids["brokerage"]].for_statements
+        assert rows[ids["brokerage"]].membership == "excluded"
+        assert not rows[ids["iis"]].for_statements
+        assert rows[ids["iis"]].membership == "included"
+        assert rows[ids["other"]].membership == "changed"
+        assert rows[savings].membership == "unknown"
+        assert rows[savings].opening_assets == []
+        assert rows[savings].closing_assets == ["savings"]
+    assert snapshot(db) == before
 
 
 def test_invalid_scope_never_falls_back_and_accepted_reader_keeps_null(db):

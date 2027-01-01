@@ -715,3 +715,30 @@
 .monthPage:not(:has(.diagnostics)) main {
   padding-bottom: var(--skeleton-gap);
 }
+.controls > select {
+  width: auto;
+}
+.portfolioPanel {
+  display: grid;
+  gap: 8px;
+  font-size: var(--t-sm);
+  line-height: 1.5;
+}
+.portfolioPanel :is(p, h2) {
+  margin: 0;
+}
+.portfolioFigures,
+.portfolioLinks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 28px;
+}
+.portfolioFigures {
+  color: var(--muted);
+}
+.portfolioFigures strong {
+  display: block;
+  color: var(--ink);
+  font: var(--w-semibold) var(--t-xl) var(--f-num);
+  margin-top: 4px;
+}
