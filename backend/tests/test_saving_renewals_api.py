@@ -1,5 +1,6 @@
 """Renewal evidence uses only synthetic statement rows, never writes a cash flow."""
 
+import json
 from datetime import date
 from hashlib import sha256
 
@@ -225,6 +226,74 @@ def _savings_move(env):
         opening_key=opening["key"],
         interest_key=interest[sha256(SOURCE_A.encode()).hexdigest()],
     ), interest[opening["account_key"]]
+
+
+def test_unbound_savings_interest_cannot_come_from_opening_number(env):
+    client, db, url, _ = env
+    proposal, foreign = _savings_move(env)
+    conflict = dict(proposal, interest_key=foreign)
+    assert client.post(url + "/preview", json=conflict).status_code == 422
+    saved = _apply(client, url, proposal)
+    assert not saved["stale"]
+    # Reproduce a receipt recorded before distinct bank numbers were checked.
+    leg = next(row for row in client.get(url).json()["legs"] if row["key"] == foreign)
+    leg.pop("reserved_by")
+    with db.session_factory() as s:
+        row = s.get(SavingRenewal, saved["id"])
+        original = json.loads(row.evidence_json)
+        original["legs"]["interest"] = leg
+        row.evidence_json = json.dumps(original, sort_keys=True)
+        s.commit()
+    assert client.get(url).json()["history"][0]["stale"]
+
+
+def test_unbound_savings_opening_rechecked_against_later_binding(env):
+    client, db, url, (_, _, _, new) = env
+    proposal, _ = _savings_move(env)
+    saved = _apply(client, url, proposal)
+    with db.session_factory() as s:
+        s.add(AlfaSavingsLink(account_id=new, source_key=sha256(TRANSIT.encode()).hexdigest()))
+        s.commit()
+    assert client.get(url).json()["history"] == [dict(saved, stale=True)]
+
+
+def test_unbound_savings_next_move_keeps_the_intermediate_number(env):
+    client, db, url, (_, _, _, previous) = env
+    proposal, _ = _savings_move(env)
+    parent = _apply(client, url, proposal)
+    with db.session_factory() as s:
+        month = create_reporting_month(s, year=2030, month=6, snapshot_date=date(2030, 6, 30))
+        url = ROOT + str(month.id)
+        new = create_account(s, name="Следующая копилка", account_type="savings").id
+        upload(
+            s,
+            csv_file(
+                _credit("01.06.2030", "5.76", INTEREST, SOURCE_A, category="Накопления"),
+                _credit("01.06.2030", "5.76", INTEREST, SOURCE_B, category="Накопления"),
+                _credit("01.06.2030", "1040.67", "Перевод", NEW, category="Между своими счетами"),
+            ),
+            month="2030-06",
+        )
+        s.commit()
+    state = client.get(url).json()
+    rows = [r for r in state["legs"] if r["booked"] == "2030-06-01"]
+    opening = next(r for r in rows if r["kind"] == "own_credit")
+    interest = {r["account_key"]: r["key"] for r in rows if r["kind"] == "savings_interest"}
+    payload = dict(
+        proposal,
+        previous_id=previous,
+        target_id=new,
+        reference="Второй · июнь",
+        opened="2030-06-01",
+        returned_on="2030-05-31",
+        context=state["context"],
+        opening_key=opening["key"],
+        interest_key=interest[sha256(SOURCE_A.encode()).hexdigest()],
+    )
+    assert client.post(url + "/preview", json=payload).status_code == 422
+    payload["interest_key"] = interest[parent["legs"]["opening"]["account_key"]]
+    moved = _apply(client, url, payload)
+    assert moved["parent_id"] == parent["id"] and not moved["stale"]
 
 
 def test_savings_interest_requires_the_bound_previous_number(env):

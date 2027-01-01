@@ -117,9 +117,23 @@ def _current_rows(session):
     ]
 
 
-def _matches_savings_interest(interest, previous_id, bank_linked):
-    # A credit without a known account can only be assigned to an unbound account.
-    return interest["account_id"] == (previous_id if bank_linked else None)
+def _savings_conflict(legs, previous_id, target_id, bound, parent):
+    # Full bank identifiers also constrain unbound accounts and consecutive moves.
+    opening, interest = legs.get("opening"), legs.get("interest")
+    previous = parent["legs"].get("opening") if parent else None
+    if opening and opening["account_id"] != (target_id if target_id in bound else None):
+        return "Новый счёт уже привязан к другому банковскому номеру."
+    if interest and (
+        interest["account_id"] != (previous_id if previous_id in bound else None)
+        or previous
+        and previous["account_key"] != interest["account_key"]
+    ):
+        return "Проценты относятся к другому накопительному счёту."
+    if opening and any(
+        old and old["account_key"] == opening["account_key"] for old in (previous, interest)
+    ):
+        return "У прежнего и нового накопительных счетов должен быть разный банковский номер."
+    return None
 
 
 def _prepare(session, month):
@@ -179,14 +193,17 @@ def _prepare(session, month):
     fingerprints = {leg["fingerprint"] for link in history for leg in link["legs"].values()}
     legs = bank_legs(session, month, fingerprints)
     bound = set(session.scalars(select(AlfaSavingsLink.account_id)))
+    by_id = {link["id"]: link for link in history}
     for link in history:
-        interest = link["legs"].get("interest")
-        link["stale"] = any(legs.get(leg["key"]) != leg for leg in link["legs"].values()) or (
-            link["kind"] == "savings"
-            and interest is not None
-            and not _matches_savings_interest(
-                interest, link["previous_id"], link["previous_id"] in bound
-            )
+        conflict = link["kind"] == "savings" and _savings_conflict(
+            link["legs"],
+            link["previous_id"],
+            link["target_id"],
+            bound,
+            by_id.get(link["parent_id"]),
+        )
+        link["stale"] = bool(conflict) or any(
+            legs.get(leg["key"]) != leg for leg in link["legs"].values()
         )
     available = available_legs(month, legs, history)
     report = dict(
@@ -359,13 +376,11 @@ def _plan(p, report):
     history = report["history"]
     old_terms, parent = _identity(p, accounts, history)
     links = selected_legs(p, report["legs"])
-    if (
-        p.kind == "savings"
-        and "opening" in links
-        and accounts[p.target_id]["bank_linked"]
-        and not links["opening"]["account_id"]
-    ):
-        raise ValueError("Новый счёт уже привязан к другому банковскому номеру.")
+    if p.kind == "savings":
+        bound = {a["id"] for a in report["accounts"] if a["bank_linked"]}
+        conflict = _savings_conflict(links, p.previous_id, p.target_id, bound, parent)
+        if conflict:
+            raise ValueError(conflict)
     credits = links.get("principal")
     returned_on = p.returned_on.isoformat() if p.returned_on else None
     if credits:
@@ -380,30 +395,25 @@ def _plan(p, report):
     old_reference = parent["legs"].get("opening") if parent else None
     new_reference = links.get("opening", {}).get("contract")
     interest = links.get("interest")
-    if interest:
-        if p.kind == "deposit":
-            if (
-                old_terms
-                and old_terms["opened"]
-                and old_terms["opened"] != interest["started"]
-                or old_reference
-                and old_reference["contract"] != interest["contract"]
-                or interest["contract"] == new_reference
-                or any(
-                    prior["legs"].get("interest", {}).get("contract") == interest["contract"]
-                    or (
-                        prior["legs"].get("opening", {}).get("contract") == interest["contract"]
-                        and (not parent or prior["id"] != parent["id"])
-                    )
-                    for prior in history
-                    if prior["id"] != p.revises_id
+    if interest and p.kind == "deposit":
+        if (
+            old_terms
+            and old_terms["opened"]
+            and old_terms["opened"] != interest["started"]
+            or old_reference
+            and old_reference["contract"] != interest["contract"]
+            or interest["contract"] == new_reference
+            or any(
+                prior["legs"].get("interest", {}).get("contract") == interest["contract"]
+                or (
+                    prior["legs"].get("opening", {}).get("contract") == interest["contract"]
+                    and (not parent or prior["id"] != parent["id"])
                 )
-            ):
-                raise ValueError("Выплата относится к другому договору.")
-        elif not _matches_savings_interest(
-            interest, p.previous_id, accounts[p.previous_id]["bank_linked"]
+                for prior in history
+                if prior["id"] != p.revises_id
+            )
         ):
-            raise ValueError("Проценты относятся к другому накопительному счёту.")
+            raise ValueError("Выплата относится к другому договору.")
     for prior in history:
         if prior["id"] == p.revises_id:
             continue
