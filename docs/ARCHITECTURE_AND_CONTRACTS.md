@@ -15910,6 +15910,8 @@ The transport, compatibility diagnostics and field mapping are removed under [C4
 
 ## 10. Export formats, schema versions and compatibility
 
+[Two-file ZIP](#c10-review-pair) · [Financial JSON](#c10-ai_financial_review-1) · [Standalone spending JSON](#c10-ai-spending-review) · [File selection in the UI](#c10-ai_financial_review-1-7-export-page-hierarchy-contract)
+
 The visible product name is **Finance** (Owner decision 2026-11-14, #1196).
 For saved-file and reader compatibility, `application.name` in
 `ai_analysis_bundle`, `ai_financial_review` and `portfolio_review_package`
@@ -15942,22 +15944,16 @@ calculation model. Its package version and its declared
 `metadata.source_contract_version` each advance with the schema revision they
 project, so the two never silently disagree.
 
-For ordinary monthly AI analysis, #331 defines one higher-level recommended
-report. This bundle remains a compact semantic/source contract and stays
-available as a technical export; it is not silently version-bumped or replaced
-by the #331 report.
-
+For monthly analysis, choose a [paired review](#c10-review-pair).
+The [financial report](#c10-ai_financial_review-1) builds on this internal
+contract. The two schema versions advance independently.
 
 <a id="c10-ai_analysis_bundle-1-purpose-and-boundary"></a>
 #### Purpose and boundary
 
-The AI Analysis Bundle is a deterministic, read-only export of the financial picture already
-defined by Finance. It is intended for an explicit owner download and later, separate
-submission to an AI assistant. Finance does not send the bundle anywhere, call an LLM or cloud
-API, persist an AI interpretation, or change financial data while generating it.
-
-This contract does not introduce a financial model. The exporter calls existing
-backend services and maps their results; it does not reproduce formulas.
+The AI Analysis Bundle is a deterministic, read-only projection of existing
+Finance data. Its builder maps backend results without recalculating them,
+sending data externally or persisting an interpretation.
 The standalone bundle JSON and Markdown routes are retired. The internal
 projection supplies the financial report, including income_summary.
 By the Owner decision of 2026-11-08, Finance UI is the sole AI-export API consumer;
@@ -16269,12 +16265,17 @@ An empty history returns 404 with `no_spending_history`.
   The separate download includes large purchases. Only a full pair contains the contribution ledger. Both modes omit
   counterparties, notes, account details, source files and internal identifiers.
 
+<a id="c10-review-pair"></a>
 ### Paired financial and spending reviews
 
-Both GET and POST on /api/export/ai-reviews/zip require a single mode.
+Both GET and POST on `/api/export/ai-reviews/zip` require one `mode` query parameter.
+Use `mode=overview` for «Ежемесячный анализ» or `mode=full` for «Подробная сверка».
+The separate financial JSON endpoint has its own purchase and reference options.
+For the ZIP, the selected mode determines the detail of both files.
+
 Full includes purchase lots, ledger and dated reference evidence. Overview
-reduces the same validated
-snapshot to headline sections, amounts, coverage, limits and large purchases.
+reduces the same validated snapshot to headline sections, amounts, coverage,
+limits and large purchases.
 It omits free-form snapshot notes, the expense ledger, trade and lot details,
 full return records and the detailed catalogue. In the overview,
 `coverage.domains_scope=full_report` means that `coverage.domains`, warnings and
@@ -16532,8 +16533,13 @@ No migration, provider refresh, cloud upload, LLM call or persisted export is ad
 
 **Current financial schema** [3.32.0](schemas/ai_financial_review.v3_32.schema.json)
 uses [the shared contract](schemas/ai_financial_review.v3_32_33.common.schema.json).
+With a selected benchmark use [3.33.0](schemas/ai_financial_review.v3_33.schema.json).
+The ZIP contains [spending 1.5.0](schemas/ai_spending_review.v1_5.schema.json).
+The standalone spending download keeps [1.4.0](schemas/ai_spending_review.v1_4.schema.json).
 Saved [3.30.0](schemas/ai_financial_review.v3_30.schema.json) and
 [3.31.0](schemas/ai_financial_review.v3_31.schema.json) keep the previous contract.
+[Finance 1.53.0](release-notes-1.53.0.md) used [3.28.0](schemas/ai_financial_review.v3_28.schema.json)
+and [3.29.0](schemas/ai_financial_review.v3_29.schema.json).
 Saved [3.26.0](schemas/ai_financial_review.v3_26.schema.json) and
 [3.27.0](schemas/ai_financial_review.v3_27.schema.json) predate the annual document checks.
 Saved [3.24.0](schemas/ai_financial_review.v3_24.schema.json) and
@@ -16773,17 +16779,15 @@ YTM is unavailable through the current reference source.
 <a id="c10-ai_financial_review-1-1-purpose-and-product-role"></a>
 #### 1. Purpose and product role
 
-`hermes.finance.ai_financial_review` is the one canonical, full-scope export
-that the owner should choose for a normal monthly review in ChatGPT or another
-AI assistant. It is a deterministic, read-only handoff of Finance facts and
-owner-entered context. The JSON file is canonical; a future Markdown download
-may be rendered from the same DTO in a later scope and must not have separate
-financial semantics. Markdown is not part of the #331 implementation scope.
+`hermes.finance.ai_financial_review` is the financial JSON in both
+[ZIP modes](#c10-review-pair). The UI also offers it on its own when only
+financial data is available. It contains a read-only snapshot of Finance
+facts and owner-entered context. See [file selection](#c10-ai_financial_review-1-7-export-page-hierarchy-contract).
 
-The report has no profile selector. The technical AI Analysis Bundle remains
-available for inspecting KPI coverage and reason codes. The full Portfolio
-Review Package is an internal source for allocation, concentration, freshness
-and section states. Its contract remains in the report's source metadata.
+The AI Analysis Bundle supplies KPI coverage and reason codes internally.
+The full Portfolio Review Package supplies allocation, concentration,
+freshness and section states. Its contract remains in the report's source
+metadata.
 
 <a id="c10-ai_financial_review-1-2-composition-boundary"></a>
 #### 2. Composition boundary
@@ -17299,7 +17303,7 @@ by the file. The v1 contract is strict (`additionalProperties=false` in the
 normative schema) so exporter leaks and typos fail early. Existing bundle and
 package versions are not silently mutated by this report.
 
-The canonical recommended export is one JSON file. A future Markdown export,
+The financial report itself is one JSON file. A future Markdown export,
 if added, must be generated from the same read-only snapshot and must not have
 separate financial semantics. Generation must not persist an export, refresh a
 provider, send data to a cloud/LLM service or alter the database.
@@ -17308,53 +17312,44 @@ provider, send data to a cloud/LLM service or alter the database.
 <a id="c10-ai_financial_review-1-7-export-page-hierarchy-contract"></a>
 #### 7. Export-page hierarchy contract
 
-The future Export-page implementation must make the choice obvious in this
-order:
-
+[Product walkthrough](MASTER_SPEC.md#p-ai-files) · [Pair validation](#c10-review-pair)
 
 <a id="c10-ai_financial_review-1-71-recommended-block--first-export-content"></a>
-#### 7.1 Recommended block — first export content
+#### 7.1 Choose the report by its purpose
 
-Label/badge: **Рекомендуется для AI-анализа**
+Show the financial snapshot date and status, the spending period and month
+count, and a warning when the periods end in different months. With both
+sources available, offer the two ZIP modes. A selected benchmark applies to
+the financial report in either mode. If the selection changes or the server
+returns `benchmark_changed`, discard the stale comparison and warn the owner
+when the file is downloaded without it. Each ZIP download creates a new pair.
 
-Title: **Полный финансовый отчёт для AI**
+| Available sources | Actions in «Отчёты для AI» |
+| --- | --- |
+| Financial report and spending history | «Ежемесячный анализ» and «Подробная сверка» |
+| Financial report only | «Скачать финансы (JSON)» |
+| Spending history only | «Скачать расходы (JSON)» |
+| Neither | Explain which sources are missing |
+| Period read failed | Offer «Повторить чтение» before selecting an action |
 
-Copy:
-
-> Рекомендуемый вариант для ежемесячного анализа. Содержит капитал,
-> динамику, портфель, распределение и концентрацию, доходы, цели, долги,
-> недвижимость, будущие выплаты, качество данных, план накоплений и ваши
-> комментарии.
-
-Primary CTA: **Выгрузить отчёт для AI (JSON)**
-
-The block must state that the file contains financial data, is created locally,
-is not sent automatically, and should be checked before manual upload. A small
-preview may show the selected period, covered history, section states and warning
-count without recomputing any value. There is no Markdown companion or
-secondary AI-report CTA in the #331 implementation scope; Markdown remains a
-future/out-of-scope option.
-
+Keep the local financial data warning visible. The owner checks the files
+and chooses whether to share them. The export never sends them externally.
 
 <a id="c10-ai_financial_review-1-72-additionaltechnical-exports--collapsed-and-secondary"></a>
-#### 7.2 Additional/technical exports — collapsed and secondary
+#### 7.2 Separate monthly reports and backups
 
-The collapsed technical panel offers AI Analysis Bundle JSON and its Markdown
-companion for inspecting coverage and reason codes. Keep the monthly AI report
-and the single-month downloads visible outside that panel.
-
-Backup/restore remains a separate lower-priority local-database section and is
-not presented as an AI export.
-
+«Отчёт одного месяца» downloads Markdown or JSON for the explicitly chosen
+reporting month. AI Analysis Bundle and Portfolio Review Package are internal
+inputs. Saved files keep their original schemas. Database backup and restore
+remain separate from reports.
 
 <a id="c10-ai_financial_review-1-73-delivered-ui-hierarchy-and-regression-boundary"></a>
-#### 7.3 Delivered UI hierarchy and regression boundary
+#### 7.3 Regression boundary
 
-Frontend coverage preserves for the hierarchy and
-copy: the recommended block appears before additional exports, has one primary
-CTA, every technical export has a purpose/difference explanation, and the local
-no-cloud warning is visible. The accepted export page implements this hierarchy.
-
+Check the source combinations above, retry after a failed read, both ZIP
+modes, benchmark selection, mismatched periods and repeated downloads.
+Check the shared pair identity and timestamp within each archive. A single
+JSON download cannot stand in for one half of a previously generated pair.
 
 <a id="c10-ai_financial_review-1-8-required-semantic-regression-cases"></a>
 #### 8. Required semantic regression cases
