@@ -552,8 +552,10 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
             )}
             <details open={!context.workspace || bonusRows.length > 1 || cashbackRows.length > 1}>
               <summary>Добавить другой доход</summary>
-              <div className="editor-grid">
-                {bonusTotal || (
+              <div className={`editor-grid ${styles.paymentGrid}`}>
+                {bonusTotal}
+                {cashbackTotal}
+                {!bonusTotal && (
                   <Field htmlFor="bonus" label="Премия">
                     <MonthMoneyInput
                       disabled={readOnly || saving}
@@ -575,7 +577,7 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
                     value={form.sideIncome}
                   />
                 </Field>
-                {cashbackTotal || (
+                {!cashbackTotal && (
                   <Field htmlFor="cashback" label="Кэшбэк (не пассивный доход)">
                     <MonthMoneyInput
                       disabled={readOnly || saving}

@@ -135,6 +135,9 @@
   margin: 20px 0;
   border-radius: 0;
 }
+.paymentGrid {
+  align-items: start;
+}
 .paymentTotal {
   min-width: 0;
   overflow-wrap: anywhere;
