@@ -1157,6 +1157,21 @@ class SavingContract(Base):
     terms_json: Mapped[str] = mapped_column(Text, nullable=False)
 
 
+class SavingRenewal(Base):
+    """Append-only owner links and their evidence, independent of month balances."""
+
+    __tablename__ = "saving_renewals"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    previous_account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"))
+    previous_terms_id: Mapped[int | None] = mapped_column(ForeignKey("saving_contracts.id"))
+    terms_id: Mapped[int] = mapped_column(ForeignKey("saving_contracts.id"), unique=True)
+    parent_id: Mapped[int | None] = mapped_column(ForeignKey("saving_renewals.id"))
+    revises_id: Mapped[int | None] = mapped_column(ForeignKey("saving_renewals.id"), unique=True)
+    receipt: Mapped[str] = mapped_column(String(64), unique=True)
+    evidence_json: Mapped[str] = mapped_column(Text)
+
+
 class BondFact(Base):
     """One confirmed field observation, with publication and check dates."""
 
