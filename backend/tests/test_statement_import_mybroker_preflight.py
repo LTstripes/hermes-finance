@@ -2212,9 +2212,10 @@ def test_v29_oao_annual_dividend_proof_compatibility_after_parser_widening(
     assert database.database_path.read_bytes() == before_bytes
 
 
+@pytest.mark.parametrize("revision", [41, 42])
 @pytest.mark.parametrize("reduced_base", [False, True])
-def test_v41_nine_month_proof_needs_new_review_only_for_new_pdf_link(
-    database, monkeypatch, reduced_base
+def test_nine_month_proof_needs_new_review_only_for_new_pdf_link(
+    database, monkeypatch, reduced_base, revision
 ):
     import sys
     from dataclasses import replace
@@ -2242,18 +2243,74 @@ def test_v41_nine_month_proof_needs_new_review_only_for_new_pdf_link(
         lambda: (service, document, raw, report, service._money(document, raw)),
     )
     with monkeypatch.context() as old:
-        old.setattr(investment_money, "_REDUCED_BASE", "unsupported annotation")
+        if revision == 41:
+            old.setattr(investment_money, "_REDUCED_BASE", "unsupported annotation")
         saved = save_semantics_proof(
-            database, monkeypatch, "source_investment_semantics_v41", "prior-nine", raw=raw
+            database, monkeypatch, f"source_investment_semantics_v{revision}", "prior-nine", raw=raw
         )
-    assert saved[0]["pdf_linked_payout_rows"] == (0 if reduced_base else 1)
+    needs_review = reduced_base and revision == 41
+    assert saved[0]["pdf_linked_payout_rows"] == (0 if needs_review else 1)
     preview = saved_investment_preview(database, monkeypatch, raw=raw)
     assert preview["pdf_linked_payout_rows"] == 1
     before = snapshot(database)
     with database.session_factory() as session:
         current = proofs.read_reports(session)
-        assert current[0]["status"] == ("stale" if reduced_base else "current")
+        if needs_review:
+            assert current[0]["status"] == "stale" and current[0]["interval"] is None
+        else:
+            assert current == saved
     assert snapshot(database) == before
+
+
+def test_v42_proof_can_recover_xirr_without_changing_other_facts_or_evidence(database, monkeypatch):
+    from test_statement_import_broker_statement_provisional import _add_money
+
+    from hermes_finance.domain import xirr_roots
+    from hermes_finance.services import source_investment_proofs as proofs
+
+    root = ET.fromstring(investment_original())
+    _add_money(root, "Перевод", "В аО Synthetic", "-10", day="2030-01-20")
+    _add_money(root, "deposit", "", "10", day="2030-01-21")
+    with monkeypatch.context() as old:
+        # Exercise the old certification limit on a small multi-sign history.
+        old.setattr(xirr_roots, "_MAX_WORK", 0)
+        saved = save_semantics_proof(
+            database,
+            monkeypatch,
+            "source_investment_semantics_v42",
+            "limited-xirr",
+            raw=ET.tostring(root, encoding="utf-8"),
+        )[0]
+    before = snapshot(database)
+    with database.session_factory() as session:
+        current = proofs.read_reports(session)[0]
+        assert proofs.request_status(session, "limited-xirr")["current"]
+    assert saved["status"] == current["status"] == "current"
+    for field in ("xirr_period", "xirr_annualized"):
+        unavailable = saved["interval"].pop(field)
+        assert unavailable["value"] is None
+        assert "not_computable_xirr_convergence_failed" in unavailable["reason_codes"]
+        assert current["interval"].pop(field)["value"] is not None
+    assert current == saved
+    assert snapshot(database) == before
+
+
+@pytest.mark.parametrize(
+    "revision", ["source_investment_semantics_v41", "source_investment_semantics_v42"]
+)
+def test_transfer_grammar_must_be_sealed_for_recent_proof_compatibility(
+    database, monkeypatch, revision
+):
+    from hermes_finance.services import source_investment_proofs as proofs
+
+    with monkeypatch.context() as malformed:
+        # The digest matches the old revision but its required native flag is absent.
+        malformed.setattr(proofs, "uses_casefolded_ao", lambda: False)
+        save_semantics_proof(database, monkeypatch, revision, "missing-transfer-grammar")
+    with database.session_factory() as session:
+        report = proofs.read_reports(session)[0]
+    assert report["status"] == "stale" and report["interval"] is None
+    assert report["reason_codes"] == ["investment_proof_dependencies_changed"]
 
 
 def test_v32_proof_compatibility_requires_exact_classification_dependencies(database, monkeypatch):
@@ -2693,6 +2750,7 @@ def test_investment_semantics_revision_change_stales_saved_proof(database, monke
         "source_investment_semantics_v9",
         "source_investment_semantics_v40",
         "source_investment_semantics_v41",
+        "source_investment_semantics_v42",
     ],
 )
 def test_investment_semantics_does_not_admit_pending_old_writer_form(
@@ -2822,19 +2880,19 @@ def test_investment_persistent_save_repeat_reload_and_ordinary_readers(database,
 
 
 @pytest.mark.parametrize("mutation", ["classification", "aba", "overlap"])
-@pytest.mark.parametrize("legacy", [False, True])
-def test_investment_persistent_currentness_no_fallback(database, monkeypatch, mutation, legacy):
+@pytest.mark.parametrize("revision", ["current", "legacy", "v42"])
+def test_investment_persistent_currentness_no_fallback(database, monkeypatch, mutation, revision):
     from hermes_finance.persistence import SourceMoneyClassification
     from hermes_finance.services import source_intake
     from hermes_finance.services import source_investment_proofs as proofs
     from hermes_finance.services.source_instrument_returns import read_instrument_returns
 
-    save_semantics_proof(
-        database,
-        monkeypatch,
-        proofs._GIFT_COMPAT_CODES[1] if legacy else proofs.SEMANTICS_REVISION,
-        "proof-currentness",
-    )
+    code = {
+        "current": proofs.SEMANTICS_REVISION,
+        "legacy": proofs._GIFT_COMPAT_CODES[1],
+        "v42": "source_investment_semantics_v42",
+    }[revision]
+    save_semantics_proof(database, monkeypatch, code, "proof-currentness")
     if mutation == "overlap":
         root = ET.fromstring(investment_original())
         root.set("synthetic", "overlap")
@@ -4331,6 +4389,7 @@ def test_disclosure_preserves_decimal_lexemes_and_missing_costs():
 @pytest.mark.parametrize(
     "revision",
     [
+        "source_investment_semantics_v42",
         "source_investment_semantics_v37",
         "source_investment_semantics_v33",
         "source_investment_semantics_v26",
