@@ -117,6 +117,11 @@ def _current_rows(session):
     ]
 
 
+def _matches_savings_interest(interest, previous_id, bank_linked):
+    # A credit without a known account can only be assigned to an unbound account.
+    return interest["account_id"] == (previous_id if bank_linked else None)
+
+
 def _prepare(session, month):
     accounts = list(
         session.scalars(
@@ -173,10 +178,17 @@ def _prepare(session, month):
     history = _current_rows(session)
     fingerprints = {leg["fingerprint"] for link in history for leg in link["legs"].values()}
     legs = bank_legs(session, month, fingerprints)
-    for link in history:
-        link["stale"] = any(legs.get(leg["key"]) != leg for leg in link["legs"].values())
-    available = available_legs(month, legs, history)
     bound = set(session.scalars(select(AlfaSavingsLink.account_id)))
+    for link in history:
+        interest = link["legs"].get("interest")
+        link["stale"] = any(legs.get(leg["key"]) != leg for leg in link["legs"].values()) or (
+            link["kind"] == "savings"
+            and interest is not None
+            and not _matches_savings_interest(
+                interest, link["previous_id"], link["previous_id"] in bound
+            )
+        )
+    available = available_legs(month, legs, history)
     report = dict(
         month_id=month.id,
         start=month.period_start.isoformat(),
@@ -388,7 +400,9 @@ def _plan(p, report):
                 )
             ):
                 raise ValueError("Выплата относится к другому договору.")
-        elif interest["account_id"] not in (None, p.previous_id):
+        elif not _matches_savings_interest(
+            interest, p.previous_id, accounts[p.previous_id]["bank_linked"]
+        ):
             raise ValueError("Проценты относятся к другому накопительному счёту.")
     for prior in history:
         if prior["id"] == p.revises_id:

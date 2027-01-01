@@ -1,16 +1,19 @@
 """Renewal evidence uses only synthetic statement rows, never writes a cash flow."""
 
 from datetime import date
+from hashlib import sha256
 
 import pytest
 from _migration_helpers import run_alembic
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
+from test_alfa_savings_api import INTEREST, SOURCE_A, SOURCE_B
 from test_spending_diary import bank_row, csv_file, upload
 from test_spending_diary import db as db
 
 from hermes_finance.main import create_app
 from hermes_finance.persistence import (
+    AlfaSavingsLink,
     DepositSnapshot,
     IncomeEntry,
     ReportingMonth,
@@ -191,6 +194,66 @@ def test_new_savings_number_requires_a_different_account(env):
     client, _, url, (_, _, c, _) = env
     same = _form(client, url, kind="savings", previous_id=c, target_id=c, maturity=None)
     assert client.post(url + "/preview", json=same).status_code == 422
+
+
+def _savings_move(env):
+    client, db, url, (_, _, old, new) = env
+    with db.session_factory() as s:
+        upload(
+            s,
+            csv_file(
+                _credit("01.05.2030", "5.76", INTEREST, SOURCE_A, category="Накопления"),
+                _credit("01.05.2030", "5.76", INTEREST, SOURCE_B, category="Накопления"),
+                _credit(
+                    "01.05.2030", "1040.67", "Перевод", SOURCE_B, category="Между своими счетами"
+                ),
+            ),
+            month="2030-05",
+        )
+        s.commit()
+    legs = client.get(url).json()["legs"]
+    opening = next(r for r in legs if r["kind"] == "own_credit")
+    interest = {r["account_key"]: r["key"] for r in legs if r["kind"] == "savings_interest"}
+    return _form(
+        client,
+        url,
+        kind="savings",
+        source="statement",
+        previous_id=old,
+        target_id=new,
+        maturity=None,
+        opening_key=opening["key"],
+        interest_key=interest[sha256(SOURCE_A.encode()).hexdigest()],
+    ), interest[opening["account_key"]]
+
+
+def test_savings_interest_requires_the_bound_previous_number(env):
+    client, db, url, (_, _, old, _) = env
+    with db.session_factory() as s:
+        s.add(AlfaSavingsLink(account_id=old, source_key=sha256(SOURCE_A.encode()).hexdigest()))
+        s.commit()
+    proposal, foreign = _savings_move(env)
+    # Same date, amount and last four digits. Only the old number is bound.
+    conflict = dict(proposal, interest_key=foreign)
+    assert client.post(url + "/preview", json=conflict).status_code == 422
+    assert not client.get(url).json()["history"]
+    saved = _apply(client, url, proposal)
+    assert not saved["stale"] and saved["legs"]["interest"]["account_id"] == old
+
+
+def test_unbound_savings_interest_rechecked_against_later_binding(env):
+    client, db, url, (_, _, old, _) = env
+    proposal, _ = _savings_move(env)
+    saved = _apply(client, url, proposal)
+    assert not saved["stale"] and saved["legs"]["interest"]["account_id"] is None
+    with db.session_factory() as s:
+        # A different number is later bound. The selected statement row itself is unchanged.
+        s.add(AlfaSavingsLink(account_id=old, source_key=sha256(TRANSIT.encode()).hexdigest()))
+        s.commit()
+    state = client.get(url).json()
+    assert state["history"] == [dict(saved, stale=True)]
+    revised = dict(proposal, revises_id=saved["id"], context=state["context"], rate="12")
+    assert client.post(url + "/preview", json=revised).status_code == 422
 
 
 def test_unrelated_chains_cannot_claim_different_payments_of_one_old_contract(env):
