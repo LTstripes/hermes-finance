@@ -16,6 +16,7 @@ from hermes_finance.services.ai_analysis_bundle import ReviewInputs
 from hermes_finance.services.ai_financial_review import (
     assemble_ai_financial_review,
     canonical_json,
+    normalize_minor_units,
     validate_ai_financial_review,
 )
 from hermes_finance.services.ai_spending_review import assemble_ai_spending_review
@@ -55,6 +56,11 @@ def paired_months(financial: dict, spending: dict) -> list[str]:
         raise ValueError("mismatched report scope")
     if any(scope.get(k) != v for k, v in _boundaries(financial, spending).items()):
         raise ValueError("mismatched report period")
+    months = {item["month"] for item in spending["months"]}
+    for row in financial["expense_reconciliation"]["months"]:
+        ref = row.get("analysis", {}).get("spending_month")
+        if ref is not None and (ref != row["month"] or ref not in months):
+            raise ValueError("mismatched spending reference")
     eligible = _common_months(financial, spending)
     if scope.get("comparable_months") != eligible:
         raise ValueError("inconsistent comparable months")
@@ -131,6 +137,7 @@ def assemble_review_pair(
             session,
             prices=prices,
             _inputs=inputs,
+            _defer_wire_format=True,
             evaluated_on=evaluated_on,
             include_purchases=True,
             card_rights=card_rights,
@@ -162,6 +169,7 @@ def assemble_review_pair(
         from hermes_finance.services.ai_review_overview import reduce_pair
 
         reduce_pair(financial, spending)
+    normalize_minor_units(financial)
     paired_months(financial, spending)
     validate_ai_financial_review(financial)
     as_of = financial["metadata"]["as_of_date"]

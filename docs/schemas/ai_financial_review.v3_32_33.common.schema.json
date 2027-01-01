@@ -222,7 +222,8 @@
               "report_sources": {
                 "type": "object",
                 "additionalProperties": {
-                  "type": "integer"
+                  "type": "string",
+                  "pattern": "^-?[0-9]+$"
                 },
                 "propertyNames": {
                   "enum": [
@@ -269,7 +270,8 @@
               "diary_sources": {
                 "type": "object",
                 "additionalProperties": {
-                  "type": "integer"
+                  "type": "string",
+                  "pattern": "^-?[0-9]+$"
                 },
                 "propertyNames": {
                   "enum": [
@@ -13237,7 +13239,9 @@
         "name",
         "account_name",
         "split_status",
-        "valuation_coverage"
+        "valuation_coverage",
+        "portfolio_account_ref",
+        "portfolio_instrument_ref"
       ],
       "properties": {
         "account_ref": {
@@ -13408,6 +13412,20 @@
               }
             }
           }
+        },
+        "portfolio_account_ref": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^acct-[0-9]+$"
+        },
+        "portfolio_instrument_ref": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^inst-[0-9]+$"
         }
       }
     },
@@ -13947,7 +13965,9 @@
         "snapshot_date",
         "price_source",
         "price_carry_reason",
-        "cost_method"
+        "cost_method",
+        "portfolio_account_ref",
+        "portfolio_instrument_ref"
       ],
       "properties": {
         "name": {
@@ -14037,6 +14057,20 @@
               "type": "null"
             }
           ]
+        },
+        "portfolio_account_ref": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^acct-[0-9]+$"
+        },
+        "portfolio_instrument_ref": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^inst-[0-9]+$"
         }
       }
     },
@@ -19524,6 +19558,57 @@
         }
       }
     },
+    "Observation": {
+      "additionalProperties": false,
+      "properties": {
+        "role": {
+          "enum": [
+            "opening",
+            "contribution",
+            "withdrawal",
+            "closing"
+          ],
+          "type": "string"
+        },
+        "event_date": {
+          "format": "date",
+          "type": "string"
+        },
+        "investor_kopecks": {
+          "type": "string",
+          "pattern": "^-?[0-9]+$"
+        },
+        "level_date": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "level": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "role",
+        "event_date",
+        "investor_kopecks",
+        "level_date",
+        "level"
+      ],
+      "type": "object"
+    },
     "benchmark": {
       "additionalProperties": false,
       "properties": {
@@ -19719,57 +19804,6 @@
         "blocked_date",
         "short_period",
         "account_ref"
-      ],
-      "type": "object"
-    },
-    "Observation": {
-      "additionalProperties": false,
-      "properties": {
-        "role": {
-          "enum": [
-            "opening",
-            "contribution",
-            "withdrawal",
-            "closing"
-          ],
-          "type": "string"
-        },
-        "event_date": {
-          "format": "date",
-          "type": "string"
-        },
-        "investor_kopecks": {
-          "type": "string",
-          "pattern": "^-?[0-9]+$"
-        },
-        "level_date": {
-          "anyOf": [
-            {
-              "format": "date",
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "level": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "required": [
-        "role",
-        "event_date",
-        "investor_kopecks",
-        "level_date",
-        "level"
       ],
       "type": "object"
     },

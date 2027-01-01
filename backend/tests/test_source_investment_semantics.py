@@ -27,6 +27,20 @@ SEMANTIC_MODULES = (
     "services/capital_gold.py",
     "services/ai_statement_cash.py",
     "services/ai_review_overview.py",
+    "services/overview_limits.py",
+    "services/portfolio_evidence.py",
+    "services/portfolio_statements.py",
+    "services/portfolio_valuations.py",
+    "services/budget_evidence.py",
+    "services/budget_income.py",
+    "services/budget_periods.py",
+    "services/payout_scope.py",
+    "services/forecast_schedule.py",
+    "services/forecast_evidence.py",
+    "services/forecast_deposits.py",
+    "services/cash_flow_ladder.py",
+    "services/forecast_passive_income.py",
+    "services/payout_calendar.py",
     "services/investment_reconciliation.py",
     "services/investment_projections.py",
     "services/investment_result_positions.py",
@@ -218,9 +232,10 @@ SEMANTIC_MODULES = (
 # V43 extends bounded XIRR certification and preserves V42 evidence on read.
 # The calendar and R08 independently verify their valuation perimeters. The
 # local statement assertion grants no new authority to write financial facts.
+# V44 adds dated payout scope, forecast coverage and position evidence.
 SEMANTICS_PIN = (
-    "source_investment_semantics_v43",
-    "7c05adc664e4d0e51cb6cae38b12d4b3b2b58046addf869575a0e3767f063a1f",
+    "source_investment_semantics_v44",
+    "7ce213dc8a0f7efbf4f82bad14d445422982db8177a0f93bb34c0a769e7754ec",
 )
 
 

@@ -8579,7 +8579,7 @@ known receipts. Only matching account sets and periods can tie statement
 payments to the combined result. Never sum the two presentations (#1599).
 
 The instrument card and full AI history share `purchases[].total` (#1595).
-The short pair projects the same results in `clean_returns.data.purchase_results`.
+The overview projects position totals and dated activity in portfolio_evidence.
 A confirmed full
 redemption disposes of the remaining units and contributes to
 `sale_proceeds_kopecks`. The card adds credited net dividends and coupons
@@ -16269,7 +16269,7 @@ full return records and the detailed catalogue. In the overview,
 field states describe the source report. `coverage.omitted_sections` names the
 sections removed by selection. Omission alone implies no zero or data gap.
 
-The overview keeps four projections in `sections.clean_returns.data`.
+The overview keeps three projections in `sections.clean_returns.data`.
 `monthly_activity` summarizes executions, deliveries and proven closures by account and instrument.
 `position_results` retains the source account, exact ISIN, dates, whether
 the position remained open at `closing_date`, valuation, P&L and its limits.
@@ -16282,18 +16282,33 @@ cutoff (`delivered_later`). Quantities on these
 rows do not increase or reduce the settled inventory at `as_of`. An empty
 list retains the trade coverage limits.
 
-`purchase_results` uses a single ordered `columns` array for all `rows`.
-Each row represents one observed purchase in full-report order. Join to
-`position_results` by the same file's `account_ref` and `isin`. Keep equal
-purchases separate. `date` is the execution date, `closing_date` the end of
-the account observation period. Quantities are units bought and still held.
-The table's own `purchase_results.units` overrides the section's kopeck unit.
-`money=decimal_rubles` applies to `*_rub` strings with two decimal places.
-`rate=percentage_points` and `annualized=false` describe `return_percent`
-over the holding period (at most four places, half-up). `reason` carries
-the same missing input as the lot total, or `zero_basis` when only the
-percentage is undefined because its denominator is zero. Missing rows do
-not establish zero purchases.
+Financial 3.32 and 3.33 share the local ai_financial_review.v3_32_33.common
+schema, with a mandatory comparison only in 3.33. Bind the common resource
+by its $id for offline validation. The service expands the local resource
+without network access. Earlier formats keep their original schemas.
+The full archive retains individual purchases in accounts[].instruments[].purchases.
+Use portfolio_evidence for monthly execution, settlement and delivery totals
+and account-specific price results, payouts and known fees. Do not aggregate
+rates across accounts. Missing positions or partial coverage cannot prove no activity.
+
+For the same export_pair_id, resolve analysis.spending_month against the
+spending file's months[].month. Only identical shared fields may be omitted.
+Mortgage and financial evidence stay with the financial report. Spending
+1.5 uses analysis.accounts for periods and gaps. It also retains separate
+statement_coverage bounds when the bank's dates cannot be recovered there.
+The presence of a manual file, accepted contributions and reporting rows
+are separate facts. Use category_ref within this pair only. Counts and
+evidence indexes are integers. *_kopecks, report_sources and diary_sources
+use decimal strings of integer kopecks. Ruble strings use two decimal places.
+A fraction of 0.01 equals one percent or 100 basis points.
+
+forecast_evidence contains plan and, for the latest closed month, current.
+A partial horizon qualifies the forecast and calendar. Principal is not income.
+budget_evidence separates observed receipts, destinations, consumption,
+coverage and adjacent-month comparability. income_summary reuses T1 windows.
+mortgage_coverage_gap.amount is liquid capital net of the confirmed mortgage.
+property_equity is the recorded property value less that mortgage. Net worth
+adds equity to liquid capital. Neither scenario certifies a market price.
 
 POST adds the same reviewed comparison selection and revision.
 One read transaction builds both JSON files. Only the complete archive is

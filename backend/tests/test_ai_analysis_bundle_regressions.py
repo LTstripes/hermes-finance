@@ -194,10 +194,61 @@ def test_same_day_gold_history_and_snapshot_quantity_conflict_in_intake_and_expo
     )
     with TestClient(create_app(db)) as client:
         intake = _preview(client, mid)["valuations"]
-        exports = [report["portfolio_evidence"]["valuations"] for report in _reports(client)]
+        reports = list(_reports(client))
+        for report in reports:
+            data = report["sections"]["clean_returns"]["data"]
+            (history,) = data["gold"]
+            (snapshot,) = data["gold_snapshots"]
+            for field in ("portfolio_account_ref", "portfolio_instrument_ref"):
+                assert history[field] and history[field] == snapshot[field]
+        exports = [report["portfolio_evidence"]["valuations"] for report in reports]
         for valuations in (intake, *exports):
             (gold,) = valuations["gold"]
             assert valuations["as_of"] == gold["price_date"] == day
             assert "gold_snapshot_quantity_mismatch" in gold["gaps"]
             assert not gold["can_preview_extension"]
             assert gold["value_rub"] == "24800.00" and gold["history_result_rub"] is None
+
+
+def test_overview_omits_personal_labels_and_preserves_totals(db):
+    from test_ai_analysis_bundle_export import _seed_history
+    from test_spending_diary import bank_row, csv_file, named_upload
+
+    from hermes_finance.persistence import Account, CashBalance, Debt, DepositSnapshot, Goal
+
+    with TestClient(create_app(db)) as client:
+        _seed_history(client)
+        with db.session_factory() as session:
+            for entity in (Account, CashBalance, Debt, DepositSnapshot, PropertySnapshot, Goal):
+                for item in session.scalars(select(entity)):
+                    item.name = f"PrivateMarker{entity.__name__}{item.id}"
+            named_upload(session, csv_file(bank_row(amount="42")))
+            session.commit()
+        brief, full = _reports(client)
+        assert "PrivateMarker" in str(full)
+        assert "privatemarker" not in str(brief).lower()
+        assert brief["sections"]["current_capital"] == full["sections"]["current_capital"]
+
+
+def test_missing_bond_schedule_is_not_a_zero_coupon_forecast(db):
+    from test_cash_flow_ladder import build_environment
+
+    from hermes_finance.persistence import ReportingMonth
+
+    with db.session_factory() as session:
+        mid, *_ = build_environment(session)
+        month = session.get(ReportingMonth, mid)
+        _diary(session, month)
+        close_reporting_month(session, mid)
+    with TestClient(create_app(db)) as client:
+        for report in _reports(client):
+            plan = report["forecast_evidence"]["plan"]
+            assert plan["positions"] and plan["status"] not in {"complete", "confirmed_empty"}
+            for key in ("future_cash_flows", "passive_income"):
+                assert report["coverage"]["domains"][key]["status"] == "partial"
+            sections = report["sections"]
+            if "future_cash_flows" in sections:
+                assert sections["future_cash_flows"]["data"]["calendar_total"]["value"] is None
+            if "passive_income" in sections:
+                forecast = sections["passive_income"]["data"]["forecast"]
+                assert forecast["breakdown"]["bond_coupons"]["value"] is None

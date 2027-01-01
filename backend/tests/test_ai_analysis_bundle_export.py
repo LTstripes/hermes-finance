@@ -551,6 +551,33 @@ def as_saved_review(current):
     for key in ("budget_evidence", "forecast_evidence", "portfolio_evidence", "income_summary"):
         del saved[key]
     del saved["sections"]["debts_and_real_estate"]["data"]["mortgage_coverage_gap"]
+    data = saved["sections"]["budget_and_saving"]["data"]
+    for row in (
+        data["actual_expenses"]
+        + data["planned_budget"]["lines"]
+        + data["planned_budget"]["plan_vs_actual"]
+    ):
+        row.pop("category_ref", None)
+    clean = saved["sections"]["clean_returns"]["data"]
+    for row in clean.get("gold_snapshots", []) + clean.get("gold", []):
+        row.pop("portfolio_account_ref", None)
+        row.pop("portfolio_instrument_ref", None)
+
+    def restore_counts(obj):
+        if isinstance(obj, list):
+            for x in obj:
+                restore_counts(x)
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                if k.endswith("_kopecks") and type(v) is str:
+                    obj[k] = int(v)
+                elif k in {"diary_sources", "report_sources", "asset_class_changes_kopecks"} and v:
+                    obj[k] = {name: int(value) for name, value in v.items()}
+                else:
+                    restore_counts(v)
+
+    for key in ("expense_reconciliation", "savings", "tax_year_review"):
+        restore_counts(saved[key])
     return saved
 
 

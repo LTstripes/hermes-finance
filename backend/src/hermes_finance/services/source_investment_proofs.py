@@ -51,11 +51,13 @@ _REVIEWED_GIFT_REVISION = "source_investment_semantics_v40"
 _AO_TRANSFER_REVISION = "source_investment_semantics_v41"
 _NINE_MONTH_REVISION = "source_investment_semantics_v42"
 _XIRR_CERTIFICATION_REVISION = "source_investment_semantics_v43"
-SEMANTICS_REVISION = _XIRR_CERTIFICATION_REVISION
+_FORECAST_SCOPE_REVISION = "source_investment_semantics_v44"
+SEMANTICS_REVISION = _FORECAST_SCOPE_REVISION
 _CASEFOLDED_AO_REVISIONS = (
     _AO_TRANSFER_REVISION,
     _NINE_MONTH_REVISION,
     _XIRR_CERTIFICATION_REVISION,
+    _FORECAST_SCOPE_REVISION,
 )
 _V29_COMPAT_CODE = _ACCOUNT_ADJUSTMENTS_REVISION
 _V30_COMPAT_CODE = _PAYOUT_RECONCILIATION_REVISION
@@ -625,6 +627,7 @@ def _snapshot(
         nine_month_links = SEMANTICS_REVISION in {
             _NINE_MONTH_REVISION,
             _XIRR_CERTIFICATION_REVISION,
+            _FORECAST_SCOPE_REVISION,
         }
         if read_casefolded_ao:
             # Only V41 and later receipts seal this transfer grammar.
@@ -644,8 +647,14 @@ def _snapshot(
                 compatible_codes = ()
         # V42 already reviewed the nine-month links. V43 can certify more
         # XIRR roots on read, using the same sealed evidence and live inputs.
-        if read_casefolded_ao and SEMANTICS_REVISION == _XIRR_CERTIFICATION_REVISION:
+        if read_casefolded_ao and SEMANTICS_REVISION in {
+            _XIRR_CERTIFICATION_REVISION,
+            _FORECAST_SCOPE_REVISION,
+        }:
             compatible_codes = (_NINE_MONTH_REVISION, *compatible_codes)
+        # V44 revises projections and presentation, preserving sealed V43 inputs.
+        if read_casefolded_ao and SEMANTICS_REVISION == _FORECAST_SCOPE_REVISION:
+            compatible_codes = (_XIRR_CERTIFICATION_REVISION, *compatible_codes)
         for code in compatible_codes:
             previous = mybroker.digest({**operands, "code": code})
             if read_dependency == previous:

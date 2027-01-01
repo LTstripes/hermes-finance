@@ -21,25 +21,18 @@ from test_portfolio_dietz_service import END, NAMES, save_joint_month
 from test_statement_import_mybroker import database as database
 
 from hermes_finance.main import create_app
-from hermes_finance.services.accounts import list_accounts
 from hermes_finance.services.ai_financial_review import assemble_ai_financial_review
-from hermes_finance.services.instruments import list_instruments
-from hermes_finance.services.portfolio_evidence import PORTFOLIO_SCHEMA, portfolio_evidence
-from hermes_finance.services.portfolio_review_package import _export_ref_maps
+from hermes_finance.services.portfolio_evidence import PORTFOLIO_SCHEMA
 from hermes_finance.services.portfolio_statements import _observations, _summary
 from hermes_finance.services.portfolio_valuations import intake_valuations
 from hermes_finance.services.positions import create_position_snapshot
 from hermes_finance.services.reporting_months import create_reporting_month
-from hermes_finance.services.source_monthly_returns import source_read_snapshot
 
 
 def _read(session, month):
     report = assemble_ai_financial_review(session, include_purchases=True)
-    accounts, instruments = _export_ref_maps(list_accounts(session), list_instruments(session))
-    with source_read_snapshot(session):
-        result = portfolio_evidence(
-            session, month=month, accounts=accounts, instruments=instruments, report=report
-        )
+    assert report["metadata"]["as_of_date"] == str(month.snapshot_date)
+    result = report["portfolio_evidence"]
     validator = Draft202012Validator(PORTFOLIO_SCHEMA, format_checker=FormatChecker())
     validator.validate(result)
     assert all(name not in str(result) for name in NAMES)
@@ -80,7 +73,7 @@ def test_account_calendar_separates_observed_postings_and_confirmed_topups(datab
                 "coverage": "complete",
             }
             assert row["components"]["withdrawals"]["known_rub"] == "0.00"
-        assert cash["total"]["trade_commission_kopecks"] == -2000
+        assert cash["total"]["trade_commission_kopecks"] == "-2000"
 
 
 def test_missing_withholding_and_another_month_keep_known_credits_and_adjustments():

@@ -127,3 +127,22 @@ def test_later_offer_without_price_and_unconfirmed_maturity_do_not_imply_payout(
     for plan in (current[key], later["offer_" + key]):
         assert plan["next_payment"]["total_kopecks"] is None
         assert plan["next_payment"]["coupon_kopecks"] == 10000
+
+
+def test_wire_format_keeps_source_indexes_and_computes_payment_before_serialization(client):
+    from test_ai_spending_review_api import _read_zip
+    from test_spending_diary import bank_row, csv_file, named_upload
+
+    _save(client, **_fixed())
+    with client.app.state.database.session_factory() as session:
+        named_upload(session, csv_file(bank_row(amount="42")))
+        session.commit()
+    for mode in ("overview", "full"):
+        report, _ = _read_zip(client.get("/api/export/ai-reviews/zip", params={"mode": mode}))
+        facts = report["bond_review"]["records"][0]["known_at_snapshot"]
+        assert type(facts["origins"]["nominal_kopecks"]) is int
+        plan = facts["values"]["schedule.2030-01-31"]
+        if mode == "overview":
+            assert plan["next_payment"]["total_kopecks"] == "110000"
+        else:
+            assert plan["payments"][0]["principal_kopecks"] == "100000"

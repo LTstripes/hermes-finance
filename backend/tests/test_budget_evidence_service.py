@@ -35,13 +35,11 @@ from hermes_finance.services.budget_evidence import (
     BUDGET_SCHEMA,
     _mortgage,
     bind_pair,
-    budget_evidence,
     compact_budget,
 )
 from hermes_finance.services.budget_periods import _summary
 from hermes_finance.services.budget_schema import budget_schema
 from hermes_finance.services.deposits import create_deposit_snapshot
-from hermes_finance.services.portfolio_review_package import _export_ref_maps
 from hermes_finance.services.reporting_months import create_reporting_month
 
 
@@ -53,15 +51,7 @@ def _read(db):
     ):
         inputs = ReviewInputs(session)
         report = assemble_ai_financial_review(session, _inputs=inputs)
-        accounts, instruments = _export_ref_maps(inputs.accounts, inputs.instruments)
-        full = budget_evidence(
-            session,
-            month=inputs.current,
-            report=report,
-            history=inputs.diary,
-            accounts=accounts,
-            instruments=instruments,
-        )
+        full = report["budget_evidence"]
         spending = assemble_ai_spending_review(session, _history=inputs.diary)
         bind_pair(full, spending, _common_months(report, spending))
         short = compact_budget(full)

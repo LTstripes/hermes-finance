@@ -838,6 +838,9 @@ def get_month_dashboard(
         partial=bool(source and source.capital_status == "partial"),
         coverage=(dashboard.mortgage.coverage_pct, dashboard.mortgage.gap),
     )
-    return with_event_short_names(
-        session, DashboardDetailOut(**dashboard_to_out(dashboard).model_dump(), housing=housing)
-    )
+    data = dashboard_to_out(dashboard)
+    if housing["status"] == "unavailable":
+        data.mortgage.gap = None
+        data.mortgage.coverage_pct = None
+        data.kpis.mortgage_coverage_pct = None
+    return with_event_short_names(session, DashboardDetailOut(**data.model_dump(), housing=housing))

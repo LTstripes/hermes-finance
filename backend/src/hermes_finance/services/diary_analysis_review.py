@@ -144,7 +144,22 @@ def enrich_diary_financial(
             if prefix:
                 item.update(ref=f"{prefix}-row-{index}", notes=None)
     points = sections["historical_dynamics"]["data"]["history"]
+    mortgages = {
+        row["month"]: row["analysis"]["mortgage"]
+        for row in report["expense_reconciliation"]["months"]
+    }
     for point in points:
+        mortgage = mortgages.get(_period(point["period"]))
+        if mortgage and mortgage.get("balance_source") == "carried":
+            point["property_equity"].update(
+                value=None,
+                availability="unavailable",
+                precision="unknown",
+                reason_codes=["mortgage_date_unconfirmed"],
+            )
+            point["warning_codes"] = sorted(
+                set(point["warning_codes"]) | {"mortgage_date_unconfirmed"}
+            )
         if facts := evidence.get(_period(point["period"])):
             # The old bundle inferred a mismatch even from the legacy net
             # default. Only retain it for a comparison with recorded facts.

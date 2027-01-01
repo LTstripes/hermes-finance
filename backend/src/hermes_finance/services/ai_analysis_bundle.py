@@ -695,6 +695,7 @@ def assemble_ai_analysis_bundle(
     generated_at: datetime | None = None,
     forecast_version: str = DEFAULT_FORECAST_VERSION,
     _cash_results: dict | None = None,
+    _include_insights: bool = True,
     _inputs: ReviewInputs | None = None,
 ) -> dict[str, object]:
     inputs = _inputs or ReviewInputs(session)
@@ -1918,14 +1919,17 @@ def assemble_ai_analysis_bundle(
         key=lambda item: (_SEVERITY_RANK.get(item["severity"], 9), item["code"], item["scope"]),
     )
 
-    insights_result = inputs.insights(
-        evaluated_on=generated.date(),
-        forecast_version=forecast_version,
-        valuation_eligible=not bool(future_dated_selected_included_positions),
-    )
+    # The financial review reads the package's signals at its evaluation date.
+    # Do not build another set for the export clock when dates differ.
     insights_section: dict[str, object] | None = None
-    if insights_result is not None:
-        insights_section = _deterministic_insights_section(insights_result)
+    if _include_insights:
+        insights_result = inputs.insights(
+            evaluated_on=generated.date(),
+            forecast_version=forecast_version,
+            valuation_eligible=not bool(future_dated_selected_included_positions),
+        )
+        if insights_result is not None:
+            insights_section = _deterministic_insights_section(insights_result)
 
     calculation_versions: dict[str, object] = {
         "monthly_summary": MONTHLY_SUMMARY_VERSION,

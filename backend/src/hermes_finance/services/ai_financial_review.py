@@ -200,10 +200,13 @@ def normalize_minor_units(value):
             normalize_minor_units(child)
     elif isinstance(value, dict):
         for key, child in value.items():
+            if key == "origins":
+                # Field names in this map point to evidence indexes, even for nominal_kopecks.
+                continue
             if key.endswith("_kopecks") and type(child) is int:
                 value[key] = str(child)
             elif (
-                key.endswith("_kopecks")
+                (key.endswith("_kopecks") or key in ("report_sources", "diary_sources"))
                 and isinstance(child, dict)
                 and all(type(v) is int for v in child.values())
             ):
@@ -1436,6 +1439,36 @@ def _passive_data(
     }
 
 
+def _qualify_forecasts(report):
+    """The calendar and the C04 forecast use different inputs, but share schedule gaps."""
+    plan = report["forecast_evidence"]["plan"]
+    sections = report["sections"]
+    future = sections["future_cash_flows"]["data"]
+    passive = sections["passive_income"]["data"]["forecast"]
+    if not plan["positions"] or plan["status"] in {"complete", "confirmed_empty"}:
+        return
+    code = "payment_schedule_" + plan["status"]
+
+    def qualify(metric):
+        metric["reason_codes"] = sorted(set(metric["reason_codes"]) | {code})
+        if metric["value"] is None or Decimal(metric["value"]["amount"]) == 0:
+            metric.update(value=None, availability="unavailable", precision="unknown")
+        else:
+            metric["precision"] = "approximate"
+
+    for key in ("annual_total", "monthly_total"):
+        qualify(passive[key])
+    qualify(passive["breakdown"]["bond_coupons"])
+    for key in ("calendar_total", "non_principal_calendar_amount_total", "principal_total"):
+        qualify(future[key])
+    for key, record in (("future_cash_flows", future), ("passive_income", passive)):
+        record["warning_codes"] = sorted(set(record["warning_codes"]) | {code})
+        section = sections[key]
+        section["status"] = "partial"
+        section["reason_codes"] = sorted(set(section["reason_codes"]) | {code})
+        report["coverage"]["domains"][key] = _coverage_from_section(section)
+
+
 def _future_cash_flows_data(package_future: Mapping[str, object]) -> dict[str, object]:
     data = _mapping(package_future.get("data"), label="package future cash flows")
     items = []
@@ -2058,6 +2091,7 @@ def assemble_ai_financial_review(
     detailed_reference: bool = False,
     drop_threshold_percent: DropThreshold = None,
     _inputs: ReviewInputs | None = None,
+    _defer_wire_format: bool = False,
 ) -> dict[str, object]:
     """Compose the canonical AI financial review from accepted read models."""
 
@@ -2071,6 +2105,7 @@ def assemble_ai_financial_review(
         session,
         _tax_as_of=inputs.current.snapshot_date,
         _cash_results=cash_results,
+        _include_insights=False,
         _inputs=inputs,
         generated_at=generated_at,
         forecast_version=version,
@@ -2405,12 +2440,14 @@ def assemble_ai_financial_review(
             clean_overall,
             account_names={row.id: row.name for row in account_rows},
             instrument_names={row.id: row.name for row in instrument_rows},
+            portfolio_refs=(account_ref_by_id, instrument_ref_by_id),
             history_month_ids={
                 period: month_id
                 for period, month_id in history_month_ids.items()
                 if bundle_points[period]["kpis"]["passive_income_actual"]["value"] is not None
             },
-            include_purchases=include_purchases,
+            # Position fees use FIFO even when the file omits lot details.
+            include_purchases=True,
         )
     position_snapshots = inputs.positions
     report_month_ids = set(history_month_ids.values())
@@ -2696,7 +2733,7 @@ def assemble_ai_financial_review(
     from hermes_finance.services.instrument_names import with_short_names
     from hermes_finance.services.portfolio_dietz import build_portfolio_dietz
 
-    present_clean_returns(clean_data, include_purchases=include_purchases)
+    present_clean_returns(clean_data, include_purchases=True)
     sections["returns_summary"] = ai_review_monthly.returns_summary(
         clean_data, clean_overall, clean_overview, twrr
     )
@@ -2787,8 +2824,12 @@ def assemble_ai_financial_review(
             session, **context, report=report, history=inputs.diary
         )
         report["portfolio_evidence"] = portfolio_evidence(session, **context, report=report)
+    if not include_purchases:
+        present_clean_returns(report["sections"]["clean_returns"]["data"], include_purchases=False)
+    _qualify_forecasts(report)
     report = with_short_names(session, report)
     finish_review(report, detailed=detailed_reference)
-    normalize_minor_units(report)
-    validate_ai_financial_review(report)
+    if not _defer_wire_format:
+        normalize_minor_units(report)
+        validate_ai_financial_review(report)
     return report

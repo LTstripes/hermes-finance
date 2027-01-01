@@ -114,7 +114,15 @@ def test_review_pair_is_one_consistent_snapshot_and_two_readable_files(db):
         assert paired_months(compact, brief) == paired_months(first, expenses)
         with pytest.raises(ValueError):
             paired_months(first, brief)
-        assert compact["expense_reconciliation"] == first["expense_reconciliation"]
+        from copy import deepcopy
+
+        reconciled = deepcopy(compact["expense_reconciliation"])
+        linked = {m["month"]: m["analysis"] for m in brief["months"]}
+        for row in reconciled["months"]:
+            if ref := row["analysis"].pop("spending_month", None):
+                assert ref == row["month"]
+                row["analysis"].update(linked[ref])
+        assert reconciled == first["expense_reconciliation"]
         assert compact["warnings"] == first["warnings"]
         assert compact["coverage"] == {
             "domains": first["coverage"]["domains"],
@@ -170,17 +178,13 @@ def test_review_pair_is_one_consistent_snapshot_and_two_readable_files(db):
         rec = first["expense_reconciliation"]
         april = next(r for r in rec["months"] if r["month"] == "2026-04")
         diary_row = next(r for r in expenses["months"] if r["month"] == "2026-04")
-        assert april["diary_kopecks"] == Decimal(diary_row["total"]) * 100
-        assert sum(april["diary_sources"].values()) == april["diary_kopecks"]
+        assert Decimal(april["diary_kopecks"]) == Decimal(diary_row["total"]) * 100
+        assert sum(map(int, april["diary_sources"].values())) == int(april["diary_kopecks"])
         change = rec["latest_capital_change"]
-        assert (
-            change["with_diary"]["unexplained_kopecks"]
-            == change["report"]["unexplained_kopecks"] + april["expense_delta_kopecks"]
-        )
-        assert (
-            change["with_diary"]["monthly_flow_kopecks"]
-            == change["report"]["monthly_flow_kopecks"] - april["expense_delta_kopecks"]
-        )
+        for field, sign in (("unexplained_kopecks", 1), ("monthly_flow_kopecks", -1)):
+            assert int(change["with_diary"][field]) == int(change["report"][field]) + sign * int(
+                april["expense_delta_kopecks"]
+            )
 
 
 def test_pair_reads_each_month_once_without_expanding_the_diary_or_building_omitted_rows(
@@ -1015,7 +1019,7 @@ def test_pair_approved_sber_split_payments_and_manual_expense_match_month_and_le
             x not in str(second)
             for x in ("Личный комментарий", "Другой магазин", "··0000", "SYNTHETIC", "card.pdf")
         )
-        assert Decimal(current["total"]) * 100 == report["report_kopecks"]
+        assert Decimal(current["total"]) * 100 == Decimal(report["report_kopecks"])
         ledger = current["ledger"]
         totals = {row["ref"]: Decimal(row["amount"]) for row in ledger["contributions"]}
         assert sum(totals.values()) == Decimal("97.90")

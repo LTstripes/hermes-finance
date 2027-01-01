@@ -306,6 +306,7 @@ def reduce_pair(finance, spending):
 
     overview_periods(finance, spending)
     compact_limits(finance)
+    _mask_snapshot_names(finance)
 
 
 def overview_periods(finance, spending):
@@ -337,3 +338,49 @@ def overview_periods(finance, spending):
         "annual_xirr относится к истории вложений. Денежные суммы по одной бумаге на разных "
         "счетах сопоставляйте за одинаковые периоды при полном охвате. Проценты не складывайте."
     )
+
+
+def _mask_snapshot_names(report):
+    """Keep local references, never derive an identity from the owner's display label."""
+    sections = report["sections"]
+    portfolio = sections["current_portfolio"]["data"] or {}
+    for collection, label in (
+        ("accounts", "Счёт"),
+        ("cash_balances", "Остаток"),
+        ("deposits", "Вклад"),
+    ):
+        for item in portfolio.get(collection, []):
+            ref = item.get("ref") or item.get("account_ref")
+            item["name"] = f"{label} {ref}" if ref else label
+    aliases = {}
+
+    def local_ref(prefix, ref):
+        return aliases.setdefault((prefix, ref), f"{prefix}-{len(aliases) + 1:04d}")
+
+    for key, collection, label in (
+        ("goals", "items", "Цель"),
+        ("debts_and_real_estate", "real_estate", "Объект"),
+        ("debts_and_real_estate", "debts", "Долг"),
+    ):
+        for item in (sections[key]["data"] or {}).get(collection, []):
+            item["ref"] = local_ref(
+                {"items": "goal", "real_estate": "property", "debts": "debt"}[collection],
+                item["ref"],
+            )
+            item["name"] = f"{label} {item['ref']}"
+    history = sections["historical_dynamics"]["data"] or {}
+    for point in [sections["current_capital"]["data"], *history.get("history", [])]:
+        for pair in (point or {}).get("linked_pairs", []):
+            pair["ref"] = local_ref("linked-pair", pair["ref"])
+            pair["debt_ref"] = local_ref("debt", pair["debt_ref"])
+            pair["debt_name"] = "Долг " + pair["debt_ref"]
+            pair["account_name"] = "Счёт " + pair["account_ref"]
+    allocation = sections["allocation_and_concentration"]["data"] or {}
+    for item in (allocation.get("allocation_by_account") or {}).get("items", []):
+        if item.get("account_ref"):
+            item["key"] = item["account_ref"]
+            item["label"] = "Счёт " + item["account_ref"]
+    for key in ("gold", "gold_snapshots"):
+        for item in (sections["clean_returns"]["data"] or {}).get(key, []):
+            item["name"] = "Золото"
+            item["account_name"] = "Счёт золота"

@@ -2262,7 +2262,12 @@ def test_nine_month_proof_needs_new_review_only_for_new_pdf_link(
     assert snapshot(database) == before
 
 
-def test_v42_proof_can_recover_xirr_without_changing_other_facts_or_evidence(database, monkeypatch):
+@pytest.mark.parametrize(
+    "revision", ["source_investment_semantics_v42", "source_investment_semantics_v43"]
+)
+def test_v42_proof_can_recover_xirr_without_changing_other_facts_or_evidence(
+    database, monkeypatch, revision
+):
     from test_statement_import_broker_statement_provisional import _add_money
 
     from hermes_finance.domain import xirr_roots
@@ -2277,7 +2282,7 @@ def test_v42_proof_can_recover_xirr_without_changing_other_facts_or_evidence(dat
         saved = save_semantics_proof(
             database,
             monkeypatch,
-            "source_investment_semantics_v42",
+            revision,
             "limited-xirr",
             raw=ET.tostring(root, encoding="utf-8"),
         )[0]

@@ -211,7 +211,7 @@ def _expenses(history, row):
         all_banks_covered=None,
         account_refs=[a["ref"] for a in data["accounts"]],
         manual_file=data["manual_file"],
-        manual_count=sum(a["count"] for a in data["additions"]),
+        manual_count=sum(a["count"] for a in data["additions"] if a["method"] != "report"),
         classification=marks,
         pair_totals_match=None,
         pair_comparable=None,
