@@ -11,7 +11,10 @@ from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, localcontext
 from pathlib import Path
 
+from sqlalchemy import or_, select
+
 from hermes_finance.domain.twrr import calculate_twrr
+from hermes_finance.persistence import ExternalFlow, HistoricalOwnerFlow, InKindMovement
 from hermes_finance.services import source_investment_proofs as proofs
 from hermes_finance.services.broker_statement_provisional import _minor
 from hermes_finance.services.portfolio_dietz import _Incomplete
@@ -28,37 +31,44 @@ from hermes_finance.services.statement_period import (
 )
 
 
+def read_coverage(path):
+    """A missing file is empty. An invalid one must never be replaced by an edit."""
+    if path.is_symlink() or path.resolve() != path.absolute():
+        raise ValueError("unsafe_coverage_path")
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(65537)
+    except FileNotFoundError:
+        return None, ()
+    if len(raw) > 65536:
+        raise ValueError("coverage_too_large")
+    data = json.loads(raw, object_pairs_hook=_unique_object)
+    if not isinstance(data, dict) or set(data) - {
+        "version", "continuous_no_external_flows", "reviewed_xml_priority",
+    }:
+        raise ValueError("invalid_coverage")
+    keys = data.get("continuous_no_external_flows")
+    priority = data.get("reviewed_xml_priority", [])
+    if (
+        data.get("version") != "statement_coverage_v1"
+        or not isinstance(keys, list)
+        or not isinstance(priority, list)
+        or any(
+            not isinstance(k, str) or len(k) != 64 or bytes.fromhex(k).hex() != k
+            for k in keys + priority
+        )
+    ):
+        raise ValueError("invalid_coverage")
+    return raw, tuple(sorted(set(keys) | {"xml:" + k for k in priority}))
+
+
 def confirmations(path):
     """Invalid, absent or superseded confirmations never disable daily estimates."""
     if not path:
         return ()
     try:
-        with Path(path).with_suffix(".statement-coverage.json").open("rb") as stream:
-            raw = stream.read(65537)
-        if len(raw) > 65536:
-            return ()
-        data = json.loads(raw, object_pairs_hook=_unique_object)
-        if not isinstance(data, dict) or set(data) - {
-            "version",
-            "continuous_no_external_flows",
-            "reviewed_xml_priority",
-        }:
-            return ()
-        keys = data["continuous_no_external_flows"]
-        priority = data.get("reviewed_xml_priority", [])
-        if (
-            data["version"] != "statement_coverage_v1"
-            or not isinstance(keys, list)
-            or not isinstance(priority, list)
-        ):
-            return ()
-        if any(
-            not isinstance(k, str) or len(k) != 64 or bytes.fromhex(k).hex() != k
-            for k in keys + priority
-        ):
-            return ()
-        return tuple(sorted(set(keys) | {"xml:" + k for k in priority}))
-    except (TypeError, KeyError, OSError, ValueError, RecursionError):
+        return read_coverage(Path(path).with_suffix(".statement-coverage.json"))[1]
+    except (TypeError, KeyError, OSError, ValueError, RecursionError, RuntimeError):
         return ()
 
 
@@ -136,16 +146,29 @@ def xml_priority_key(session, native, start, end, identity):
     ).hexdigest()
 
 
-def _verified_month(session, native, aid, start, end, views, keys):
-    if not views or evidence_key(native, aid, views) not in keys:
-        return None
+def _check_movements(session, aid, start, end):
+    # Start is an observed end-of-day value. A transfer between members
+    # still precludes a no-crossings assertion for each individual account.
+    for model, boundary, reason in (
+        (ExternalFlow, ExternalFlow.account_id == aid, "cash_movement"),
+        (HistoricalOwnerFlow, HistoricalOwnerFlow.account_id == aid, "cash_movement"),
+        (InKindMovement, or_(InKindMovement.source_account_id == aid,
+                             InKindMovement.destination_account_id == aid), "in_kind_movement"),
+    ):
+        if session.scalar(select(model.id).where(
+            boundary, model.event_date > start, model.event_date <= end
+        ).limit(1)) is not None:
+            raise _Incomplete(reason)
+
+
+def inspect_month(session, native, aid, start, end, views, identity, *, details=None):
+    """Verify both endpoints and all known crossings before any owner assertion."""
     _check_scope(session, {native: aid}, start, end)
+    _check_movements(session, aid, start, end)
     parts, movements, gifts, _ = _series(session, {native: aid}, start, end, set())
     if movements or gifts:
-        return None
-    priority = xml_priority_key(session, native, start, end, evidence_key(native, aid, views))
-    if priority and "xml:" + priority not in keys:
-        return None
+        raise _Incomplete("cash_movement")
+    priority = xml_priority_key(session, native, start, end, identity, details=details)
     marks, _ = _marks(session, native, {start, end})
     endpoints = None
     for view in views:
@@ -160,20 +183,21 @@ def _verified_month(session, native, aid, start, end, views, keys):
                 doc.get("warnings", [])
             )
             or doc["document_sha256"] != view["document_sha256"]
-            or not _internal_cash(session, native, aid, view)
         ):
-            return None
+            raise _Incomplete("incompatible_basis")
+        if not _internal_cash(session, native, aid, view):
+            raise _Incomplete("unclassified_cash")
         left, right = _endpoint(doc, True), _endpoint(doc, False)
         verified = ledger(session, view, native, aid, left[2], right[2])
         if (verified.start, verified.end) != (start, end):
-            return None
+            raise _Incomplete("incompatible_basis")
         # Compare cash and delivered quantities with the independently
         # reconciled history, including when the history spans several months.
         for d, point in ((start, left), (end, right)):
             # Include the adjoining monthly statement and every history
             # anchor. Equal holdings can still carry incompatible RUB values.
             if not marks.get(d) or any(m != point for m in marks[d]):
-                return None
+                raise _Incomplete("incompatible_basis")
             segments = [p for p in parts[native] if p.start <= d <= p.end]
             if not segments or any(
                 part.at(d) != point[:2]
@@ -181,43 +205,87 @@ def _verified_month(session, native, aid, start, end, views, keys):
                 or (d == part.end and part.closing != point)
                 for part in segments
             ):
-                return None
+                raise _Incomplete("incompatible_basis")
         if endpoints is not None and endpoints != (left, right):
-            return None
+            raise _Incomplete("incompatible_basis")
         endpoints = left, right
-    return (*endpoints, bool(priority))
+    if endpoints is None or endpoints[0][2] <= 0 or endpoints[1][2] < 0:
+        raise _Incomplete("invalid_valuation")
+    return (*endpoints, bool(priority)), priority
 
 
-def verified_months(session, accounts, periods, keys):
-    if not keys or len(accounts) != 1:
-        return {}
-    ((native, aid),) = accounts.items()
-    found = {}
+def monthly_inputs(session, native):
+    inputs, scope = _source_read_inputs(session, native)
+    if scope != {native}:
+        raise _Incomplete("statement_scope_ambiguous")
+    monthly = {}
+    for original, view, error in inputs:
+        dates = (str(original.covered_from), str(original.covered_to))
+        monthly.setdefault(dates, []).append(None if error else view)
+    return monthly
+
+
+def monthly_views(monthly, start, end):
+    views = monthly.get((str(start + timedelta(days=1)), str(end)), [])
+    if not views:
+        raise _Incomplete("statement_month_missing")
+    if not all(views):
+        raise _Incomplete("investment_proof_stale")
+    return views
+
+
+def _account_months(session, native, aid, periods, keys):
     try:
-        inputs, scope = _source_read_inputs(session, native)
-        if scope != {native}:
-            return {}
-        monthly = {}
-        for original, view, error in inputs:
-            dates = (str(original.covered_from), str(original.covered_to))
-            monthly.setdefault(dates, []).append(None if error else view)
+        monthly = monthly_inputs(session, native)
     except (ArithmeticError, KeyError, ValueError, TypeError, _Incomplete):
         return {}
+    found = {}
     for kind, start, end in periods:
         if kind != "month":
             continue
-        views = monthly.get((str(start + timedelta(days=1)), str(end)), [])
-        if not views or not all(views):
-            continue
         try:
+            views = monthly_views(monthly, start, end)
+            identity = evidence_key(native, aid, views)
+            if identity not in keys:
+                continue
             with localcontext() as ctx:
                 ctx.prec, ctx.rounding = 80, ROUND_HALF_UP
-                points = _verified_month(session, native, aid, start, end, views, keys)
-            if points and points[0][2] > 0 and points[1][2] >= 0:
+                points, priority = inspect_month(session, native, aid, start, end, views, identity)
+            if not priority or "xml:" + priority in keys:
                 found[start, end] = points
         except (ArithmeticError, KeyError, ValueError, TypeError, _Incomplete):
             continue
     return found
+
+
+def combine_months(members):
+    """Keep the account identities and all marks across seams, even for equal totals."""
+    if not members:
+        return {}
+    if len(members) == 1:
+        return next(iter(members.values()))
+    result = {}
+    for dates in set.intersection(*(set(m) for m in members.values())):
+        edges = []
+        for side in (0, 1):
+            marks = {aid: m[dates][side] for aid, m in members.items()}
+            edges.append((sum(p[0] for p in marks.values()), marks, sum(p[2] for p in marks.values())))
+        result[dates] = (*edges, any(m[dates][2] for m in members.values()))
+    return result
+
+
+def verified_months(session, accounts, periods, keys, *, cache=None):
+    if not keys or len(set(accounts.values())) != len(accounts):
+        return {}
+    # The caller only shares this memo within one calendar and read snapshot.
+    if cache is None:
+        cache = {}
+    members = {}
+    for native, aid in accounts.items():
+        if (native, aid) not in cache:
+            cache[native, aid] = _account_months(session, native, aid, periods, keys)
+        members[aid] = cache[native, aid]
+    return combine_months(members)
 
 
 def exact_return(months, start, end, estimate):
