@@ -258,7 +258,7 @@ def _payments(session, month, accounts, assets, proofs):
             )
 
 
-def _purchases(session, month, accounts, assets, proofs):
+def _purchases(session, month, accounts, assets, proofs, *, for_budget=False):
     """Only a current BUY with an effective settlement debit can be allocated.
     The owner still has to indicate which payment funded it.
     """
@@ -307,6 +307,11 @@ def _purchases(session, month, accounts, assets, proofs):
                 day=day,
                 instrument_name=asset.name,
                 amount_kopecks=str(-int(settlement["signed_kopecks"])),
+                **(
+                    dict(instrument_id=trade.instrument_id, executed_on=event["execution_date"])
+                    if for_budget
+                    else {}
+                ),
             )
         except (*SOURCE_FAILURES, StopIteration):
             continue
@@ -345,22 +350,13 @@ def _distribution(item, eligible, override, valid):
     return basis, {k + "_kopecks": str(v) for k, v in result.items()}
 
 
-def read(session, month, *, include_material=False):
+def read(session, month, *, include_material=False, for_budget=False):
     accounts = {a.id: a for a in session.scalars(select(Account).order_by(Account.id))}
     brokers = {i: a for i, a in accounts.items() if a.account_type in ACCOUNTS}
     assets = {a.id: a for a in session.scalars(select(Instrument))}
     rules = list(_rules(session, brokers))
     proofs = broker_money.latest_proofs(session)
     entries = list(_payments(session, month, accounts, assets, proofs))
-    purchases = list(
-        _purchases(
-            session,
-            month,
-            {i["account_id"] for i in entries if i["kind"] in SECURITY_PAYOUTS},
-            assets,
-            proofs,
-        )
-    )
     keys = [r["income_key"] for r in entries]
     latest = {
         r.income_key: r
@@ -371,6 +367,20 @@ def read(session, month, *, include_material=False):
         )
     }
     saved = {key: json.loads(r.allocations_json) for key, r in latest.items()}
+    # Historical exports only need to revalidate assigned purchases. The
+    # interactive editor still shows every eligible option, including unused buys.
+    purchases = []
+    if not for_budget or any(r["purchase_key"] for r in saved.values()):
+        purchases = list(
+            _purchases(
+                session,
+                month,
+                {i["account_id"] for i in entries if i["kind"] in SECURITY_PAYOUTS},
+                assets,
+                proofs,
+                for_budget=for_budget,
+            )
+        )
     # A disputed link holds its share until the owner explicitly releases
     # it. Otherwise a later restoration could silently double-assign it.
     used = defaultdict(int)
