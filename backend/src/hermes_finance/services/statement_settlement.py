@@ -193,7 +193,10 @@ def _nkd_postings(plan, view, days):
 
 
 def _check_basis(session, before, after, trade, principal, nkd):
-    from hermes_finance.services.source_instrument_returns import _bond_total_basis
+    from hermes_finance.services.source_instrument_returns import (
+        _bond_total_basis,
+        _native_total_basis,
+    )
 
     core = trade["core"]
     kinds = []
@@ -205,15 +208,21 @@ def _check_basis(session, before, after, trade, principal, nkd):
     quoted_total = Decimal(core["price"]) * Decimal(core["quantity"])
     if kinds[0] == "stock":
         _require(not nkd and (100 * quoted_total).to_integral_value() == principal)
-    elif nkd is not None:
-        # A contrary accepted cash proof or an explicit conflicting nominal
-        # blocks this basis. Never infer a nominal from the holding or a quote.
+        return
+    if nkd is not None:
         basis = _bond_total_basis(
             session, trade, set(), documents=[before["document"], after["document"]]
         )
         _require(basis == "includes_paid_nkd")
-        if face := trade.get("face_value"):
-            _require((quoted_total * Decimal(face)).to_integral_value() == principal)
+    else:
+        _require(_native_total_basis(session, trade) in (None, "includes_paid_nkd"))
+    # Without a separate accrued-interest amount the one debit proves only
+    # the gross total. A dated nominal still sets a lower bound for that total.
+    if face := trade.get("face_value"):
+        nominal = Decimal(face)
+        _require(nominal.is_finite() and nominal > 0)
+        clean = (quoted_total * nominal).to_integral_value()
+        _require(clean <= principal if nkd is None else clean == principal)
 
 
 def _deliveries(session, previous, current, start):

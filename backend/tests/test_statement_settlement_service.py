@@ -97,6 +97,16 @@ def _pair(database, monkeypatch, *, bond=False, extra=False, fault=None):
             update_instrument(session, 1, instrument_type="bond")
     for pending in (True, False):
         root = _original(pending, bond)
+        if fault in ("nominal_without_nkd", "gross_only"):
+            path = ".//m:Details2[@trade_no1]" if pending else ".//m:Details[@trade_no]"
+            trade = root.find(path, NS)
+            trade.attrib.pop("summ_nkd2" if pending else "summ_nkd")
+            trade.set("nominal", "101.005" if fault == "nominal_without_nkd" else "100")
+            if not pending:
+                rows = root.find(".//m:rn_Collection", NS)
+                principal, _, interest = list(rows)
+                principal.find(".//m:p_code[@volume]", NS).set("volume", "-202")
+                rows.remove(interest)
         if fault == "nominal":
             # A documented nominal contradicts the paid principal by one kopeck.
             path = ".//m:Details2[@trade_no1]" if pending else ".//m:Details[@trade_no]"
@@ -198,7 +208,11 @@ def test_matched_delivery_allows_explicit_xml_review_only(database, monkeypatch,
         assert evidence == settlement_evidence(session, ACCOUNT, JAN, FEB)
         diff = "1800" if bond else "2000"
         assert prior == dict(
-            closing_delta_kopecks="-" + diff, pnl_delta_kopecks="-" + diff, trades=[]
+            closing_delta_kopecks="-" + diff,
+            pnl_delta_kopecks="-" + diff,
+            next_closing_delta_kopecks="0",
+            next_pnl_delta_kopecks=diff,
+            trades=evidence["trades"],
         )
         assert evidence["previous_closing_delta_kopecks"] == "-" + diff
         assert evidence["previous_pnl_delta_kopecks"] == "-" + diff
@@ -233,6 +247,16 @@ def test_matched_delivery_allows_explicit_xml_review_only(database, monkeypatch,
         assert exact.exact_return(chain, dec, FEB, {})["basis"] == "statement_no_external_flows_xml"
 
 
+def test_one_bond_debit_can_prove_the_total_without_assigning_accrued_interest(
+    database, monkeypatch
+):
+    _pair(database, monkeypatch, bond=True, fault="gross_only")
+    with database.session_factory() as session, source_read_snapshot(session):
+        (trade,) = settlement_evidence(session, ACCOUNT, JAN, FEB)["trades"]
+        assert trade["trade_amount_kopecks"] == "20200"
+        assert "accrued_interest_kopecks" not in trade
+
+
 @pytest.mark.parametrize(
     "fault",
     [
@@ -244,6 +268,7 @@ def test_matched_delivery_allows_explicit_xml_review_only(database, monkeypatch,
         "price",
         "nkd",
         "nominal",
+        "nominal_without_nkd",
         "offset_isin",
         "delivery",
         "fee",
@@ -257,6 +282,8 @@ def test_opposite_deltas_never_replace_delivery_proof(database, monkeypatch, fau
         assert all(r["status"] == "current" for r in proofs.read_reports(session))
         with pytest.raises(_Incomplete, match="incompatible_basis"):
             exact.xml_priority_key(session, ACCOUNT, JAN, FEB, "review")
+        with pytest.raises(_Incomplete, match="incompatible_basis"):
+            exact.xml_priority_key(session, ACCOUNT, date(2029, 12, 31), JAN, "earlier")
         if fault == "unexplained_penny":
             estimate = statement_daily_twrr(
                 session, {ACCOUNT: 1}, JAN, FEB, ClosePrices(), calendar=True

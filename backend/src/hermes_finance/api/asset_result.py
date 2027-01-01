@@ -253,6 +253,8 @@ class ReviewedDelivery(DTO):
 class ReviewedDifference(DTO):
     previous_closing_delta_kopecks: str | None = None
     previous_pnl_delta_kopecks: str | None = None
+    next_closing_delta_kopecks: str | None = None
+    next_pnl_delta_kopecks: str | None = None
     closing_delta_kopecks: str
     pnl_delta_kopecks: str
     trades: list[ReviewedDelivery]

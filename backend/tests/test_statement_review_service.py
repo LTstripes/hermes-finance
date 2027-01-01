@@ -114,6 +114,31 @@ def test_crossing_requires_separate_choice_and_recheck(database, monkeypatch):
         assert group["longest_confirmed"]["exact_twrr"] == group["rows"][0]["exact_twrr"]
 
 
+def test_revoke_after_new_movement_clears_both_keys(database, monkeypatch):
+    _pair(database, monkeypatch, bond=True)
+    with TestClient(create_app(database)) as client:
+        _, decision = _read(client, JAN, FEB, 1)
+        assert client.post(REVIEW, json={**decision, "approve_xml": True}).status_code == 200
+        assert len(exact.confirmations(database.database_path)) == 2
+        with database.session_factory() as session:
+            m = create_reporting_month(session, year=FEB.year, month=FEB.month, snapshot_date=FEB)
+            session.add(
+                InKindMovement(
+                    reporting_month_id=m.id,
+                    destination_account_id=1,
+                    event_date=FEB,
+                    movement_kind="external_in",
+                    provenance_kind="synthetic",
+                )
+            )
+            session.commit()
+        blocked, revoke = _read(client, JAN, FEB, 1)
+        assert blocked["can_revoke"] and not blocked["can_confirm"]
+        revoke.update(action="revoke", continuous_no_crossings=False)
+        assert client.post(REVIEW, json=revoke).status_code == 200
+        assert exact.confirmations(database.database_path) == ()
+
+
 def test_no_override_for_external_cash(database, monkeypatch):
     with database.session_factory() as session:
         _second_account(session)

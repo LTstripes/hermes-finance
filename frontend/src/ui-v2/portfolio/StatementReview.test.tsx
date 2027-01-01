@@ -22,6 +22,8 @@ const difference = {
     },
   ],
 };
+const syntheticFingerprint = "a".repeat(64);
+
 function preview() {
   return {
     start: feb.start,
@@ -29,7 +31,7 @@ function preview() {
     can_confirm: true,
     can_revoke: false,
     needs_xml: true,
-    token: "a".repeat(64),
+    token: syntheticFingerprint,
     reason: null,
     rows: [1, 2].map((id) => ({
       ...feb,

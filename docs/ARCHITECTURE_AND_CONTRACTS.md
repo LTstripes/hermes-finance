@@ -8580,7 +8580,7 @@ An in-kind transfer, owner funding event, gift or offsetting cash legs prevent
 the no-crossings path even where net flows are zero. The ordinary performance
 reader retains its rules for transfers internal to a broader portfolio.
 
-For a pending purchase delivered in the next month, the second month's XML
+For a pending purchase delivered in the next month, each month's XML
 priority binds both proof digests and the reconciled trades. Require matching
 trade identities, settlement, custody, RUB consideration, accrued interest,
 fees, individual PDF holdings and adjacent native inventories. The preceding

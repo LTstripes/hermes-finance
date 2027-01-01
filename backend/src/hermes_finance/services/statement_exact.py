@@ -7,6 +7,7 @@ evidence. Rates and RUB values never come from the local file.
 
 import hashlib
 import json
+from calendar import monthrange
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, localcontext
 from pathlib import Path
@@ -111,7 +112,7 @@ def _internal_cash(session, native, account_id, view):
     return True
 
 
-def xml_priority_key(session, native, start, end, identity, *, details=None):
+def xml_priority_key(session, native, start, end, identity, *, details=None, views=None):
     """A discrepancy on another date cannot authorize this boundary or veto it."""
     applicable = {r.id: p for r, p in proofs._report_rows(session) if p["native_account"] == native}
     conflicts = []
@@ -153,6 +154,25 @@ def xml_priority_key(session, native, start, end, identity, *, details=None):
         ).hexdigest()
     if len(conflicts) != 1:
         raise _Incomplete("incompatible_basis")
+    if views is None:
+        views = monthly_views(monthly_inputs(session, native), start, end)
+    if any(t["state"] == "pending" for view in views for t in view["document"]["trades"]):
+        # The earlier month must not be a shortcut around the paired check.
+        # Its priority also expires on a change to the later delivery proof.
+        following = end + timedelta(days=1)
+        following = following.replace(day=monthrange(following.year, following.month)[1])
+        evidence = settlement_evidence(session, native, end, following)
+        if details is not None:
+            details.update(
+                closing_delta_kopecks=evidence["previous_closing_delta_kopecks"],
+                pnl_delta_kopecks=evidence["previous_pnl_delta_kopecks"],
+                next_closing_delta_kopecks=evidence["closing_delta_kopecks"],
+                next_pnl_delta_kopecks=evidence["pnl_delta_kopecks"],
+                trades=evidence["trades"],
+            )
+        return hashlib.sha256(
+            json.dumps(["reviewed_xml_pending_v1", identity, evidence], sort_keys=True).encode()
+        ).hexdigest()
     if details is not None:
         details.update(
             closing_delta_kopecks=conflicts[0][3], pnl_delta_kopecks=conflicts[0][4], trades=[]
@@ -188,14 +208,13 @@ def _check_movements(session, aid, start, end):
             raise _Incomplete(reason)
 
 
-def inspect_month(session, native, aid, start, end, views, identity, *, details=None):
+def inspect_month(session, native, aid, start, end, views, priority):
     """Verify both endpoints and all known crossings before any owner assertion."""
     _check_scope(session, {native: aid}, start, end)
     _check_movements(session, aid, start, end)
     parts, movements, gifts, _ = _series(session, {native: aid}, start, end, set())
     if movements or gifts:
         raise _Incomplete("cash_movement")
-    priority = xml_priority_key(session, native, start, end, identity, details=details)
     marks, _ = _marks(session, native, {start, end})
     endpoints = None
     for view in views:
@@ -238,7 +257,7 @@ def inspect_month(session, native, aid, start, end, views, identity, *, details=
         endpoints = left, right
     if endpoints is None or endpoints[0][2] <= 0 or endpoints[1][2] < 0:
         raise _Incomplete("invalid_valuation")
-    return (*endpoints, bool(priority)), priority
+    return (*endpoints, bool(priority))
 
 
 def monthly_inputs(session, native):
@@ -277,9 +296,11 @@ def _account_months(session, native, aid, periods, keys):
                 continue
             with localcontext() as ctx:
                 ctx.prec, ctx.rounding = 80, ROUND_HALF_UP
-                points, priority = inspect_month(session, native, aid, start, end, views, identity)
-            if not priority or "xml:" + priority in keys:
-                found[start, end] = points
+                priority = xml_priority_key(session, native, start, end, identity, views=views)
+                if not priority or "xml:" + priority in keys:
+                    found[start, end] = inspect_month(
+                        session, native, aid, start, end, views, priority
+                    )
         except (ArithmeticError, KeyError, ValueError, TypeError, _Incomplete):
             continue
     return found

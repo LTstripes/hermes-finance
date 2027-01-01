@@ -9,6 +9,8 @@ type Period = { start: string; end: string };
 type Difference = {
   previous_closing_delta_kopecks: string | null;
   previous_pnl_delta_kopecks: string | null;
+  next_closing_delta_kopecks: string | null;
+  next_pnl_delta_kopecks: string | null;
   closing_delta_kopecks: string;
   pnl_delta_kopecks: string;
   trades: {
@@ -79,6 +81,13 @@ function Delta({ d }: { d: Difference }) {
         )}{" "}
         по остатку {rub(d.closing_delta_kopecks, true)}, по результату{" "}
         {rub(d.pnl_delta_kopecks, true)}.
+        {d.next_closing_delta_kopecks != null && (
+          <>
+            {" "}
+            За следующий месяц по остатку {rub(d.next_closing_delta_kopecks, true)}, по результату{" "}
+            {rub(d.next_pnl_delta_kopecks, true)}.
+          </>
+        )}
       </p>
     </div>
   );

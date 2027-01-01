@@ -220,7 +220,7 @@ SEMANTIC_MODULES = (
 # local statement assertion grants no new authority to write financial facts.
 SEMANTICS_PIN = (
     "source_investment_semantics_v43",
-    "84f77e660aca6c565f490a81e7479f38233764b710d82b9f81a60cfeba2171b0",
+    "7c05adc664e4d0e51cb6cae38b12d4b3b2b58046addf869575a0e3767f063a1f",
 )
 
 

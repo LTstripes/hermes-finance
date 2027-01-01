@@ -90,13 +90,16 @@ def _preview(session, account_id, start, end, prices, keys, raw):
                 identity = exact.evidence_key(native, aid, views)
                 required.add(identity)
                 details = {}
-                points, priority = exact.inspect_month(
-                    session, native, aid, left, right, views, identity, details=details
+                # A later movement can block calculation without extinguishing
+                # the owner's ability to withdraw the associated XML choice.
+                priority = exact.xml_priority_key(
+                    session, native, left, right, identity, details=details, views=views
                 )
                 if priority:
                     required.add("xml:" + priority)
                     details.pop("evidence_digest", None)
                     row["difference"] = details
+                points = exact.inspect_month(session, native, aid, left, right, views, priority)
                 row.update(
                     opening_kopecks=str(points[0][2]),
                     closing_kopecks=str(points[1][2]),
@@ -132,7 +135,7 @@ def _preview(session, account_id, start, end, prices, keys, raw):
         reason=reason,
         can_confirm=reason is None and not required <= keys,
         can_revoke=bool(keys & required),
-        needs_xml=any(k.startswith("xml:") for k in required - keys),
+        needs_xml=any(r["difference"] is not None and not r["confirmed"] for r in rows),
     )
     token = hashlib.sha256(
         json.dumps(
