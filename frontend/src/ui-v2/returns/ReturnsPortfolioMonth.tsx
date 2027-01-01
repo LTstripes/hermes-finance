@@ -3,9 +3,9 @@ import { Link } from "react-router";
 import { apiRequest } from "../../api/client";
 import { reasonCopy } from "../../lib/reasonCopy";
 import { performanceDetailHref } from "../capitalPerformanceContext";
-import { dailyGap, type DailyTwrr } from "./PortfolioRates";
 import {
   type Context,
+  dateLabel,
   type Overview,
   type Period,
   type PortfolioAccount,
@@ -13,8 +13,9 @@ import {
   samePeriod,
   unavailable,
 } from "./model";
-import { CompactValue } from "./ReturnsInfo";
+import { type DailyTwrr, dailyGap } from "./PortfolioRates";
 import styles from "./Returns.module.css";
+import { CompactValue } from "./ReturnsInfo";
 import { useReturnsInvalidated } from "./useReturnsInvalidated";
 
 type StatementRow = Period & {
@@ -254,8 +255,9 @@ export function CapitalPeriod({ data, context }: { data: Overview; context: Cont
     ...(rate.value == null ? rate.reason_codes : []),
     ...(pnl.value == null ? pnl.reason_codes : []),
   ]);
-  if (accounts.some((a) => a.membership === "unknown"))
-    reasons.delete("not_computable_scope_membership_history_missing");
+  const gaps = accounts.filter((a) => a.membership === "unknown");
+  const selection = gaps.length === 1 ? `&prepare_account=${gaps[0].id}` : "";
+  if (gaps.length) reasons.delete("not_computable_scope_membership_history_missing");
   if (accounts.some((a) => a.membership === "changed"))
     reasons.delete("not_computable_scope_membership_changed");
   const messages = new Set(
@@ -300,6 +302,12 @@ export function CapitalPeriod({ data, context }: { data: Overview; context: Cont
         </p>
       )}
       {accounts.length > 0 && <Composition accounts={accounts} context={context} />}
+      {gaps.length > 0 && (
+        <p>
+          Проверь состав с {dateLabel(period.start)} по {dateLabel(period.end)} включительно. Для
+          расчёта за месяц нужна и дата закрытия предыдущего месяца.
+        </p>
+      )}
       {rate.value === null && (
         <p>Точная TWRR пока недоступна. {Array.from(messages).slice(0, 2).join(" ")}</p>
       )}
@@ -307,7 +315,9 @@ export function CapitalPeriod({ data, context }: { data: Overview; context: Cont
         <p>Изменение стоимости в рублях пока неизвестно. {Array.from(messages)[0]}</p>
       )}
       <div className={styles.portfolioLinks}>
-        <Link to={`${prepare}&prepare_reason=membership_history#performance-preparation`}>
+        <Link
+          to={`${prepare}&prepare_reason=membership_history${selection}#performance-preparation`}
+        >
           Проверить состав счетов
         </Link>
         <Link to={`${prepare}#funding-review`}>Сверить вводы и выводы</Link>

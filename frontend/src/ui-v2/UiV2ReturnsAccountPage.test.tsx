@@ -13,10 +13,10 @@ import {
   may,
   overviewFixture,
 } from "./returns/fixtures";
+import type { Period } from "./returns/model";
+import { monthReturnsPath } from "./returns/monthLink";
 import { ReturnsLegacyRedirect } from "./returns/ReturnsLegacyRedirect";
 import UiV2ReturnsAccountPage from "./UiV2ReturnsAccountPage";
-import { monthReturnsPath } from "./returns/monthLink";
-import type { Period } from "./returns/model";
 
 test("portfolio month navigation uses calendar boundaries across years and leap days", () => {
   expect(monthReturnsPath({ year: 2031, month: 1 })).toContain("start=2030-12-31&end=2031-01-31");
@@ -131,6 +131,7 @@ test("statement numbers, warnings and links stay separate from historical scope 
   );
   const capital = screen.getByRole("region", { name: /Ликвидный капитал/ });
   expect(capital).toHaveTextContent("Нужно подтвердить участие · Брокерский");
+  expect(capital).toHaveTextContent(/нужна и дата закрытия предыдущего месяца/);
   expect(capital).toHaveTextContent("Исключены · Резерв");
   expect(capital).toHaveTextContent(/внешних пополнений/);
   expect(capital).not.toHaveTextContent("−125 ₽");
@@ -139,7 +140,7 @@ test("statement numbers, warnings and links stay separate from historical scope 
   const diagnostics = `/v2/returns/account?start=${may.start}&end=${may.end}&scope=portfolio&diagnostics=performance`;
   expect(within(capital).getByRole("link", { name: "Проверить состав счетов" })).toHaveAttribute(
     "href",
-    `${diagnostics}&prepare_reason=membership_history#performance-preparation`,
+    `${diagnostics}&prepare_reason=membership_history&prepare_account=1#performance-preparation`,
   );
   expect(within(capital).getByRole("link", { name: "Сверить вводы и выводы" })).toHaveAttribute(
     "href",
