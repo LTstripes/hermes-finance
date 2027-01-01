@@ -57,6 +57,8 @@ from hermes_finance.services.payout_scope import excluded_accounts
 from hermes_finance.services.reporting_months import get_reporting_month
 from hermes_finance.services.settings import parse_passive_income_history_start_month
 
+DEPOSIT_OVERLAP_WARNING = "В этом прогнозе проценты с датой и оценка по снимку одного счёта сложены. Возможен двойной учёт."
+
 
 @coherent_read_operation
 def forecast_passive_income(
@@ -108,43 +110,7 @@ def forecast_passive_income(
     estimates = [amount for row in deposits for amount in row.monthly if amount is not None]
 
     # 4. Actual net dividends from closed reporting months
-    closed_months = session.execute(
-        select(
-            ReportingMonth.id,
-            ReportingMonth.year,
-            ReportingMonth.month,
-            ReportingMonth.snapshot_date,
-        )
-        .where(
-            ReportingMonth.status == ReportingMonthStatus.CLOSED.value,
-            ReportingMonth.period_start <= month.period_start,
-            ReportingMonth.snapshot_date <= month.snapshot_date,
-        )
-        .order_by(ReportingMonth.year, ReportingMonth.month)
-    ).all()
-
-    excluded = excluded_accounts(session, month.snapshot_date, month.id)
-    totals = {row.id: 0 for row in closed_months}
-    historical = {row.id: row.snapshot_date for row in closed_months}
-    flow = InvestmentCashFlow
-    for mid, account, day, net in session.execute(
-        select(
-            flow.reporting_month_id, flow.account_id, flow.event_date, flow.net_amount_kopecks
-        ).where(
-            flow.reporting_month_id.in_(totals.keys()),
-            flow.flow_type == "dividend",
-            flow.event_date <= month.snapshot_date,
-            flow.account_id.not_in(excluded),
-        )
-    ):
-        if account not in excluded_accounts(
-            session, historical[mid], mid
-        ) and account not in excluded_accounts(session, day, mid):
-            totals[mid] += net
-    dividend_months = [
-        MonthlyPassiveIncome(year=row.year, month=row.month, amount=RubleAmount(totals[row.id]))
-        for row in closed_months
-    ]
+    dividend_months = dividend_history(session, month)
 
     # 5. Delegate to pure calculator
     # Settings are optional for this read path. Do not call
@@ -178,7 +144,48 @@ def forecast_passive_income(
             result,
             warnings=(
                 *result.warnings,
-                "В этом прогнозе проценты с датой и оценка по снимку одного счёта сложены. Возможен двойной учёт.",
+                DEPOSIT_OVERLAP_WARNING,
             ),
         )
     return result
+
+
+def dividend_history(session: Session, month: ReportingMonth) -> list[MonthlyPassiveIncome]:
+    """Closed observations through the snapshot with dated account membership."""
+    closed_months = session.execute(
+        select(
+            ReportingMonth.id,
+            ReportingMonth.year,
+            ReportingMonth.month,
+            ReportingMonth.snapshot_date,
+        )
+        .where(
+            ReportingMonth.status == ReportingMonthStatus.CLOSED.value,
+            ReportingMonth.period_start <= month.period_start,
+            ReportingMonth.snapshot_date <= month.snapshot_date,
+        )
+        .order_by(ReportingMonth.year, ReportingMonth.month)
+    ).all()
+
+    excluded = excluded_accounts(session, month.snapshot_date, month.id)
+    totals = {row.id: 0 for row in closed_months}
+    historical = {row.id: row.snapshot_date for row in closed_months}
+    flow = InvestmentCashFlow
+    for mid, account, day, net in session.execute(
+        select(
+            flow.reporting_month_id, flow.account_id, flow.event_date, flow.net_amount_kopecks
+        ).where(
+            flow.reporting_month_id.in_(totals.keys()),
+            flow.flow_type == "dividend",
+            flow.event_date <= month.snapshot_date,
+            flow.account_id.not_in(excluded),
+        )
+    ):
+        if account not in excluded_accounts(
+            session, historical[mid], mid
+        ) and account not in excluded_accounts(session, day, mid):
+            totals[mid] += net
+    return [
+        MonthlyPassiveIncome(year=row.year, month=row.month, amount=RubleAmount(totals[row.id]))
+        for row in closed_months
+    ]
