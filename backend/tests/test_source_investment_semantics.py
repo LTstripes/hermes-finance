@@ -215,7 +215,7 @@ SEMANTIC_MODULES = (
 # V42 requires a new investment review for newly matched nine-month tax notes.
 SEMANTICS_PIN = (
     "source_investment_semantics_v42",
-    "64c1f8cd0d6080ab818c1cbfa70d25b898f5740924aa7c32b43513142b589123",
+    "220d7cbda8093a6e51a4a039f8b00153043cc757ffd86e03f5e1647aaa1a224f",
 )
 
 

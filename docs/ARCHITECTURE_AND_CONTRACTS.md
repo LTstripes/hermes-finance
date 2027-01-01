@@ -2817,8 +2817,8 @@ recognizes complete native coupon wording, halfyear dividends and nine-month
 dividends. Only the latter additional period allows the exact trailing
 `. Эмитентом уменьшена НОБ` annotation after the tax note. It cannot add a tax
 movement. V1 and other period shapes stay unchanged. Investment semantics v42
-requires fresh confirmation for an older proof whose bound XML newly links
-that annotation. Unchanged v41 receipts require their exact dependencies and
+requires fresh confirmation if the bound XML contains the newly recognized
+annotation. Unchanged v41 receipts require their exact dependencies and
 sealed transfer grammar. Existing multiplicity, overlap,
 final-net, source/currentness, reserved Apply and GET guards remain authoritative.
 Missing registration bridges can be created with an explicit create-only registry

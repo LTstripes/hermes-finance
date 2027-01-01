@@ -67,11 +67,19 @@ def test_nine_month_dividend_requires_a_complete_note_and_v2(suffix):
         text + " возврат",
         text + "\n",
         text + ". Эмитентом уменьшена",
+        text.replace('ПАО "Synthetic"', 'пао " "'),
+        text.replace('ПАО "Synthetic"', "ПАО «»"),
+        text.replace('ПАО "Synthetic"', "ПАО МКК « »"),
+        text.replace('ПАО "Synthetic"', "ПАО «Synthetic"),
         text.replace("1-01-12345-A", "unknown"),
         text.replace("17 руб.", "17.001 руб."),
         text.replace("9 месяцев", "8 месяцев"),
     ):
         assert _pattern_v2("Перевод", bad) == "unsupported"
+    assert (
+        _pattern_v2("Перевод", text.replace('"Synthetic"', "«Синтетика»"))
+        == "dividend_paid_candidate"
+    )
 
 
 def test_create_only_registration_mapping_never_reassigns_existing_identity(database):

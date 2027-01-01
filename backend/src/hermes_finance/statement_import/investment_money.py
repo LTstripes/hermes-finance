@@ -25,6 +25,14 @@ _NINE_MONTH = re.compile(r"Дивиденды за 9 месяцев [0-9]{4} г\
 _REDUCED_BASE = ". Эмитентом уменьшена НОБ"
 
 
+def _named_issuer(issuer: str) -> bool:
+    name = re.sub(r"^(?:МКПАО|ПАО|АО|ОАО) +(?:МКК +)?", "", issuer, flags=re.IGNORECASE)
+    return bool(
+        re.fullmatch(r'"[^"()\r\n]+"|«[^«»()\r\n]+»|[^"«»()\r\n]+', name)
+        and name.strip().strip('"«»').strip()
+    )
+
+
 def parse_investment_money_security(narrative: str) -> MoneySecurity | None:
     original = parse_money_security(narrative)
     if original is not None:
@@ -33,7 +41,8 @@ def parse_investment_money_security(narrative: str) -> MoneySecurity | None:
         return None
     # Only the exact tax note following a nine-month dividend is a display
     # annotation. It supplies neither an amount nor a separate tax movement.
-    if _NINE_MONTH.match(narrative):
+    has_annotation = bool(_NINE_MONTH.match(narrative) and narrative.endswith(_REDUCED_BASE))
+    if has_annotation:
         narrative = narrative.removesuffix(_REDUCED_BASE)
     for pattern, kind in ((_COUPON, "coupon"), (_DIVIDEND, "dividend")):
         match = pattern.fullmatch(narrative)
@@ -44,6 +53,8 @@ def parse_investment_money_security(narrative: str) -> MoneySecurity | None:
                 datetime.strptime(match["date"], "%d.%m.%y")
             except ValueError:
                 return None
+        if has_annotation and not _named_issuer(match["issuer"]):
+            return None
         if not re.sub(r"^(?:МКПАО|ПАО|АО|ОАО)\s*", "", match["issuer"]).strip('" '):
             return None
         return MoneySecurity(match["reg"].upper(), match["issuer"], kind)
@@ -64,7 +75,7 @@ def parse_financial_payout_security(narrative: str) -> MoneySecurity | None:
         return None
     if (
         parsed.kind == "coupon"
-        or _NINE_MONTH.match(narrative)
+        or (_NINE_MONTH.match(narrative) and _named_issuer(parsed.issuer_name))
         or re.match(r"Дивиденды за (?:[12] )?полугодие [0-9]{4} г\. ", narrative, re.IGNORECASE)
     ):
         return parsed
