@@ -585,7 +585,16 @@ def test_historical_publication_can_be_added_late_without_changing_new_terms(cli
             assert exported["positions"][0]["yields"] == [ytm, offer]
             assert exported["known_at_snapshot"]["sources"][0]["effective_on"] == "2030-01-05"
             assert all("account_name" not in p and p["account_ref"] for p in exported["positions"])
-            assert exported["known_at_snapshot"]["values"][key] == saved
+            assert exported["known_at_snapshot"]["values"][key] == {
+                **saved,
+                "payments": [
+                    {
+                        "date": "2031-01-31",
+                        "coupon_kopecks": "10000",
+                        "principal_kopecks": "100000",
+                    }
+                ],
+            }
             assert "document?id=private" not in str(report)
 
 

@@ -1075,8 +1075,8 @@ def test_capital_spending_reconciles_only_confirmed_links_without_changing_repor
     assert bridge["breakdown"]["unexplained"] == _rub("-400.00")
     assert bridge["flow_breakdown"]["unexplained"] == _rub("-249.99")
     change = report["expense_reconciliation"]["latest_capital_change"]
-    assert change["report"]["unexplained_kopecks"] == -24999
-    assert change["with_diary"]["unexplained_kopecks"] == 0
+    assert change["report"]["unexplained_kopecks"] == "-24999"
+    assert change["with_diary"]["unexplained_kopecks"] == "0"
 
 
 def test_capital_spending_pending_then_replaced_with_signed_difference(client, closed_october):
