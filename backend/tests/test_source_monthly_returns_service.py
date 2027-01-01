@@ -279,14 +279,15 @@ def test_v2_custody_confirmation_stays_readonly_current_only_for_old_id_grammar(
     assert db.database_path.read_bytes() == after_confirmation_bytes
 
 
-def test_v3_custody_confirmation_retains_exact_read_only_dependencies(db, monkeypatch):
+@pytest.mark.parametrize("prior", ["source_custody_structure_v3", "source_custody_structure_v4"])
+def test_prior_custody_confirmation_retains_exact_read_only_dependencies(db, monkeypatch, prior):
     from copy import deepcopy
 
     from hermes_finance.services import source_return_proofs as proofs
     from hermes_finance.services.source_monthly_returns import _selected_sources
 
     with monkeypatch.context() as previous:
-        previous.setattr(proofs, "STRUCTURE_SEMANTICS", proofs.PREVIOUS_STRUCTURE_SEMANTICS)
+        previous.setattr(proofs, "STRUCTURE_SEMANTICS", prior)
         _, _, preview = proof_preview(db)
         ack = proof_confirm(db, preview, request_id="custody-v3-compat")
     before = snapshot(db)
@@ -304,7 +305,10 @@ def test_v3_custody_confirmation_retains_exact_read_only_dependencies(db, monkey
     assert db.database_path.read_bytes() == before_bytes
 
 
-@pytest.mark.parametrize("prior", ["source_custody_structure_v2", "source_custody_structure_v3"])
+@pytest.mark.parametrize(
+    "prior",
+    ["source_custody_structure_v2", "source_custody_structure_v3", "source_custody_structure_v4"],
+)
 def test_prior_custody_pending_preview_cannot_cross_semantics_revision(db, monkeypatch, prior):
     from hermes_finance.services import source_return_proofs as proofs
 
@@ -843,7 +847,7 @@ def test_durable_proof_preview_save_get_and_restart_no_xml_no_financial_writes(d
         row = session.get(SourceReturnProof, ack["proof"]["proof_id"])
         evidence = json.loads(row.evidence_json)
         assert set(evidence) == {"sources", "cancellations", "dependency_kind"}
-        assert evidence["dependency_kind"] == "source_custody_structure_v4"
+        assert evidence["dependency_kind"] == "source_custody_structure_v5"
         assert len(evidence["sources"]) == len(originals)
         assert all(set(item) == {"intake_id", "months"} for item in evidence["cancellations"])
         assert "<" not in row.evidence_json and "growth_kopecks" not in row.evidence_json
@@ -1474,6 +1478,21 @@ def test_multi_account_document_never_maps_filename_alias_or_returns_zero_income
         assert result.months[0].result.growth_kopecks is None
         assert "native_source_scope_ambiguous" in {gap.code for gap in result.gaps}
     assert read(db, source_account="1234567-001").months == ()
+
+
+@pytest.mark.parametrize("suffix", ["", " unrecognized"])
+def test_final_tax_caption_matches_exact_inventory_only(db, suffix):
+    from hermes_finance.statement_import.mybroker_return_structure import source_return_blockers
+
+    def mutate(root):
+        node = root.find("./{MyBroker}Positions/{MyBroker}Report/{MyBroker}Tablix3")
+        node.set("Textbox217", "Расчет обязательств по НДФЛ" + suffix)
+
+    intake, _ = save_service_month(db, mutate=mutate)
+    with db.session_factory() as session:
+        view = source_intake.read_intake(session, intake)
+        assert "unparsed_source_rows" in view["document"]["syntax_blockers"]
+        assert bool(source_return_blockers(view)) == bool(suffix)
 
 
 @pytest.mark.parametrize("summary_variant", range(4))

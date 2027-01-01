@@ -2212,6 +2212,50 @@ def test_v29_oao_annual_dividend_proof_compatibility_after_parser_widening(
     assert database.database_path.read_bytes() == before_bytes
 
 
+@pytest.mark.parametrize("reduced_base", [False, True])
+def test_v41_nine_month_proof_needs_new_review_only_for_new_pdf_link(
+    database, monkeypatch, reduced_base
+):
+    import sys
+    from dataclasses import replace
+
+    from hermes_finance.services import source_investment_proofs as proofs
+    from hermes_finance.statement_import import investment_money
+    from hermes_finance.statement_import.investment_report import parse_investment_report
+
+    text = 'Дивиденды за 9 месяцев 2029 г. по акциям ОАО "Синтетика" (1-01-99999-Z). (Удержан налог 1 руб.)'
+    if reduced_base:
+        text += ". Эмитентом уменьшена НОБ"
+    raw = oao_annual_dividend_original(text)
+    service, _, _, report, _ = investment_case()
+    document = parse_mybroker(raw, FILENAME)
+    report = replace(
+        report,
+        payouts=tuple(
+            replace(payout, date=date(2030, 1, 17))
+            for payout in parse_investment_report(investment_text(), {"1234567"}).payouts
+        ),
+    )
+    monkeypatch.setattr(
+        sys.modules[__name__],
+        "investment_case",
+        lambda: (service, document, raw, report, service._money(document, raw)),
+    )
+    with monkeypatch.context() as old:
+        old.setattr(investment_money, "_REDUCED_BASE", "unsupported annotation")
+        saved = save_semantics_proof(
+            database, monkeypatch, "source_investment_semantics_v41", "prior-nine", raw=raw
+        )
+    assert saved[0]["pdf_linked_payout_rows"] == (0 if reduced_base else 1)
+    preview = saved_investment_preview(database, monkeypatch, raw=raw)
+    assert preview["pdf_linked_payout_rows"] == 1
+    before = snapshot(database)
+    with database.session_factory() as session:
+        current = proofs.read_reports(session)
+        assert current[0]["status"] == ("stale" if reduced_base else "current")
+    assert snapshot(database) == before
+
+
 def test_v32_proof_compatibility_requires_exact_classification_dependencies(database, monkeypatch):
     import sys
     from dataclasses import replace
@@ -2466,6 +2510,7 @@ def test_v10_retains_v9_legacy_interval_fixture(kind, expected):
         "source_investment_semantics_v15",
         "source_investment_semantics_v16",
         "source_investment_semantics_v17",
+        "source_investment_semantics_v41",
     ],
 )
 def test_clean_projection_reads_unchanged_old_receipt_without_writes(
@@ -2647,6 +2692,7 @@ def test_investment_semantics_revision_change_stales_saved_proof(database, monke
         "source_investment_semantics_previous",
         "source_investment_semantics_v9",
         "source_investment_semantics_v40",
+        "source_investment_semantics_v41",
     ],
 )
 def test_investment_semantics_does_not_admit_pending_old_writer_form(

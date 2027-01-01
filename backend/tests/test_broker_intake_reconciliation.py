@@ -36,7 +36,7 @@ def test_halfyear_dividend_identity_only(period):
     assert parse_investment_money_security(text.replace(period, "3 полугодие")) is None
 
 
-def test_financial_adapter_keeps_v1_and_non_halfyear_dividend_grammar_frozen():
+def test_financial_adapter_keeps_v1_and_quarterly_dividend_grammar_frozen():
     from hermes_finance.services.mybroker_money_candidates import _pattern, _pattern_v2
 
     text = 'Дивиденды за полугодие 2030 г. по акциям МКПАО "Synthetic" (1-01-12345-A). (Удержан налог 17 руб.)'
@@ -49,6 +49,37 @@ def test_financial_adapter_keeps_v1_and_non_halfyear_dividend_grammar_frozen():
         text.replace("17 руб.", "17.001 руб."),
     ]:
         assert _pattern_v2("Перевод", bad) == "unsupported"
+
+
+@pytest.mark.parametrize("suffix", ["", ". Эмитентом уменьшена НОБ"])
+def test_nine_month_dividend_requires_a_complete_note_and_v2(suffix):
+    from hermes_finance.services.mybroker_money_candidates import _pattern, _pattern_v2
+
+    text = (
+        'Дивиденды за 9 месяцев 2030 г. по акциям ПАО "Synthetic" (1-01-12345-A). (Удержан налог 17 руб.)'
+        + suffix
+    )
+    assert _pattern("Перевод", text) == "unsupported"
+    assert _pattern_v2("Перевод", text) == "dividend_paid_candidate"
+    assert _pattern_v2("НДФЛ", text) == "unsupported"
+    assert parse_investment_money_security(text).reg_number == "1-01-12345-A"
+    for bad in (
+        text + " возврат",
+        text + "\n",
+        text + ". Эмитентом уменьшена",
+        text.replace('ПАО "Synthetic"', 'пао " "'),
+        text.replace('ПАО "Synthetic"', "ПАО «»"),
+        text.replace('ПАО "Synthetic"', "ПАО МКК « »"),
+        text.replace('ПАО "Synthetic"', "ПАО «Synthetic"),
+        text.replace("1-01-12345-A", "unknown"),
+        text.replace("17 руб.", "17.001 руб."),
+        text.replace("9 месяцев", "8 месяцев"),
+    ):
+        assert _pattern_v2("Перевод", bad) == "unsupported"
+    assert (
+        _pattern_v2("Перевод", text.replace('"Synthetic"', "«Синтетика»"))
+        == "dividend_paid_candidate"
+    )
 
 
 def test_create_only_registration_mapping_never_reassigns_existing_identity(database):
@@ -65,7 +96,10 @@ def test_create_only_registration_mapping_never_reassigns_existing_identity(data
         assert set_mapping(session, "1-01-12345-A", "RU000A000000", create_only=True) == first
 
 
-def test_legacy_v2_adapter_saves_eleven_coupons_two_dividends_without_cash_duplication(database):
+@pytest.mark.parametrize("nine_month", [False, True])
+def test_legacy_v2_adapter_saves_eleven_coupons_two_dividends_without_cash_duplication(
+    database, nine_month
+):
     from test_statement_import_mybroker_endpoints import money_batch_xml
     from test_statement_import_payout_reconciliation import dividend_setup
 
@@ -90,11 +124,13 @@ def test_legacy_v2_adapter_saves_eleven_coupons_two_dividends_without_cash_dupli
     ]
     assert len(coupon_comments) == 13
     for i, node in enumerate(coupon_comments):
+        period = "9 месяцев" if nine_month else ("полугодие" if i == 11 else "1 полугодие")
+        suffix = ". Эмитентом уменьшена НОБ" if nine_month and i == 11 else ""
         node.set(
             "comment",
             'погашение купона 4B02-00-12345-A-001P (Биржевые облигации АО "Synthetic") д.ф.20.01.30'
             if i < 11
-            else f'Дивиденды за {"полугодие" if i == 11 else "1 полугодие"} 2030 г. по акциям ПАО "Synthetic stock" (1-01-00000-A). (Удержан налог 1 руб.)',
+            else f'Дивиденды за {period} 2030 г. по акциям ПАО "Synthetic stock" (1-01-00000-A). (Удержан налог 1 руб.){suffix}',
         )
     raw = ET.tostring(root)
     _, intent, stock_id, source_saved = dividend_setup(database, raw)

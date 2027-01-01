@@ -450,7 +450,7 @@ def stage_identity(
     confirmation_digest: str,
     incomplete_draft: bool = False,
     repeated_occurrences: bool = False,
-    allow_pending_trade_captions: bool = False,
+    allow_month_display_variants: bool = False,
     instrument_decisions: list[dict] | None = None,
 ) -> dict:
     """Stage one batch inside the caller's SQLite transaction, never commit it.
@@ -471,7 +471,7 @@ def stage_identity(
         filename,
         incomplete_draft=incomplete_draft,
         repeated_occurrences=repeated_occurrences,
-        allow_pending_trade_captions=allow_pending_trade_captions,
+        allow_month_display_variants=allow_month_display_variants,
     )
     session.execute(
         update(MyBrokerImport).where(MyBrokerImport.id == -1).values(id=MyBrokerImport.id)

@@ -8,9 +8,15 @@ import { getMonthSummary } from "../api/summary";
 import type { IncomeEntry, SalaryTaxSummary } from "../api/types";
 import { formatRateBps } from "../components/SalaryTaxRateSummary";
 import { Button, DataValue, Field } from "../components/ui";
-import { formatMoney } from "../lib/format";
+import { formatDate, formatMoney } from "../lib/format";
 import { findIncome, upsertSalaryLine, upsertSimpleIncomeLine } from "../lib/incomeLines";
-import { isBlankMoney, moneyAmount, normalizeMoneyInput, toKopecks } from "../lib/money";
+import {
+  isBlankMoney,
+  moneyAmount,
+  normalizeMoneyInput,
+  sumMoneyAmounts,
+  toKopecks,
+} from "../lib/money";
 import { MonthMoneyInput } from "./MonthMoneyInput";
 import { MonthSalaryTax } from "./MonthSalaryTax";
 import { MonthSaveBar } from "./MonthSaveBar";
@@ -43,6 +49,32 @@ const SIMPLE_LINES = [
   { key: "sideIncome", type: "side_income", name: "Подработка" },
   { key: "cashback", type: "cashback", name: "Кэшбэк" },
 ] as const;
+
+function PaymentTotal({ label, rows }: { label: string; rows: IncomeEntry[] }) {
+  const total = sumMoneyAmounts(
+    rows.filter((row) => row.include_in_cash_flow).map((row) => row.net_amount.amount),
+  );
+  return (
+    <details className={styles.paymentTotal}>
+      <summary>
+        {label} ({rows.length})<strong>{formatMoney(total)}</strong>
+      </summary>
+      <ul>
+        {rows.map((row) => (
+          <li key={row.id}>
+            <span>
+              {formatDate(row.received_at, { empty: "Без даты" })}
+              {row.name && ` · ${row.name}`}
+              {row.actual_fact_origin === "clone_template_v1" && " · Перенесено"}
+              {!row.include_in_cash_flow && " · Вне итога"}
+            </span>
+            <strong>{formatMoney(row.net_amount.amount)}</strong>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
 
 function formFromIncomes(incomes: IncomeEntry[]): IncomeForm {
   const salary = findIncome(incomes, "salary");
@@ -174,6 +206,14 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
   }, [dirty, draft]);
 
   const salaryRows = incomes?.filter((row) => row.income_type === "salary") ?? [];
+  const bonusRows = incomes?.filter((row) => row.income_type === "bonus") ?? [];
+  const cashbackRows = incomes?.filter((row) => row.income_type === "cashback") ?? [];
+  const bonusTotal = bonusRows.length > 1 && (
+    <PaymentTotal label="Премии на руки" rows={bonusRows} />
+  );
+  const cashbackTotal = cashbackRows.length > 1 && (
+    <PaymentTotal label="Кэшбэк" rows={cashbackRows} />
+  );
   const grossKnown =
     salaryRows.length > 0 &&
     salaryRows.every(
@@ -229,6 +269,12 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
       // Only edited lines belong to this save. Templates have a separate confirmation.
       const saveSalary = changed("salaryGross") || changed("salaryActualNet");
       const editedLines = SIMPLE_LINES.filter(({ key }) => changed(key));
+      if (
+        (bonusRows.length > 1 && changed("bonus")) ||
+        (cashbackRows.length > 1 && changed("cashback"))
+      ) {
+        throw new Error("Появилось несколько выплат. Отмени правку суммы и проверь разбивку.");
+      }
 
       if (bank) {
         // An imported file or a manual amount may have changed while the panel was open.
@@ -439,9 +485,17 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
               <DataValue label="На руки" value={formatMoney(form.salaryActualNet)} />
             </section>
             {salaryRows.length > 0 && <MonthSalaryTax monthId={month.id} view="editor" />}
-            {SIMPLE_LINES.filter((line) => !isZeroMoney(form[line.key])).map((line) => (
-              <DataValue key={line.key} label={line.name} value={formatMoney(form[line.key])} />
-            ))}
+            {SIMPLE_LINES.map((line) => {
+              const group =
+                line.key === "bonus" ? bonusTotal : line.key === "cashback" && cashbackTotal;
+              return group ? (
+                <div key={line.key}>{group}</div>
+              ) : (
+                !isZeroMoney(form[line.key]) && (
+                  <DataValue key={line.key} label={line.name} value={formatMoney(form[line.key])} />
+                )
+              );
+            })}
             <details>
               <summary>О расчёте</summary>
               <p>
@@ -496,19 +550,23 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
             {!dirty && !saving && salaryRows.length > 0 && (
               <MonthSalaryTax monthId={month.id} view="editor" />
             )}
-            <details open={!context.workspace}>
+            <details open={!context.workspace || bonusRows.length > 1 || cashbackRows.length > 1}>
               <summary>Добавить другой доход</summary>
-              <div className="editor-grid">
-                <Field htmlFor="bonus" label="Премия">
-                  <MonthMoneyInput
-                    disabled={readOnly || saving}
-                    id="bonus"
-                    inputMode="decimal"
-                    onChange={(value) => patch("bonus", value)}
-                    placeholder="0.00"
-                    value={form.bonus}
-                  />
-                </Field>
+              <div className={`editor-grid ${styles.paymentGrid}`}>
+                {bonusTotal}
+                {cashbackTotal}
+                {!bonusTotal && (
+                  <Field htmlFor="bonus" label="Премия">
+                    <MonthMoneyInput
+                      disabled={readOnly || saving}
+                      id="bonus"
+                      inputMode="decimal"
+                      onChange={(value) => patch("bonus", value)}
+                      placeholder="0.00"
+                      value={form.bonus}
+                    />
+                  </Field>
+                )}
                 <Field htmlFor="side" label="Дополнительный доход">
                   <MonthMoneyInput
                     disabled={readOnly || saving}
@@ -519,17 +577,40 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
                     value={form.sideIncome}
                   />
                 </Field>
-                <Field htmlFor="cashback" label="Кэшбэк (не пассивный доход)">
-                  <MonthMoneyInput
-                    disabled={readOnly || saving}
-                    id="cashback"
-                    inputMode="decimal"
-                    onChange={(value) => patch("cashback", value)}
-                    placeholder="0.00"
-                    value={form.cashback}
-                  />
-                </Field>
+                {!cashbackTotal && (
+                  <Field htmlFor="cashback" label="Кэшбэк (не пассивный доход)">
+                    <MonthMoneyInput
+                      disabled={readOnly || saving}
+                      id="cashback"
+                      inputMode="decimal"
+                      onChange={(value) => patch("cashback", value)}
+                      placeholder="0.00"
+                      value={form.cashback}
+                    />
+                  </Field>
+                )}
               </div>
+              {(["bonus", "cashback"] as const).map(
+                (key) =>
+                  (key === "bonus" ? bonusTotal : cashbackTotal) &&
+                  changed(key) && (
+                    <p key={key}>
+                      {key === "bonus" ? "Премия" : "Кэшбэк"} — появилась ещё одна выплата. Твоя
+                      правка суммы {form[key] || " (удаление)"} не сохранена.{" "}
+                      <Button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => {
+                          setAttempted((keys) => keys.filter((item) => item !== key));
+                          patch(key, baseline[key]);
+                          setError(null);
+                        }}
+                      >
+                        Отменить правку
+                      </Button>
+                    </p>
+                  ),
+              )}
             </details>
             <details className="field-details">
               <summary>О расчёте</summary>

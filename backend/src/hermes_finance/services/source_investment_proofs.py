@@ -49,7 +49,8 @@ _PDF_BOUNDARY_REVISION = "source_investment_semantics_v38"
 _PDF_PRICE_REVISION = "source_investment_semantics_v39"
 _REVIEWED_GIFT_REVISION = "source_investment_semantics_v40"
 _AO_TRANSFER_REVISION = "source_investment_semantics_v41"
-SEMANTICS_REVISION = _AO_TRANSFER_REVISION
+_NINE_MONTH_REVISION = "source_investment_semantics_v42"
+SEMANTICS_REVISION = _NINE_MONTH_REVISION
 _V29_COMPAT_CODE = _ACCOUNT_ADJUSTMENTS_REVISION
 _V30_COMPAT_CODE = _PAYOUT_RECONCILIATION_REVISION
 _V28_COMPAT_CODE = "source_investment_semantics_v28"
@@ -64,7 +65,7 @@ _GIFT_COMPAT_CODES = (
 
 
 def uses_casefolded_ao() -> bool:
-    return SEMANTICS_REVISION == _AO_TRANSFER_REVISION
+    return SEMANTICS_REVISION in {_AO_TRANSFER_REVISION, _NINE_MONTH_REVISION}
 
 
 def uses_statement_account_adjustments(*, preview: bool) -> bool:
@@ -84,6 +85,7 @@ def uses_statement_account_adjustments(*, preview: bool) -> bool:
         _PDF_PRICE_REVISION,
         _REVIEWED_GIFT_REVISION,
         _AO_TRANSFER_REVISION,
+        _NINE_MONTH_REVISION,
     }
 
 
@@ -349,7 +351,15 @@ def _has_new_oao_annual_dividend(selected, start, end, *, source_sha256=None):
 
 
 def _snapshot(
-    session, account, start, end, *, reserved=False, read_dependency=None, bound_source_sha256=None
+    session,
+    account,
+    start,
+    end,
+    *,
+    reserved=False,
+    read_dependency=None,
+    bound_source_sha256=None,
+    read_casefolded_ao=False,
 ):
     from hermes_finance.services.source_monthly_returns import _source_read_inputs
 
@@ -465,6 +475,7 @@ def _snapshot(
     if (
         not reserved
         and read_dependency is not None
+        and read_dependency != current
         and SEMANTICS_REVISION
         in {
             _PENDING_CAPTIONS_CODE,
@@ -483,6 +494,7 @@ def _snapshot(
             _PDF_PRICE_REVISION,
             _REVIEWED_GIFT_REVISION,
             _AO_TRANSFER_REVISION,
+            _NINE_MONTH_REVISION,
         }
     ):
         # V9 retains additional uncounted native Money observations and marks
@@ -594,18 +606,38 @@ def _snapshot(
         # receipt acquires a review by being read under a newer revision.
         # V41 seals the transfer grammar in the native evidence. All older
         # receipts keep the exact case-sensitive rule after dependency checks.
-        if SEMANTICS_REVISION == _AO_TRANSFER_REVISION:
+        if uses_casefolded_ao():
             compatible_codes += (_REVIEWED_GIFT_REVISION,)
-        if SEMANTICS_REVISION in {_REVIEWED_GIFT_REVISION, _AO_TRANSFER_REVISION}:
+        if SEMANTICS_REVISION == _REVIEWED_GIFT_REVISION or uses_casefolded_ao():
             compatible_codes += (_PDF_PRICE_REVISION,)
         if SEMANTICS_REVISION in {
             _PDF_PRICE_REVISION,
             _REVIEWED_GIFT_REVISION,
             _AO_TRANSFER_REVISION,
+            _NINE_MONTH_REVISION,
         }:
             compatible_codes += (_PDF_BOUNDARY_REVISION,)
         if unchanged_money_security_scope and legacy_id_scope:
             compatible_codes += codes + (older_codes if unchanged_scope else ())
+        if read_casefolded_ao:
+            # Only V41 already sealed this rule. Never try an older digest
+            # for a receipt with the new transfer grammar.
+            compatible_codes = (
+                (_AO_TRANSFER_REVISION,) if SEMANTICS_REVISION == _NINE_MONTH_REVISION else ()
+            )
+        if SEMANTICS_REVISION == _NINE_MONTH_REVISION:
+            from hermes_finance.statement_import.investment_money import newly_linked_dividend
+
+            # Do not silently add a PDF link to an old proof, or stale another
+            # account's proof just because the two originals overlap in time.
+            if any(
+                newly_linked_dividend(text)
+                for original, view, error in selected
+                if not error and view and original.document_sha256 == bound_source_sha256
+                for row in view["money_classifications"]
+                if isinstance((text := row.get("narrative")), str)
+            ):
+                compatible_codes = ()
         for code in compatible_codes:
             previous = mybroker.digest({**operands, "code": code})
             if read_dependency == previous:
@@ -947,9 +979,8 @@ def _derive(
         plan["source_account"],
         date.fromisoformat(plan["covered_from"]),
         date.fromisoformat(plan["covered_to"]),
-        # A proof using the new grammar cannot claim read-only compatibility
-        # with a digest issued before that grammar existed.
-        read_dependency=plan["dependency"] if "casefolded_ao" not in plan["native"] else None,
+        read_dependency=plan["dependency"],
+        read_casefolded_ao="casefolded_ao" in plan["native"],
         bound_source_sha256=plan["source_sha256"],
     )
     if (

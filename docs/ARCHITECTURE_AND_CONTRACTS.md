@@ -2713,11 +2713,19 @@ The original-bound `source_bookkeeping` section-disposition variant may separate
 acknowledge the complete existing versioned structure classification of a saved
 SOURCE. It binds the immutable original hash, S1 digest, mappings, month geometry,
 source projection and monotonic dependency authority. Only the exact supported
-Positions preliminary-tax footer and Money display/control branches, including
+Positions tax footer and Money display/control branches, including
 complete repeated occurrence inventory, remove `unparsed_source_rows` at that
 source/month grain. This neither edits S1 nor classifies any Money row, accepts a
 tax payment or grants H2/return coverage. Existing Transfers/UFSR dispositions
 retain their literal shapes and frozen coverage projection.
+
+The month preview, its reserved writer, statement evidence and section review
+recognize the exact Positions captions `Предварительный расчет обязательств по НДФЛ`
+and `Расчет обязательств по НДФЛ` with identical bounded leaves. Both stay opaque.
+The default identity parser retains the original intake manifest grammar.
+Custody structure v5 recognizes both labels in verified inventory. Previously
+confirmed v4 evidence remains readable against its exact dependencies. A pending
+v4 confirmation requires a fresh preview. No automatic approval rule changes.
 
 For new H2-A1 v3 review of a SOURCE with `unparsed_source_rows`, the coverage
 envelope also binds the `source_bookkeeping` disposition. Only a current proof
@@ -2805,8 +2813,13 @@ The bounded XML/investment-PDF payout adapter emits ordinary `broker_money_v2`
 intents, not a new writer or receipt format. It requires exact account, period,
 kind, posted date and net-amount group agreement and a unique compatible catalogue
 ISIN; conflicting registration mappings stop preparation. Financial v2 additionally
-recognizes complete native coupon wording and halfyear dividend wording; v1 and
-other dividend-period shapes stay unchanged. Existing multiplicity, overlap,
+recognizes complete native coupon wording, halfyear dividends and nine-month
+dividends. Only the latter additional period allows the exact trailing
+`. Эмитентом уменьшена НОБ` annotation after the tax note. It cannot add a tax
+movement. V1 and other period shapes stay unchanged. Investment semantics v42
+requires fresh confirmation if the bound XML contains the newly recognized
+annotation. Unchanged v41 receipts require their exact dependencies and
+sealed transfer grammar. Existing multiplicity, overlap,
 final-net, source/currentness, reserved Apply and GET guards remain authoritative.
 Missing registration bridges can be created with an explicit create-only registry
 write; an existing different ISIN is never silently reassigned. Source cash is not

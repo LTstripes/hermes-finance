@@ -21,6 +21,16 @@ _DIVIDEND = re.compile(
     rf"Дивиденды за (?:[1-4] кв |[1-9] месяцев |(?:[12] )?полугодие )?[0-9]{{4}} г\. по акциям (?P<issuer>{_ISSUER}) \((?P<reg>{_REG})\)\. \(Удержан налог [0-9]+(?:[.,][0-9]{{1,2}})? руб\.\)",
     re.IGNORECASE,
 )
+_NINE_MONTH = re.compile(r"Дивиденды за 9 месяцев [0-9]{4} г\. ", re.IGNORECASE)
+_REDUCED_BASE = ". Эмитентом уменьшена НОБ"
+
+
+def _named_issuer(issuer: str) -> bool:
+    name = re.sub(r"^(?:МКПАО|ПАО|АО|ОАО) +(?:МКК +)?", "", issuer, flags=re.IGNORECASE)
+    return bool(
+        re.fullmatch(r'"[^"()\r\n]+"|«[^«»()\r\n]+»|[^"«»()\r\n]+', name)
+        and name.strip().strip('"«»').strip()
+    )
 
 
 def parse_investment_money_security(narrative: str) -> MoneySecurity | None:
@@ -29,6 +39,11 @@ def parse_investment_money_security(narrative: str) -> MoneySecurity | None:
         return original
     if "\r" in narrative or "\n" in narrative:
         return None
+    # Only the exact tax note following a nine-month dividend is a display
+    # annotation. It supplies neither an amount nor a separate tax movement.
+    has_annotation = bool(_NINE_MONTH.match(narrative) and narrative.endswith(_REDUCED_BASE))
+    if has_annotation:
+        narrative = narrative.removesuffix(_REDUCED_BASE)
     for pattern, kind in ((_COUPON, "coupon"), (_DIVIDEND, "dividend")):
         match = pattern.fullmatch(narrative)
         if match is None:
@@ -38,6 +53,8 @@ def parse_investment_money_security(narrative: str) -> MoneySecurity | None:
                 datetime.strptime(match["date"], "%d.%m.%y")
             except ValueError:
                 return None
+        if has_annotation and not _named_issuer(match["issuer"]):
+            return None
         if not re.sub(r"^(?:МКПАО|ПАО|АО|ОАО)\s*", "", match["issuer"]).strip('" '):
             return None
         return MoneySecurity(match["reg"].upper(), match["issuer"], kind)
@@ -45,7 +62,7 @@ def parse_investment_money_security(narrative: str) -> MoneySecurity | None:
 
 
 def parse_financial_payout_security(narrative: str) -> MoneySecurity | None:
-    """Preserve legacy evidence plus exact native coupons and halfyear dividends.
+    """Preserve legacy evidence plus native coupons and selected dividend periods.
 
     The broader read-only investment grammar does not itself expand financial
     acceptance to every descriptive period variant.
@@ -56,11 +73,22 @@ def parse_financial_payout_security(narrative: str) -> MoneySecurity | None:
     parsed = parse_investment_money_security(narrative)
     if parsed is None:
         return None
-    if parsed.kind == "coupon" or re.match(
-        r"Дивиденды за (?:[12] )?полугодие [0-9]{4} г\. ", narrative, re.IGNORECASE
+    if (
+        parsed.kind == "coupon"
+        or (_NINE_MONTH.match(narrative) and _named_issuer(parsed.issuer_name))
+        or re.match(r"Дивиденды за (?:[12] )?полугодие [0-9]{4} г\. ", narrative, re.IGNORECASE)
     ):
         return parsed
     return None
+
+
+def newly_linked_dividend(narrative: str) -> bool:
+    """Older XML/PDF proofs did not link the exact reduced-base variant."""
+    return bool(
+        _NINE_MONTH.match(narrative)
+        and narrative.endswith(_REDUCED_BASE)
+        and parse_investment_money_security(narrative)
+    )
 
 
 def coupon_record_date(operation: str, narrative: str) -> date | None:

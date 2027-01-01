@@ -4002,6 +4002,8 @@ def draft_structure_xml(*, footer=True, money=True, bond=False, summary_variant=
         (True, True, False, 2),
         (True, True, True, 3),
         (True, True, False, 3),
+        ("final", True, False, 2),
+        ("final", True, True, 3),
     ],
 )
 def test_broker_month_draft_structural_exceptions_preserve_s1_get_replay_close(
@@ -4016,6 +4018,16 @@ def test_broker_month_draft_structural_exceptions_preserve_s1_get_replay_close(
     xml = draft_structure_xml(
         footer=footer, money=money, bond=bond, summary_variant=summary_variant
     )
+    if footer == "final":
+        root = ET.fromstring(xml)
+        node = root.find("./{MyBroker}Positions/{MyBroker}Report/{MyBroker}Tablix3")
+        node.set("Textbox217", "Расчет обязательств по НДФЛ")
+        xml = ET.tostring(root, encoding="utf-8")
+        # The original intake manifest still uses its historical grammar.
+        assert (
+            "unparsed_source_rows"
+            in parse_identity(xml, FILENAME, incomplete_draft=True)["conflicts"]
+        )
     frozen = parse_mybroker(xml, FILENAME)
     # Standalone identity and its ordinary staging contract stay strict.
     assert "unparsed_source_rows" in parse_identity(xml, FILENAME)["conflicts"]
@@ -4084,6 +4096,32 @@ def test_broker_month_draft_structural_exceptions_preserve_s1_get_replay_close(
         assert performance.status_code == 200, performance.text
         assert performance.json()["quality"] == "unavailable"
         assert performance.json()["value"] is None
+
+
+@pytest.mark.parametrize("mutation", ["caption", "extra_attr", "negative", "extra_row"])
+def test_final_tax_caption_does_not_hide_unreviewed_structure(mutation):
+    from hermes_finance.statement_import.mybroker_identity import parse_identity
+
+    root = ET.fromstring(draft_structure_xml())
+    footer = root.find("./{MyBroker}Positions/{MyBroker}Report/{MyBroker}Tablix3")
+    footer.set("Textbox217", "Расчет обязательств по НДФЛ")
+    leaf = footer[0][0]
+    if mutation == "caption":
+        footer.set("Textbox217", footer.get("Textbox217") + " другой")
+    elif mutation == "negative":
+        leaf.set("fTOPAY", "-1.00")
+    elif mutation == "extra_attr":
+        leaf.set("account", "unreviewed")
+    else:
+        footer[0].append(ET.fromstring(ET.tostring(leaf)))
+    evidence = parse_identity(
+        ET.tostring(root, encoding="utf-8"),
+        FILENAME,
+        incomplete_draft=True,
+        allow_month_display_variants=True,
+    )
+    assert "unparsed_source_rows" in evidence["conflicts"]
+    assert "draft_structure" not in evidence
 
 
 @pytest.mark.parametrize("summary_variant", [0, 1, 2, 3])

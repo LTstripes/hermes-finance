@@ -62,6 +62,8 @@ def _chain(tags, leaf):
     return leaf
 
 
+PRELIMINARY_TAX_CAPTION = "Предварительный расчет обязательств по НДФЛ"
+FINAL_TAX_CAPTION = "Расчет обязательств по НДФЛ"
 FOOTER = _branch(
     "Tablix3",
     _branch(
@@ -73,8 +75,10 @@ FOOTER = _branch(
             fTOPAY=lambda v: _number(v, places=2) and not v.startswith("-"),
         ),
     ),
-    Textbox217=lambda v: v == "Предварительный расчет обязательств по НДФЛ",
+    Textbox217=lambda v: v == PRELIMINARY_TAX_CAPTION,
 )
+# Same exact scalar leaves. Neither caption proves a debit or a payment.
+FINAL_FOOTER = _branch("Tablix3", *FOOTER[2], Textbox217=lambda v: v == FINAL_TAX_CAPTION)
 
 
 def _endpoint(beginning):
@@ -300,7 +304,7 @@ def draft_structure_exceptions(
     source: dict,
     *,
     repeated_occurrences: bool = False,
-    allow_pending_trade_captions: bool = False,
+    allow_month_display_variants: bool = False,
 ) -> list[str] | None:
     """Return classifications only if ALL unparsed content is bounded here.
 
@@ -388,7 +392,9 @@ def draft_structure_exceptions(
                 return None
             footers = report.findall("m:Tablix3", NS)
             if footers:
-                if len(footers) != 1 or not _shape(footers[0], FOOTER):
+                # Keep the default grammar frozen for existing intake manifests.
+                variants = (FOOTER, FINAL_FOOTER) if allow_month_display_variants else (FOOTER,)
+                if len(footers) != 1 or not any(_shape(footers[0], spec) for spec in variants):
                     return None
                 report.remove(footers[0])
                 exceptions.append("positions_tax_footer_unresolved")
@@ -475,7 +481,7 @@ def draft_structure_exceptions(
             parts = ("Report/" + path).split("/")
             allowed.update("/".join(parts[:i]) for i in range(1, len(parts) + 1))
         attrs = _ATTRS[outer]
-        if outer == "Trades" and allow_pending_trade_captions:
+        if outer == "Trades" and allow_month_display_variants:
             attrs = {
                 **attrs,
                 _PENDING_TRADE_PATH: attrs[_PENDING_TRADE_PATH] | PENDING_TRADE_CAPTIONS,

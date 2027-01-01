@@ -545,7 +545,7 @@ def _plan(session, intent, document, filename):
             filename,
             incomplete_draft=True,
             repeated_occurrences=True,
-            allow_pending_trade_captions=True,
+            allow_month_display_variants=True,
         ),
         [],
         source_intake=True,
@@ -568,7 +568,7 @@ def _plan(session, intent, document, filename):
             )
 
             structure = draft_structure_exceptions(
-                document, stored, repeated_occurrences=True, allow_pending_trade_captions=True
+                document, stored, repeated_occurrences=True, allow_month_display_variants=True
             )
             if not structure or not set(structure) <= {
                 "positions_tax_footer_unresolved",

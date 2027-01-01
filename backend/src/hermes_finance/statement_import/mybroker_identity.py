@@ -23,7 +23,7 @@ def parse_identity(
     *,
     incomplete_draft: bool = False,
     repeated_occurrences: bool = False,
-    allow_pending_trade_captions: bool = False,
+    allow_month_display_variants: bool = False,
 ) -> dict:
     source = parse_mybroker(document, filename)  # family, bounds, rows, unchanged original hash
     root = ET.fromstring(document.decode("utf-8-sig"))
@@ -36,14 +36,14 @@ def parse_identity(
         )
 
         structural = draft_structure_exceptions(
-            document, source, allow_pending_trade_captions=allow_pending_trade_captions
+            document, source, allow_month_display_variants=allow_month_display_variants
         )
         if structural is None and repeated_occurrences:
             structural = draft_structure_exceptions(
                 document,
                 source,
                 repeated_occurrences=True,
-                allow_pending_trade_captions=allow_pending_trade_captions,
+                allow_month_display_variants=allow_month_display_variants,
             )
             structural_contract = "mybroker-incomplete-draft-identity-v2"
         if structural is not None:

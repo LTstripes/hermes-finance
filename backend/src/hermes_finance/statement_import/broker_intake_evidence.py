@@ -115,7 +115,7 @@ def read_intake_evidence(document, filename, *, source=None, mapped_non_bond=())
         raise ValueError("source_original_mismatch")
     root = ET.fromstring(document.decode("utf-8-sig"))
     structural = draft_structure_exceptions(
-        document, source, repeated_occurrences=True, allow_pending_trade_captions=True
+        document, source, repeated_occurrences=True, allow_month_display_variants=True
     )
     sections = parse_section_metadata(document, filename)["sections"]
     table = root.find("m:Trades/m:Report/m:Tablix2", NS)

@@ -313,6 +313,76 @@ async function editAndSave(section: HTMLElement, label: string, value: string) {
 }
 
 describe("native month editor income leaf", () => {
+  it.each(["draft", "closed"] as const)(
+    "shows payment totals and separate net rows in a %s month",
+    async (status) => {
+      store = [
+        entry({
+          id: 10,
+          income_type: "bonus",
+          name: "Разовая",
+          received_at: "2030-04-10",
+          gross_amount: money("101.25"),
+          tax_amount: money("13.00"),
+          net_amount: money("88.25"),
+        }),
+        entry({
+          id: 11,
+          income_type: "bonus",
+          name: "Годовая",
+          received_at: "2030-04-10",
+          net_amount: money("204.88"),
+        }),
+        entry({ id: 12, income_type: "cashback", net_amount: money("0.10") }),
+        entry({ id: 13, income_type: "cashback", net_amount: money("0.20") }),
+        entry({
+          id: 14,
+          income_type: "bonus",
+          net_amount: money("777.00"),
+          include_in_cash_flow: false,
+        }),
+      ];
+      const original = store.map(cloneEntry);
+      renderSection({ month: { ...draft, status } });
+      const bonus = await screen.findByText("Премии на руки (3)");
+      expect(within(bonus).getByText(moneyText(formatMoney("293.13")))).toBeInTheDocument();
+      expect(
+        within(screen.getByText("Кэшбэк (2)")).getByText(moneyText(formatMoney("0.30"))),
+      ).toBeInTheDocument();
+      await userEvent.click(bonus);
+      expect(screen.getByText(/Разовая/)).toBeVisible();
+      expect(screen.getByText(/Годовая/)).toBeVisible();
+      expect(screen.getByText(/Вне итога/)).toBeVisible();
+      expect(screen.getByText(moneyText(formatMoney("88.25")))).toBeVisible();
+      expect(screen.queryByLabelText("Премия")).toBeNull();
+      expect(screen.queryByLabelText(/Кэшбэк/)).toBeNull();
+      if (status === "draft") {
+        await editAndSave(await readySection(), "Дополнительный доход", "123");
+        await waitFor(() => expect(createIncome).toHaveBeenCalledTimes(1));
+        expect(store.slice(0, original.length)).toEqual(original);
+      }
+      expect(updateIncome).not.toHaveBeenCalled();
+      expect(deleteIncome).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not save a single edit after a refetch adds a second payment", async () => {
+    store = [entry({ id: 40, income_type: "bonus", net_amount: money("11.00") })];
+    const { client } = renderSection();
+    const section = await readySection();
+    fireEvent.change(within(section).getByLabelText("Премия"), { target: { value: "91" } });
+    store.push(entry({ id: 41, income_type: "bonus", net_amount: money("22.00") }));
+    await client.refetchQueries({ queryKey: ["month-income", draft.id] });
+    const reset = await screen.findByRole("button", { name: "Отменить правку" });
+    await userEvent.click(screen.getByRole("button", { name: "Сохранить доходы" }));
+    expect(await screen.findByText(/Появилось несколько выплат/)).toBeVisible();
+    await userEvent.click(reset);
+    expect(screen.getByText(moneyText(formatMoney("33.00")))).toBeVisible();
+    expect(reset).not.toBeInTheDocument();
+    expect(updateIncome).not.toHaveBeenCalled();
+    expect(deleteIncome).not.toHaveBeenCalled();
+  });
+
   it("loads canonical income values and keeps null, empty and explicit zero apart", async () => {
     store = [
       entry({
