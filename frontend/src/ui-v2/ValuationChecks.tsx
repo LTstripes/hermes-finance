@@ -60,6 +60,7 @@ function GoldCheck({ row }: { row: Gold }) {
             сделки, переводы и комиссии. Переоценка за месяц пока не подтверждена.
           </p>
         )}
+        {row.gaps.includes("gold_snapshot_quantity_mismatch") && <p>Вес золота в истории и снимке различается. Сверь количество и операции за период.</p>}
         {row.gaps.includes("history_unconfirmed") && (
           <p>Для проверки переоценки нужна полная история операций.</p>
         )}

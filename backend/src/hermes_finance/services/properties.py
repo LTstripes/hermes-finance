@@ -155,6 +155,25 @@ def housing_scenarios(session, month, liquid, *, partial=False, inputs=None, cov
         month.id, set()
     )
     known = bool(rows.get(month.id)) and "duplicate_property_snapshot" not in problems
+    if known:
+        records = {
+            r.property_id: r
+            for r in session.scalars(
+                select(PropertyBalanceSource).where(
+                    PropertyBalanceSource.property_id.in_([p.id for p in rows[month.id]])
+                )
+            )
+        }
+        if any(
+            not (source := records.get(p.id))
+            or source.balance_kopecks != p.mortgage_balance_kopecks
+            or source.origin != "confirmed"
+            or source.observed_on != month.snapshot_date
+            for p in rows[month.id]
+        ):
+            problems.add("mortgage_date_unconfirmed")
+            known = False
+    partial = partial or month.status != "closed"
     debt = total_mortgage_balance(session, month.id) if known else None
     overlap = known and mortgage_overlap(
         inputs.debts if inputs is not None else list_debts(session), month.id, debt.kopecks
@@ -175,7 +194,12 @@ def housing_scenarios(session, month, liquid, *, partial=False, inputs=None, cov
     else:
         pct, gap = None, None
     sale_known = known and "property_equity_suspicious_jump" not in problems
-    price = total_property_value(session, month.id) if sale_known else None
+    price = (
+        total_property_value(session, month.id)
+        if rows.get(month.id)
+        and not {"property_equity_suspicious_jump", "duplicate_property_snapshot"} & problems
+        else None
+    )
     equity = property_equity(session, month.id) if sale_known else None
     net = total_net_worth(liquid, equity) if eligible and sale_known and not partial else None
     return {

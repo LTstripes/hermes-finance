@@ -84,7 +84,9 @@ def test_review_pair_is_one_consistent_snapshot_and_two_readable_files(db):
             assert "Без переоценки видны лишь доступные выплаты" in guide
             assert "Не складывайте их с результатом счёта" in guide
         month = first["sections"]["returns_summary"]["data"]["statement_month"]
-        assert compact["sections"]["returns_summary"]["data"]["statement_month"] == month
+        assert compact["sections"]["returns_summary"]["data"]["statement_month"] == (
+            {k: v for k, v in month.items() if k != "xirr_annualized_return"} if month else month
+        )
         for key in ("statement_calendar", "monthly_class_prices"):
             assert (
                 compact["sections"]["returns_summary"]["data"][key]
@@ -620,7 +622,7 @@ def _read_zip(response):
     from hermes_finance.services.ai_financial_review import validate_ai_financial_review
 
     validate_ai_financial_review(financial)
-    spec = json.loads((schemas / "ai_spending_review.v1_4.schema.json").read_text(encoding="utf-8"))
+    spec = json.loads((schemas / "ai_spending_review.v1_5.schema.json").read_text(encoding="utf-8"))
     Draft202012Validator(spec, format_checker=FormatChecker()).validate(spending)
     return financial, spending
 
@@ -701,7 +703,7 @@ def test_pair_preserves_annual_tax_checks_with_local_refs_only(db, monkeypatch):
     assert "private-" not in str(data) and "account_id" not in str(data)
     assert all("scope=agent" in report["reading_notes"]["guide"] for report in (full, brief))
     first, second, combined = data
-    assert first["document_kopecks"] == first["record_kopecks"] == 0
+    assert first["document_kopecks"] == first["record_kopecks"] == "0"
     assert second["document_kopecks"] is combined["record_kopecks"] is None
     assert all(
         "tax_year_review нельзя складывать" in x["reading_notes"]["guide"] for x in (full, brief)
@@ -888,7 +890,7 @@ def test_pair_interleaved_write_and_failed_second_assembly(db, monkeypatch):
     with TestClient(create_app(db), raise_server_exceptions=False) as client:
         monkeypatch.setattr(pair, "assemble_ai_spending_review", interleaved)
         first, second = _read_zip(client.get(path))
-        assert first["expense_reconciliation"]["months"][0]["diary_kopecks"] == 1000
+        assert first["expense_reconciliation"]["months"][0]["diary_kopecks"] == "1000"
         assert second["months"][0]["total"] == "10.00"
         assert first["pair_scope"]["comparable_months"] == []
         assert "Сопоставимых месяцев нет" in second["pair_scope"]["guide"]
@@ -989,7 +991,7 @@ def test_pair_approved_sber_split_payments_and_manual_expense_match_month_and_le
         report = next(
             row for row in first["expense_reconciliation"]["months"] if row["month"] == period
         )
-        assert report["basis"] == "diary" and report["report_kopecks"] == 9790
+        assert report["basis"] == "diary" and report["report_kopecks"] == "9790"
         expenses = first["sections"]["budget_and_saving"]["data"]["actual_expenses"]
         assert sum(Decimal(row["amount"]["amount"]) for row in expenses) == Decimal("97.90")
         assert all(row["is_recurring"] is None for row in expenses)
@@ -1008,7 +1010,7 @@ def test_pair_approved_sber_split_payments_and_manual_expense_match_month_and_le
         assert metrics["cash_flow"]["income"]["salary"]["used"] == "1000.00"
         assert metrics["cash_flow"]["income"]["cashback"]["amount"] is None
         assert metrics["cash_flow"]["before_allocations"] == "902.10"
-        assert {row["source"] for row in current["statement_coverage"]} == {"sber_pdf", "alfa_csv"}
+        assert {row["bank"] for row in current["analysis"]["accounts"]} == {"sber_pdf", "alfa_csv"}
         assert all(
             x not in str(second)
             for x in ("Личный комментарий", "Другой магазин", "··0000", "SYNTHETIC", "card.pdf")

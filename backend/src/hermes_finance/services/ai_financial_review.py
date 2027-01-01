@@ -193,6 +193,25 @@ def _schema(version: str = SCHEMA_VERSION) -> dict[str, object]:
     return common
 
 
+def normalize_minor_units(value):
+    """Encode integer minor units exactly, including amounts above JS safe integers."""
+    if isinstance(value, list):
+        for child in value:
+            normalize_minor_units(child)
+    elif isinstance(value, dict):
+        for key, child in value.items():
+            if key.endswith("_kopecks") and type(child) is int:
+                value[key] = str(child)
+            elif (
+                key.endswith("_kopecks")
+                and isinstance(child, dict)
+                and all(type(v) is int for v in child.values())
+            ):
+                value[key] = {k: str(v) for k, v in child.items()}
+            elif isinstance(child, (dict, list)):
+                normalize_minor_units(child)
+
+
 def validate_ai_financial_review(report: dict[str, object]) -> None:
     """Validate current downloads and saved files by their declared schema version."""
     try:
@@ -2229,19 +2248,23 @@ def assemble_ai_financial_review(
         partial=bool(liquid["reason_codes"]),
         inputs=inputs,
     )
-    for key in ("property_equity", "total_net_worth"):
-        value = capital_data[key]["value"]
-        housing[key] = value["amount"] if value else None
     debts_data["mortgage_coverage_gap"] = housing
-    if "mortgage_debt_overlap_unverified" in housing["reason_codes"]:
+    for code in ("mortgage_date_unconfirmed", "mortgage_debt_overlap_unverified"):
+        if code not in housing["reason_codes"]:
+            continue
         debts_data["mortgage_coverage"] = dict(
             debts_data["mortgage_coverage"],
             value_pct=None,
             availability="unavailable",
             precision="unknown",
-            reason_codes=["mortgage_debt_overlap_unverified"],
+            reason_codes=[code],
         )
-        debts_reasons.append("mortgage_debt_overlap_unverified")
+        debts_reasons.append(code)
+        if code == "mortgage_date_unconfirmed":
+            metric = _unavailable_money_metric(source="backend_derived", reason_codes=[code])
+            debts_data["property_equity"] = capital_data["property_equity"] = capital_data[
+                "total_net_worth"
+            ] = metric
     iis_data, iis_reasons = _iis_data(package_context, bundle_iis)
     budget_data, budget_reasons, plan_entered, budget_note_pairs = _budget_data(
         session,
@@ -2766,5 +2789,6 @@ def assemble_ai_financial_review(
         report["portfolio_evidence"] = portfolio_evidence(session, **context, report=report)
     report = with_short_names(session, report)
     finish_review(report, detailed=detailed_reference)
+    normalize_minor_units(report)
     validate_ai_financial_review(report)
     return report

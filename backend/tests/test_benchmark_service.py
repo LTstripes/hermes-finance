@@ -639,6 +639,7 @@ def test_export_keeps_partial_reference_clocks_and_hides_private_fields(
     if bridge := sections["monthly_capital_bridge"]["data"]:
         bridge.pop("residual_paths")
     validate_ai_financial_review(report)
+    record = sections["instrument_reference_data"]["data"]["instruments"][0]
     record["freshness_ref"] = len(report["reading_notes"]["freshness_profiles"])
     with pytest.raises(AiFinancialReviewValidationError):
         validate_ai_financial_review(report)

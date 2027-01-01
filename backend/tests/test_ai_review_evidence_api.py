@@ -83,7 +83,7 @@ def test_cashback_boundary_and_explicit_refund_survive_reexport(db):
             (statement,) = spending["months"]
             assert not statement["statement_full"]
             assert statement["known_subtotal"] == "17.00"
-            assert month["known_subtotal_kopecks"] == before["total_kopecks"] == 1700
+            assert int(month["known_subtotal_kopecks"]) == before["total_kopecks"] == 1700
             facts = month["analysis"]["financial"]
             assert [r["amount"] for r in statement["bank_credits"]] == ["12.00", "15.00"]
             other, possible = facts["bank_credits"]

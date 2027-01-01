@@ -37,16 +37,23 @@ def enrich_spending_review(
         for item in items:
             by_type[item["expense_type"]] += item["value"]
             label = history.life.category(item["category"])
-            totals = categories.setdefault(label, [0, 0])
+            ref = history.life.labels.category_ref(item["category"])
+            totals = categories.setdefault((label, ref), [0, 0])
             totals[0] += item["value"]
             totals[1] += min(0, item["value"])
         row["by_category"] = [
-            dict(name=name, amount=rub(amount), refunds=rub(refunds))
-            for name, (amount, refunds) in sorted(categories.items())
+            dict(
+                name=name,
+                amount=rub(amount),
+                refunds=rub(refunds),
+                **({"category_ref": ref} if report["schema_version"] == "1.5.0" else {}),
+            )
+            for (name, ref), (amount, refunds) in sorted(categories.items())
         ]
         row["by_type"] = {name: rub(value) for name, value in by_type.items()}
         if row["ledger"]:
             for entry, item in zip(row["ledger"]["contributions"], items, strict=True):
+                entry["category_ref"] = history.life.labels.category_ref(item["category"])
                 entry["category"] = history.life.category(item["category"])
                 entry["expense_type"] = item["expense_type"]
                 if item["edit"]["payment_part"] is not None:
@@ -132,6 +139,7 @@ def enrich_diary_financial(
         ("", plans["plan_vs_actual"]),
     ):
         for index, item in enumerate(items, 1):
+            item["category_ref"] = labels.labels.category_ref(item["category"])
             item["category"] = labels.category(item["category"])
             if prefix:
                 item.update(ref=f"{prefix}-row-{index}", notes=None)

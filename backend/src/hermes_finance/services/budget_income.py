@@ -225,7 +225,14 @@ def monthly_income(
         for i in entries
     ):
         received_limits.append("passive_template")
-    if "different_payment_month" in facts["checks"]:
+    if "different_payment_month" in facts["checks"] or any(
+        item.include_in_cash_flow
+        and item.include_in_passive_income
+        and item.actual_fact_origin != "clone_template_v1"
+        and item.received_at is not None
+        and not month.period_start <= item.received_at <= month.period_end
+        for item in entries
+    ):
         received_limits.append("different_payment_month")
     totals["active_net"] = net
     for k in ("received", "budget_known", "budget_upper"):

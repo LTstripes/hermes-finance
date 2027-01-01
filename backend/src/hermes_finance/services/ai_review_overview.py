@@ -3,9 +3,7 @@
 from collections import defaultdict
 from decimal import Decimal, localcontext
 
-from hermes_finance.domain.values import RubleAmount
 from hermes_finance.services.ai_compact_review import FINANCIAL_GUIDE
-from hermes_finance.services.ai_review_presentation import display_fraction
 
 # Include the current snapshot and the coverage behind the numbers. Never project
 # the full dated security catalogue, the trade ledger or private notes.
@@ -33,68 +31,6 @@ OVERVIEW_RETURNS = (
     "gold",
     "gold_snapshots",
 )
-
-
-def _rub(kopecks):
-    return None if kopecks is None else RubleAmount(int(kopecks)).to_api()
-
-
-def _return_percent(fraction):
-    rounded = display_fraction(fraction)
-    if rounded is None:
-        return None
-    with localcontext() as ctx:
-        ctx.prec = max(8, len(rounded))
-        return format(Decimal(rounded).scaleb(2), "f")
-
-
-def _purchase_results(accounts):
-    """One row per observed buy, in the full file's order. Never sum across accounts."""
-    columns = [
-        "account_ref",
-        "isin",
-        "date",
-        "closing_date",
-        "quantity",
-        "remaining_quantity",
-        "cost_rub",
-        "result_rub",
-        "return_percent",
-        "payout_rub",
-        "buy_fee_rub",
-        "sell_fee_rub",
-        "price_result_rub",
-        "reason",
-    ]
-    rows = []
-    for account in accounts:
-        for position in account["instruments"]:
-            for purchase in position["purchases"] or ():
-                total = purchase["total"]
-                rows.append(
-                    [
-                        account["account_ref"],
-                        position["isin"],
-                        purchase["date"],
-                        position["closing_date"],
-                        purchase["quantity"],
-                        purchase["remaining_quantity"],
-                        _rub(purchase["cost_kopecks"]),
-                        _rub(total["result_kopecks"]),
-                        _return_percent(total["return_fraction"]),
-                        _rub(total["payout_kopecks"]),
-                        _rub(total["buy_fee_kopecks"]),
-                        _rub(total["sell_fee_kopecks"]),
-                        _rub(purchase["price_result_kopecks"]),
-                        total["reason"]
-                        or ("zero_basis" if total["return_fraction"] is None else None),
-                    ]
-                )
-    return {
-        "units": {"money": "decimal_rubles", "rate": "percentage_points", "annualized": False},
-        "columns": columns,
-        "rows": rows,
-    }
 
 
 def _position_result(account_ref, position):
@@ -328,7 +264,7 @@ def reduce_pair(finance, spending):
         data = clean["data"]
         clean["data"] = {
             **{k: data[k] for k in OVERVIEW_RETURNS if k in data},
-            "purchase_results": _purchase_results(data["accounts"]),
+            "purchase_details": "full_archive",
             "position_results": [
                 _position_result(account["account_ref"], row)
                 for account in data["accounts"]
@@ -352,15 +288,9 @@ def reduce_pair(finance, spending):
         "перечислены разделы, исключённые из обзора по выбору пользователя. "
         "В clean_returns.data.position_results даты ограничивают расчёт по счёту и ISIN. "
         "Они не датируют покупку или продажу. Итог за историю нельзя приписывать месяцу. "
-        "В purchase_results читайте rows по columns и связывайте с позицией по account_ref и isin. "
-        "Строка означает одну покупку, date — день сделки, closing_date — граница расчёта. "
-        "Суммы *_rub в рублях. В result_rub уже учтены изменение цены, полученные купоны "
-        "и дивиденды после удержаний за вычетом комиссий покупки и продажи. "
-        "return_percent — процент за срок владения от стоимости покупки с комиссией, без пересчёта "
-        "на год. Не прибавляйте результат к итогу позиции. reason указывает на пробел в истории "
-        "(history), комиссии (commission), оценке (valuation) или праве на выплату (rights). "
-        "При нулевой базе (zero_basis) процент неизвестен. "
-        "Отсутствие строки не доказывает отсутствие покупки. "
+        "Состав результата позиции и месячные суммы сделок приведены в portfolio_evidence. "
+        "По отдельным покупкам смотрите accounts[].instruments[].purchases в подробной сверке. "
+        "Пропуск детализации не означает отсутствие сделок. "
         "В monthly_activity указаны известные количества за месяц по счёту и бумаге. "
         "Свяжите portfolio_account_ref через account_links. *_executed относится к сделкам, "
         "*_delivered к поставкам, включая сделки прошлых месяцев. Не складывайте их. "
@@ -371,3 +301,39 @@ def reduce_pair(finance, spending):
         "Для TWRR нужны границы потоков и состав портфеля. "
         "Различайте рейтинг выпуска и эмитента. Сверяйте операции по полной паре.",
     }
+
+    from hermes_finance.services.overview_limits import compact_limits
+
+    overview_periods(finance, spending)
+    compact_limits(finance)
+
+
+def overview_periods(finance, spending):
+    """Share only identical diary evidence. Full ledger comments can differ."""
+    by_month = {item["month"]: item["analysis"] for item in spending["months"]}
+    for row in finance["expense_reconciliation"]["months"]:
+        analysis = row["analysis"]
+        shared = by_month.get(row["month"])
+        if (
+            shared is not None
+            and {k: v for k, v in analysis.items() if k not in ("financial", "mortgage")} == shared
+        ):
+            row["analysis"] = {
+                "spending_month": row["month"],
+                "financial": analysis["financial"],
+                "mortgage": analysis["mortgage"],
+            }
+    sections = finance["sections"]
+    bridge = sections["monthly_capital_bridge"]["data"]
+    if bridge:
+        bridge.pop("breakdown", None)
+        bridge["residual_paths"].pop("legacy", None)
+    returns = sections["returns_summary"]["data"]
+    if returns and (statement := returns["statement_month"]):
+        statement.pop("xirr_annualized_return", None)
+    finance["reading_notes"]["guide"] += (
+        " По spending_month берите общую часть analysis из месяца расходов той же пары. "
+        "Старый breakdown и годовой пересчёт XIRR за месяц доступны в подробной сверке. "
+        "annual_xirr относится к истории вложений. Денежные суммы по одной бумаге на разных "
+        "счетах сопоставляйте за одинаковые периоды при полном охвате. Проценты не складывайте."
+    )

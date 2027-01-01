@@ -45,6 +45,8 @@ def _gold(session, month, accounts, instruments):
         if history:
             declaration = history["declaration"]
             review = history.get("snapshot_review", {})
+            if review.get("quantity_conflict") and review.get("snapshot_date") == str(day):
+                gaps.append("gold_snapshot_quantity_mismatch")
             if (
                 history["currentness"] == "current"
                 and declaration["complete"]

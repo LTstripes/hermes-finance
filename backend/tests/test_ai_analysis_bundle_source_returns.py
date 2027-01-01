@@ -647,22 +647,19 @@ def test_pair_purchase_results_follow_current_rights_and_batch_two_issues(databa
     before = snapshot(database)
     url = "/api/export/ai-reviews/zip?"
     with TestClient(create_app(database)) as client, _forbid_sql_writes(database.engine):
-
-        def table(report):
-            output = report["sections"]["clean_returns"]["data"]["purchase_results"]
-            assert output["units"] == {
-                "money": "decimal_rubles",
-                "rate": "percentage_points",
-                "annualized": False,
-            }
-            return [dict(zip(output["columns"], row, strict=True)) for row in output["rows"]]
-
-        missing, _ = _read_zip(client.get(url + "mode=overview"))
-        stock, bond = table(missing)
-        assert stock["reason"] == "rights" and stock["payout_rub"] is None
-        assert stock["result_rub"] is stock["return_percent"] is None
-        assert stock["buy_fee_rub"] == "3.00" and stock["price_result_rub"] == "30.00"
-        assert bond["result_rub"] == "63.00" and bond["payout_rub"] == "17.00"
+        missing, _ = _read_zip(client.get(url + "mode=full"))
+        stock, bond = [
+            p["purchases"][0]
+            for p in missing["sections"]["clean_returns"]["data"]["accounts"][0]["instruments"]
+        ]
+        assert stock["total"]["reason"] == "rights" and stock["total"]["payout_kopecks"] is None
+        assert stock["total"]["result_kopecks"] is stock["total"]["return_fraction"] is None
+        assert (
+            stock["total"]["buy_fee_kopecks"] == "300" and stock["price_result_kopecks"] == "3000"
+        )
+        assert (
+            bond["total"]["result_kopecks"] == "6300" and bond["total"]["payout_kopecks"] == "1700"
+        )
         path.write_text(json.dumps(dict(version="dividend_rights_rub_v1", dividends=[term])))
         cards = [
             client.get("/api/returns/instrument-card", params={"isin": isin}).json()
@@ -687,25 +684,15 @@ def test_pair_purchase_results_follow_current_rights_and_batch_two_issues(databa
         clean = full["sections"]["clean_returns"]["data"]
         assert all(s["payouts"]["value"] is None for s in clean["isin_summary"])
         assert "isin_summary.payouts" in clean["reading_guide"]["counting"]
-        assert table(brief) == [
-            dict(
-                account_ref=account["account_ref"],
-                isin=ISIN,
-                date="2030-04-15",
-                closing_date="2030-04-30",
-                quantity="1",
-                remaining_quantity="1",
-                cost_rub="100.00",
-                result_rub="114.00",
-                return_percent="110.6796",
-                payout_rub="87.00",
-                buy_fee_rub="3.00",
-                sell_fee_rub="0.00",
-                price_result_rub="30.00",
-                reason=None,
-            ),
-            bond,
-        ]
+        assert brief["portfolio_evidence"] == full["portfolio_evidence"]
+        assert "purchase_results" not in brief["sections"]["clean_returns"]["data"]
+        purchase = account["instruments"][0]["purchases"][0]
+        assert purchase["date"] == "2030-04-15" and purchase["cost_kopecks"] == "10000"
+        assert purchase["total"]["result_kopecks"] == "11400"
+        assert purchase["total"]["payout_kopecks"] == "8700"
+        assert purchase["total"]["buy_fee_kopecks"] == "300"
+        assert purchase["total"]["sell_fee_kopecks"] == "0"
+        assert purchase["price_result_kopecks"] == "3000"
         for report in (brief, full):
             assert "observed_only" in report["reading_notes"]["guide"]
             assert term["source"] not in canonical_json(report)
@@ -715,12 +702,7 @@ def test_pair_purchase_results_follow_current_rights_and_batch_two_issues(databa
         instrument = invalid["sections"]["clean_returns"]["data"]["accounts"][0]["instruments"][0]
         assert instrument["purchases"][0]["total"]["reason"] == "rights"
     assert snapshot(database) == before
-    purchases = brief["sections"]["clean_returns"]["data"]["purchase_results"]
-    purchases["units"]["money"] = "integer_kopecks"
-    with pytest.raises(AiFinancialReviewValidationError):
-        validate_ai_financial_review(brief)
-    purchases["units"]["money"] = "decimal_rubles"
-    purchases["rows"][0].append("extra")
+    brief["sections"]["clean_returns"]["data"]["purchase_results"] = {"rows": []}
     account["instruments"][0]["purchases"][0]["total"]["source"] = term["source"]
     for report in (brief, full):
         with pytest.raises(AiFinancialReviewValidationError):
@@ -2133,7 +2115,6 @@ def test_v36_fraction_presentation(value, expected):
 def test_v36_large_purchase_history_keeps_both_accounts_and_exact_totals():
     from copy import deepcopy
 
-    from hermes_finance.services.ai_review_overview import _purchase_results
     from hermes_finance.services.ai_review_presentation import present_clean_returns
 
     long_fraction = "0." + "1234567890" * 20
@@ -2185,14 +2166,7 @@ def test_v36_large_purchase_history_keeps_both_accounts_and_exact_totals():
     print(f"2,400 synthetic purchase rows: {len(before)} / {len(detail)} / {len(after)} bytes")
     assert len(after) < len(before) / 10
     assert len(detail) < len(before)
-    table = _purchase_results(detailed["accounts"])
-    assert len(table["rows"]) == 2400
-    assert len(canonical_json(table).encode()) < len(detail) / 2
-    for index, ref in ((0, "source-account-1"), (1200, "source-account-2")):
-        row = dict(zip(table["columns"], table["rows"][index], strict=True))
-        assert row["account_ref"] == ref and row["isin"] == "RU0000000001"
-        assert row["result_rub"] == "-0.01" and row["return_percent"] == "-0.0001"
-        assert row["cost_rub"] == "9007199254740993.00"
+    assert sum(len(p["purchases"]) for a in detailed["accounts"] for p in a["instruments"]) == 2400
     assert len(json.loads(after)["accounts"]) == 2
     for account in json.loads(detail)["accounts"]:
         for item in account["instruments"]:
