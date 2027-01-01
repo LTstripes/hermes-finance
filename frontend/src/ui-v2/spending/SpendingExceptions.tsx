@@ -7,8 +7,8 @@ import type {
 } from "../../api/spending";
 import { Badge, Button, ConfirmDialog, Field, HelpTip, Input, Select } from "../../components/ui";
 import { normalizeMoneyInput } from "../../lib/money";
-import segments from "../SelectionIndicator.module.css";
 import sheet from "../ReportSheet.module.css";
+import segments from "../SelectionIndicator.module.css";
 import { spendingMonthForm } from "../uiV2Copy";
 import { Money, shortDate } from "./common";
 import styles from "./Spending.module.css";

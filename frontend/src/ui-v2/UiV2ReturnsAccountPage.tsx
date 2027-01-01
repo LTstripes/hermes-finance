@@ -1,32 +1,25 @@
-import { Segmented } from "./SelectionIndicator";
-import { useAccountName } from "./returns/useAccountName";
-import { useReturnsPrefetch } from "./returns/useReturnsPrefetch";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useState, useTransition } from "react";
 import { flushSync } from "react-dom";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
-import sheet from "./ReportSheet.module.css";
-import layout from "./returns/Dashboard.module.css";
 import { reasonCopy } from "../lib/reasonCopy";
+import sheet from "./ReportSheet.module.css";
 import { breakdownRows } from "./returns/breakdown";
-import { UiV2Skeleton } from "./UiV2StateBlocks";
-import { portfolioLink } from "./returns/portfolioSelection";
-import { UiV2Tabs } from "./UiV2Tabs";
-import { ReturnsMonthInstruments as Instruments } from "./returns/ReturnsMonthInstruments";
+import layout from "./returns/Dashboard.module.css";
 import {
   getContext,
   getOverview,
   isPartialResult,
   monthLabel,
   type Period,
-  type Result,
   periodKey,
   periodLabel,
-  validDate,
+  type Result,
   unavailable,
+  validDate,
 } from "./returns/model";
 import { isCalendarMonth } from "./returns/monthLink";
-import { CapitalPeriod, StatementMonth } from "./returns/ReturnsPortfolioMonth";
+import { portfolioLink } from "./returns/portfolioSelection";
 import styles from "./returns/Returns.module.css";
 import { ReturnsAcceptedIncome } from "./returns/ReturnsAcceptedIncome";
 import { ReturnsAvailable } from "./returns/ReturnsAvailable";
@@ -34,8 +27,15 @@ import { ReturnsBasket } from "./returns/ReturnsBasket";
 import { ReturnsBreakdown } from "./returns/ReturnsBreakdown";
 import { ReturnsHistory } from "./returns/ReturnsHistory";
 import { CompactValue, Info, Value } from "./returns/ReturnsInfo";
+import { ReturnsMonthInstruments as Instruments } from "./returns/ReturnsMonthInstruments";
+import { CapitalPeriod, StatementMonth } from "./returns/ReturnsPortfolioMonth";
 import { ReturnsResultMeta } from "./returns/ReturnsResultMeta";
+import { useAccountName } from "./returns/useAccountName";
+import { useReturnsPrefetch } from "./returns/useReturnsPrefetch";
+import { Segmented } from "./SelectionIndicator";
 import { UiV2Shell } from "./UiV2Shell";
+import { UiV2Skeleton } from "./UiV2StateBlocks";
+import { UiV2Tabs } from "./UiV2Tabs";
 
 const ReturnsSourceDiagnostics = lazy(() => import("./ReturnsSourceDiagnostics"));
 const ReturnsPerformanceDiagnostics = lazy(() => import("./ReturnsPerformanceDiagnostics"));

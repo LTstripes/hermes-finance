@@ -14,7 +14,7 @@ import {
 } from "../../api/spending";
 import { Button, ConfirmDialog } from "../../components/ui";
 import { formatMonthKey, pluralRu } from "../../lib/format";
-import {useSelectedStatement, useIntake} from "../IntakeFiles";
+import { useIntake, useSelectedStatement } from "../IntakeFiles";
 import { MonthNavigationGuard } from "../MonthNavigationGuard";
 import sheet from "../ReportSheet.module.css";
 import { UiV2Shell } from "../UiV2Shell";
@@ -31,10 +31,10 @@ import {
   TemplateButton,
   validMonth,
 } from "./common";
-import { previewHeading } from "./previewCopy";
-import { PendingPayments } from "./PendingPayments";
-import styles from "./Spending.module.css";
 import { useDiaryReturn } from "./ExpenseTabs";
+import { PendingPayments } from "./PendingPayments";
+import { previewHeading } from "./previewCopy";
+import styles from "./Spending.module.css";
 import { type ResolvedException, SpendingExceptions } from "./SpendingExceptions";
 import { type HistoryStep, SpendingHistoryImport } from "./SpendingHistoryImport";
 import {
@@ -286,7 +286,9 @@ function Upload(props: UploadProps) {
   const navigate = useNavigate();
   const cache = useQueryClient();
   const selected = useSelectedStatement(month);
-  const [files, setFiles] = useState<Files>(() => (history ? { statement: history.file } : selected));
+  const [files, setFiles] = useState<Files>(() =>
+    history ? { statement: history.file } : selected,
+  );
   const [confirmSkip, setConfirmSkip] = useState(false);
   const [choices, setChoices] = useState<DraftChoice[]>([]);
   const [lostChoices, setLostChoices] = useState(false);
@@ -816,7 +818,7 @@ function UploadSession({ month }: { month: string }) {
 
 export default function SpendingImportPage() {
   const [params] = useSearchParams();
-  const {selection}=useIntake();
+  const { selection } = useIntake();
   const requested = params.get("month");
   const month = requested ?? shiftMonth(currentMonth(), -1);
   const valid = validMonth(month) && params.getAll("month").length <= 1;
@@ -828,7 +830,9 @@ export default function SpendingImportPage() {
       header={
         <div className={`${styles.actions} ${styles.screenHeader}`}>
           <h1>Загрузка расходов</h1>
-          {selection&&selection.month===month&&<Link to={"/v2/close?month="+selection.id}>← К сверке месяца</Link>}
+          {selection && selection.month === month && (
+            <Link to={"/v2/close?month=" + selection.id}>← К сверке месяца</Link>
+          )}
           <Link to={valid ? back.to : "/v2/spending"} state={back.state}>
             {back.review ? "← К разбору" : "← К расходам"}
           </Link>

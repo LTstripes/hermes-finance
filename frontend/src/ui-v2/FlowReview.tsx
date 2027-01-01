@@ -6,8 +6,8 @@ import {
   type Crossing,
   type FlowGroup,
   type FundingMonth,
-  type Participation,
   getFlowReview,
+  type Participation,
 } from "../api/flowReview";
 import { formatDate } from "../lib/format";
 import { formatPerformancePercent } from "./CapitalPerformanceSummary";

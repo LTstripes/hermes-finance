@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
-import { apiMultipart, ApiClientError } from "../../api/client";
 import type { PackageReview } from "../../api/brokerPackage";
+import { ApiClientError, apiMultipart } from "../../api/client";
 import { BrokerPackageReview } from "./BrokerPackageReview";
 
 vi.mock("../../api/client", async () => ({
@@ -10,6 +10,7 @@ vi.mock("../../api/client", async () => ({
 }));
 
 const request = vi.mocked(apiMultipart);
+const syntheticReviewDigest = "f".repeat(64);
 const props = {
   monthId: 1,
   xmlFiles: [new File(["xml1"], "one.xml")],
@@ -32,7 +33,7 @@ function plan(phase: PackageReview["phase"]): PackageReview {
     pending_net_kopecks: saved ? "0" : "1250",
     accepted_count: saved ? 1 : 0,
     phase,
-    preview_token: "f".repeat(64),
+    preview_token: syntheticReviewDigest,
     accounts: [
       {
         intake_id: 4,
@@ -112,7 +113,7 @@ it("reads after each grouped write, requires the bridge separately and never ret
     "preview",
   ]);
   const [, form] = request.mock.calls[3];
-  expect(form.get("token")).toBe("f".repeat(64));
+  expect(form.get("token")).toBe(syntheticReviewDigest);
   expect(form.get("links")).toBe("yes");
   expect(form.get("confirmed")).toBe("yes");
   expect(form.getAll("xml")).toHaveLength(1);

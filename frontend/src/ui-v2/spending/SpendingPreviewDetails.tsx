@@ -6,8 +6,8 @@ import sheet from "../ReportSheet.module.css";
 import { UiV2Notice } from "../UiV2StateBlocks";
 import { spendingMonthForm } from "../uiV2Copy";
 import { BankCoverage, Money, rangeText } from "./common";
-import { previewProblem, unreadableReason } from "./previewCopy";
 import { PendingPayments } from "./PendingPayments";
+import { previewProblem, unreadableReason } from "./previewCopy";
 import styles from "./Spending.module.css";
 import { PreviewRowText } from "./SpendingExceptions";
 

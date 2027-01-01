@@ -1,4 +1,5 @@
-import { useState, type ReactNode } from "react";
+import { type ReactNode, useState } from "react";
+import layout from "./Dashboard.module.css";
 import {
   displayMetric,
   isPartialResult,
@@ -10,7 +11,6 @@ import {
 } from "./model";
 import styles from "./Returns.module.css";
 import { CompactValue } from "./ReturnsInfo";
-import layout from "./Dashboard.module.css";
 
 export function ReturnsHistory({
   rows,

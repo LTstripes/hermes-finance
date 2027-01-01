@@ -1,8 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { Link } from "react-router";
-import { readAnalysis, type FullAnalysis } from "../../api/diaryAnalysis";
-import type { SpendingMonth, SpendingComparison, SpendingOperation } from "../../api/spending";
+import { type FullAnalysis, readAnalysis } from "../../api/diaryAnalysis";
+import type { SpendingComparison, SpendingMonth, SpendingOperation } from "../../api/spending";
 import { SidePanel } from "../../components/ui/SidePanel";
 import {
   formatMoney,

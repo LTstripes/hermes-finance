@@ -1,9 +1,9 @@
-import { lastDayOfMonth } from "../../lib/period";
 import { useQuery } from "@tanstack/react-query";
 import { useRef } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
-import { investmentResultsQuery, type InvestmentSelection } from "../../api/investmentResults";
+import { type InvestmentSelection, investmentResultsQuery } from "../../api/investmentResults";
 import type { ReportingMonth } from "../../api/types";
+import { lastDayOfMonth } from "../../lib/period";
 import { closedMonthStatus } from "../monthSelection";
 import sheet from "../ReportSheet.module.css";
 import { Benchmark } from "../returns/Benchmark";
@@ -14,15 +14,15 @@ import { portfolioLink } from "../returns/portfolioSelection";
 import { useReturnsInvalidated } from "../returns/useReturnsInvalidated";
 import { Segmented } from "../SelectionIndicator";
 import { UiV2Shell } from "../UiV2Shell";
-import { UiV2Loading, UiV2Notice, UiV2WidgetState, isQueryReady } from "../UiV2StateBlocks";
+import { isQueryReady, UiV2Loading, UiV2Notice, UiV2WidgetState } from "../UiV2StateBlocks";
 import { classNames, periodName } from "./investmentPresentation";
 import styles from "./Portfolio.module.css";
 import { PortfolioTitle } from "./PortfolioTitle";
-import { periods, type usePortfolioRead } from "./usePortfolioRead";
 import { ResultChart, useResultSeries } from "./ResultChart";
-import { StatementCalendar } from "./StatementCalendar";
 import { ResultFigures } from "./ResultFigures";
 import { ResultInstruments } from "./ResultInstruments";
+import { StatementCalendar } from "./StatementCalendar";
+import { periods, type usePortfolioRead } from "./usePortfolioRead";
 
 type Read = ReturnType<typeof usePortfolioRead>;
 

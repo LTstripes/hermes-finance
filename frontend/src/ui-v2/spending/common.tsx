@@ -10,11 +10,11 @@ import {
   spendingApi,
 } from "../../api/spending";
 import type { MoneyValue } from "../../api/types";
-import { ReportMonthSelect } from "../ReportMonthSelect";
 import { Button, Select } from "../../components/ui";
 import { triggerDownload } from "../../lib/download";
 import { formatMonthKey, formatPercent, pluralRu } from "../../lib/format";
 import { queryKeys } from "../../queryClient";
+import { ReportMonthSelect } from "../ReportMonthSelect";
 import sheet from "../ReportSheet.module.css";
 import { moneyText } from "../valueFormat";
 import { wholeMoneyText } from "../wholeMoney";
