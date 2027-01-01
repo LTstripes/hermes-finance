@@ -45,7 +45,9 @@ def read_coverage(path):
         raise ValueError("coverage_too_large")
     data = json.loads(raw, object_pairs_hook=_unique_object)
     if not isinstance(data, dict) or set(data) - {
-        "version", "continuous_no_external_flows", "reviewed_xml_priority",
+        "version",
+        "continuous_no_external_flows",
+        "reviewed_xml_priority",
     }:
         raise ValueError("invalid_coverage")
     keys = data.get("continuous_no_external_flows")
@@ -166,12 +168,23 @@ def _check_movements(session, aid, start, end):
     for model, boundary, reason in (
         (ExternalFlow, ExternalFlow.account_id == aid, "cash_movement"),
         (HistoricalOwnerFlow, HistoricalOwnerFlow.account_id == aid, "cash_movement"),
-        (InKindMovement, or_(InKindMovement.source_account_id == aid,
-                             InKindMovement.destination_account_id == aid), "in_kind_movement"),
+        (
+            InKindMovement,
+            or_(
+                InKindMovement.source_account_id == aid,
+                InKindMovement.destination_account_id == aid,
+            ),
+            "in_kind_movement",
+        ),
     ):
-        if session.scalar(select(model.id).where(
-            boundary, model.event_date > start, model.event_date <= end
-        ).limit(1)) is not None:
+        if (
+            session.scalar(
+                select(model.id)
+                .where(boundary, model.event_date > start, model.event_date <= end)
+                .limit(1)
+            )
+            is not None
+        ):
             raise _Incomplete(reason)
 
 
@@ -283,7 +296,9 @@ def combine_months(members):
         edges = []
         for side in (0, 1):
             marks = {aid: m[dates][side] for aid, m in members.items()}
-            edges.append((sum(p[0] for p in marks.values()), marks, sum(p[2] for p in marks.values())))
+            edges.append(
+                (sum(p[0] for p in marks.values()), marks, sum(p[2] for p in marks.values()))
+            )
         result[dates] = (*edges, any(m[dates][2] for m in members.values()))
     return result
 

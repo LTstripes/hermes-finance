@@ -37,6 +37,8 @@ from hermes_finance.persistence import (
     CashBalance,
     DepositSnapshot,
     ExternalFlow,
+    Instrument,
+    OwnerManualGoldHistory,
     PositionSnapshot,
     ReportingMonth,
 )
@@ -395,6 +397,41 @@ def valuation_point_for_month(
     for row in relevant_cash:
         if row.account_id is not None:
             account_evidence[row.account_id].add("performance_cash")
+    # The type "other" alone says nothing about custody. Require the dedicated
+    # gold history identity, the historical type and the dated RUB observation.
+    # This proves a valuation only. Crossings still require separate evidence.
+    complete = {
+        account.id
+        for account in selected_accounts
+        if account.account_type in {"deposit", "savings"}
+        and account_evidence[account.id] == {"deposits"}
+    }
+    for account in selected_accounts:
+        if account.account_type != "other" or account_evidence[account.id] != {"positions"}:
+            continue
+        holdings = [p for p in positions if p.account_id == account.id]
+        if len(holdings) != 1:
+            continue
+        row = holdings[0]
+        instrument = session.get(Instrument, row.instrument_id)
+        if (
+            row.historical_instrument_type == "gold"
+            and row.price_source == "manual"
+            and row.price_date == month.snapshot_date
+            and values[row.id] is not None
+            and instrument is not None
+            and instrument.instrument_type == "gold"
+            and instrument.currency == "RUB"
+            and list(
+                session.scalars(
+                    select(OwnerManualGoldHistory.instrument_id).where(
+                        OwnerManualGoldHistory.account_id == account.id
+                    )
+                )
+            )
+            == [row.instrument_id]
+        ):
+            complete.add(account.id)
     required_components = {"positions", "deposits", "performance_cash"}
     # A complete native receipt proves the whole brokerage perimeter:
     # positions and cash. No deposit balance or fictitious zero is inserted.
@@ -406,7 +443,8 @@ def valuation_point_for_month(
     incomplete_accounts = sorted(
         account_id
         for account_id in selected_account_ids
-        if account_evidence[account_id] != required_components
+        if account_id not in complete
+        and account_evidence[account_id] != required_components
         and not (
             account_evidence[account_id] == {"positions", "performance_cash"}
             and (

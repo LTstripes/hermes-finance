@@ -58,6 +58,8 @@ SEMANTIC_MODULES = (
     "services/closed_statement_result.py",
     "services/statement_daily_twrr.py",
     "services/statement_exact.py",
+    "services/statement_review.py",
+    "services/statement_settlement.py",
     "services/statement_endpoints.py",
     "services/statement_payout_coverage.py",
     "domain/daily_twrr.py",
@@ -213,9 +215,12 @@ SEMANTIC_MODULES = (
 # fact preserves external Money totals without changing custody or S1 facts.
 # A partial investment report must keep the position blocker on period totals.
 # V42 requires a new investment review for newly matched nine-month tax notes.
+# V43 extends bounded XIRR certification and preserves V42 evidence on read.
+# The calendar and R08 independently verify their valuation perimeters. The
+# local statement assertion grants no new authority to write financial facts.
 SEMANTICS_PIN = (
-    "source_investment_semantics_v42",
-    "220d7cbda8093a6e51a4a039f8b00153043cc757ffd86e03f5e1647aaa1a224f",
+    "source_investment_semantics_v43",
+    "84f77e660aca6c565f490a81e7479f38233764b710d82b9f81a60cfeba2171b0",
 )
 
 

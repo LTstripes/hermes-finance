@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 from sqlalchemy import select
@@ -21,6 +21,7 @@ from hermes_finance.persistence import (
     AccountPerformanceScopeMembership,
     Base,
     CashBalance,
+    OwnerManualGoldHistory,
     ReportingMonth,
 )
 from hermes_finance.services.accounts import create_account
@@ -117,6 +118,72 @@ def test_complete_valuation_point_has_exact_total_and_provenance(tmp_path: Path)
                 session, month_id, scope=PerformanceScope.ACCOUNT, account_id=account_id
             ).total_value
             == point.total_value
+        )
+    finally:
+        session.close()
+        database.engine.dispose()
+
+
+def test_dedicated_balances_require_their_own_dated_evidence(tmp_path: Path) -> None:
+    session, database, month_id, _, _ = _environment(tmp_path)
+    try:
+        savings = create_account(session, name="Savings", account_type=AccountType.SAVINGS)
+        deposit = create_account(session, name="Term", account_type=AccountType.DEPOSIT)
+        bullion = create_account(session, name="Metal", account_type=AccountType.OTHER)
+        gold = create_instrument(session, name="Metal", instrument_type="gold")
+        for a in (deposit, savings):
+            create_deposit_snapshot(
+                session,
+                reporting_month_id=month_id,
+                account_id=a.id,
+                name=a.name,
+                deposit_type=a.account_type,
+                balance="30.10",
+                annual_rate="5.00",
+            )
+        mark = create_position_snapshot(
+            session,
+            reporting_month_id=month_id,
+            account_id=bullion.id,
+            instrument_id=gold.id,
+            quantity="3",
+            average_cost_per_unit="10.00",
+            market_price_per_unit="12.00",
+            price_date=date(2030, 5, 31),
+        )
+        close_reporting_month(session, month_id)
+
+        def value(account):
+            return valuation_point_for_month(
+                session, month_id, scope="account", account_id=account.id
+            )
+
+        assert value(deposit).total is None
+        for a in (deposit, savings, bullion):
+            session.add(
+                AccountPerformanceScopeMembership(
+                    account_id=a.id, effective_from=date(2030, 1, 1), include_in_returns=True
+                )
+            )
+        session.commit()
+        for a in (deposit, savings):
+            point = value(a)
+            assert point.total.kopecks == 3010
+            assert [c.name for c in point.coverage.components] == ["deposits"]
+        assert value(bullion).total is None
+        session.add(
+            OwnerManualGoldHistory(
+                account_id=bullion.id, instrument_id=gold.id, created_at=datetime.now(UTC)
+            )
+        )
+        session.commit()
+        assert value(bullion).total.kopecks == 3600
+        assert valuation_point_for_month(session, month_id).total.kopecks == 349620
+        mark.price_date = date(2030, 5, 30)
+        session.commit()
+        assert (
+            value(bullion).total is None
+            and valuation_point_for_month(session, month_id).total is None
         )
     finally:
         session.close()

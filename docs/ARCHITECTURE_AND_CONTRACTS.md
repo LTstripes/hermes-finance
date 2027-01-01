@@ -3449,6 +3449,12 @@ older form cannot commit under the new revision. A new explicit XML Save can
 refresh assumed classifications under C7 and retire the corresponding proof.
 Reading does not rewrite prior choices or receipts.
 
+Version 43 changes bounded XIRR root certification. Exact V42 receipts with
+their original transfer grammar and matching proof dependencies remain readable.
+V41 and older receipts retain the earlier nine-month dividend and grammar gates.
+An old preview cannot authorize a new confirmation. Recalculation can expose a
+previously unavailable rate without modifying cash, balances or saved proofs.
+
 Scoped monotonic classification tokens detect
 ABA/deletion/reinsertion; unrelated later intervals and no-change XML resaves do
 not retire the proof. Legacy unscoped dependency tokens remain conservative.
@@ -5439,6 +5445,13 @@ explicit effective-dated account scope membership evidence. Existing cash and
 membership history remain unclassified: no row is backfilled or inferred from
 `name`, `include_in_capital`, or present-state account flags. The performance
 service fails closed when either evidence set is incomplete.
+
+A dedicated deposit or savings account with only deposit snapshots uses those
+balances. A dedicated manual gold account of type `other` needs a single
+holding, matching owner gold history identity, RUB instrument, historical gold
+type and price on the snapshot date. Neither requires invented zero components.
+Unassigned cash, missing membership and mixed or stale observations retain their
+existing restrictions. These observations do not assert coverage of movements.
 
 Valuation points are derived read-only DTOs. They report exact RUB totals only
 for authoritative selected components, with component coverage, provenance,
@@ -7838,13 +7851,15 @@ or a profit floor; excluded unknown results may be negative. A true included zer
 survives, while no included operands means NULL. The overall portfolio result
 and mixed rate stay NULL; different horizons do not establish a common rate.
 
-The clean monthly portfolio overview additionally exposes
-`portfolio_return_unavailable_reason=portfolio_monthly_return_not_supported`.
-Its existing accepted capital bridge and income fields remain unchanged and are
-not reclassified as portfolio investment profit. The ordinary monthly page shows
-one explanation; individual source-account results retain their own readers.
-No mixed-horizon sum, account-plus-instrument addition or synthetic transfer flow
-is introduced to fill a portfolio result or percentage.
+The clean monthly portfolio overview exposes `portfolio_scope` with the
+historical membership of each account, observed deposit, savings and gold
+components on each closed date and today's distinct statement selection.
+The application pairs a statement result only with identical dates and the
+complete set of selected brokerage and IIS account IDs. If the strict capital
+result lacks coverage, show composition and preparation links alongside any
+available statement result. Statement date ranges are suggestions. Gaps remain
+visible. Neither the accepted capital bridge nor income fields supply a missing
+portfolio return. Individual source-account readers retain their own scope.
 
 For each proven native source account, only the latest from-zero original-bound
 proof (existing covered-to/proof-id tie-break), current and with a supported
@@ -8555,6 +8570,26 @@ The calendar marks that basis with an asterisk. AI reports use
 inferred. Adding or changing documents requires review. A missing
 or malformed file supplies no confirmations. These keys participate in the
 calendar cache selection. Never create them from a zero net cash balance.
+
+The calendar can join accounts only after each account qualifies independently.
+For longer intervals preserve account identity, cash, holdings and total RUB at
+each join. Sum the observed opening and closing values and apply the same
+no-flow TWRR. A missing key withholds the affected account and combined result.
+The longest consecutive verified run is scoped to the selected calendar year.
+An in-kind transfer, owner funding event, gift or offsetting cash legs prevent
+the no-crossings path even where net flows are zero. The ordinary performance
+reader retains its rules for transfers internal to a broader portfolio.
+
+For a pending purchase delivered in the next month, the second month's XML
+priority binds both proof digests and the reconciled trades. Require matching
+trade identities, settlement, custody, RUB consideration, accrued interest,
+fees, individual PDF holdings and adjacent native inventories. The preceding
+closing and P&L differences must equal the sum of trade amounts minus boundary
+market values. The next closing difference must vanish and P&L must reverse
+that amount exactly. A compensating amount alone proves nothing. After delivery
+an independently matching close may support the account total despite that
+specific P&L difference. It cannot supply a missing unit price, clean/dirty
+split, first-date financial acceptance or single-security return.
 
 For this projection only, verify the current statement history, membership,
 absence of external flows and exact monthly cash and settled quantities.
@@ -16360,9 +16395,9 @@ Existing 3.20 and 3.21 files retain their original price-source enum.
 ### Financial review composition and consumer constraints
 
 **Current generation** uses `GET /api/export/ai-financial-review/json` for
-the ordinary read-only `3.28.0` download. With a selected [index comparison](#c7-single-account-comparison),
+the ordinary read-only `3.30.0` download. With a selected [index comparison](#c7-single-account-comparison),
 POST to the same route with the same input and `revision`. This emits
-[`3.29.0`](schemas/ai_financial_review.v3_29.schema.json) with
+[`3.31.0`](schemas/ai_financial_review.v3_31.schema.json) with
 `sections.returns_summary.data.benchmark` containing the same backend comparison
 and a file-local `account_ref`. The report excludes raw CSV, revision, database
 and source account IDs. Recompute in the report snapshot and return 409 when
@@ -16412,7 +16447,7 @@ No migration, provider refresh, cloud upload, LLM call or persisted export is ad
 
 **Schema name:** `hermes.finance.ai_financial_review`
 
-**Ordinary download schema** [`3.28.0`](schemas/ai_financial_review.v3_28.schema.json).
+**Ordinary download schema** [`3.30.0`](schemas/ai_financial_review.v3_30.schema.json).
 Saved [3.26.0](schemas/ai_financial_review.v3_26.schema.json) and
 [3.27.0](schemas/ai_financial_review.v3_27.schema.json) predate the annual document checks.
 Saved [3.24.0](schemas/ai_financial_review.v3_24.schema.json) and
@@ -16481,11 +16516,13 @@ Saved [3.18.0](schemas/ai_financial_review.v3_18.schema.json),
   Opening and closing amounts, net funding excluding gifts, broker gifts and
   P&L are nullable integer kopeck strings. TWRR, period XIRR and Modified
   Dietz are period fractions rounded half-up to at most six decimal places.
-  Each row keeps `exact_twrr` separate from `daily_twrr`. For a single account,
+  Each row keeps `exact_twrr` separate from `daily_twrr`. For a single account
+  or a fully verified group in 3.30/3.31,
   `exact_twrr.value` copies the nonannualized result supplied by the calendar
   with `basis=statement_no_external_flows` for verified endpoints and holdings
-  without external movements. A null object means the exact rate is unavailable,
-  including for the combined scope. Never substitute an estimate. The status and
+  without external movements. A reviewed XML basis uses
+  `statement_no_external_flows_xml`. Earlier 3.26–3.29 formats retain the
+  null-only combined field. Never substitute an estimate. The status and
   reason under `daily_twrr` apply only to that estimate. Period warnings retain
   direct Dietz and period XIRR reason codes from the domain. Keep available
   endpoint results when intermediate prices are missing. Preserve the exact portfolio
@@ -16544,6 +16581,16 @@ Saved [3.18.0](schemas/ai_financial_review.v3_18.schema.json),
   choices. Recover closed instrument amounts only with complete independent
   event and inventory reconciliation. A provisional subtotal cannot certify
   the instrument rate or allocate an account-level expense.
+- `GET /api/returns/statement-periods/review` previews a range of up to twelve
+  months by previous closing `start`, closing `end` and optional `account_id`.
+  Omission selects the complete group. Inspect each statement, known movements,
+  linked account and boundary differences. `POST` on the same path revalidates
+  the preview token, range, selection and current file. Confirmation requires
+  an explicit continuous participation and no-crossings assertion with separate
+  approval of any new XML priority. Revocation removes only selected current
+  keys. Exclusive adjacent staging plus replacement preserves other decisions.
+  Invalid files, stale previews and failed checks prevent writes. The API never
+  takes a rate or a path. This local decision does not change the SQL ledger.
 - Explicit `POST /api/returns/statement-periods/quotes` accepts only `end`.
   Derive the missing ISIN and date pairs locally. The T-Invest reference,
   candle and bond accrual requests omit quantities, balances, statement

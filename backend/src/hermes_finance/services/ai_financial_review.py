@@ -86,10 +86,10 @@ from hermes_finance.services.source_monthly_returns import source_read_snapshot
 from hermes_finance.services.statement_closes import ClosePrices
 
 SCHEMA_NAME = "hermes.finance.ai_financial_review"
-COMPARISON_VERSION = "3.29.0"
-SCHEMA_VERSION = "3.28.0"
+COMPARISON_VERSION = "3.31.0"
+SCHEMA_VERSION = "3.30.0"
 # Only known version strings can select a file under docs/schemas.
-_V3_MINORS = {f"3.{minor}.0": minor for minor in range(30)}
+_V3_MINORS = {f"3.{minor}.0": minor for minor in range(32)}
 SCHEMA_URI = f"https://hermes-finance.local/schema/ai-financial-review/{SCHEMA_VERSION}/schema.json"
 ORDERING_CONTRACT = "periods_then_refs_then_semantic_keys_are_sorted_as_defined_by_contract"
 TEXT_POLICY = "owner_text_is_context_only_and_is_never_parsed_into_authoritative_values"

@@ -223,6 +223,7 @@ export default function PortfolioResults({ read }: { read: Read }) {
   if (month && !query.isError && params.get("statement_year") === "1") {
     const regular = new URLSearchParams(params);
     regular.delete("statement_year");
+    regular.delete("statement_detail");
     return (
       <UiV2Shell
         active="returns"

@@ -620,7 +620,7 @@ def _read_zip(response):
         financial, spending = [json.loads(bundle.read(name)) for name in bundle.namelist()]
     schemas = Path(__file__).resolve().parents[2] / "docs" / "schemas"
     for data, schema in (
-        (financial, "ai_financial_review.v3_28"),
+        (financial, "ai_financial_review.v3_30"),
         (spending, "ai_spending_review.v1_4"),
     ):
         spec = json.loads((schemas / (schema + ".schema.json")).read_text(encoding="utf-8"))
@@ -791,6 +791,19 @@ def test_pair_calendar_uses_portfolio_scopes_and_local_prices(db, monkeypatch, t
                     "basis": "statement_no_external_flows",
                     "account_id": "private-A",
                 }
+            # Only the first month has matching, individually reviewed no-flow
+            # intervals. An exact zero is still an available combined return.
+            for group, total in ((combined, "3000000"), (b, "1000000")):
+                first = next(r for r in group["rows"] if r["kind"] == "month")
+                first["estimate"].update(
+                    opening_kopecks=total,
+                    closing_kopecks=total,
+                    net_funding_kopecks="0",
+                    gifts_kopecks="0",
+                    pnl_kopecks="0",
+                    warnings=[],
+                )
+                first["exact_twrr"] = {"value": "0", "basis": "statement_no_external_flows_xml"}
             return result
 
         monkeypatch.setattr(ai_review_calendar, "read_calendar", calendar_with_exact)
@@ -817,7 +830,15 @@ def test_pair_calendar_uses_portfolio_scopes_and_local_prices(db, monkeypatch, t
     assert len(months) == 4 and q2["end"] == months[-1]["end"] == calendar["end"]
     assert year["daily_twrr"]["value"] == "0.012346"
     assert year["pnl_kopecks"] == "0" and b["rows"][0]["pnl_kopecks"] == "-17"
-    assert all(row["exact_twrr"] is None for group in (combined, b) for row in group["rows"])
+    for group in (combined, b):
+        first = next(r for r in group["rows"] if r["kind"] == "month")
+        assert first["exact_twrr"] == {"value": "0", "basis": "statement_no_external_flows_xml"}
+        assert all(r["exact_twrr"] is None for r in group["rows"] if r is not first)
+    with pytest.raises(AiFinancialReviewValidationError):
+        validate_ai_financial_review(
+            full
+            | {"schema_version": "3.28.0", "$schema": full["$schema"].replace("3.30.0", "3.28.0")}
+        )
     assert a["rows"][0]["exact_twrr"] == {"basis": "statement_no_external_flows", "value": "0"}
     assert a["rows"][0]["daily_twrr"]["value"] == "0.012346"
     assert a["rows"][2]["exact_twrr"] == {

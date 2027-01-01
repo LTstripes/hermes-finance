@@ -117,8 +117,14 @@ def read_calendar(session, end, prices, *, coverage=None):
                         exact_twrr=exact,
                     )
                 )
-            groups.append(dict(label=label, account_ids=ids, rows=rows,
-                               longest_confirmed=_longest_confirmed(months, rows)))
+            groups.append(
+                dict(
+                    label=label,
+                    account_ids=ids,
+                    rows=rows,
+                    longest_confirmed=_longest_confirmed(months, rows),
+                )
+            )
         groups.sort(key=lambda g: -len(g["account_ids"]))
     return dict(end=end, groups=groups)
 

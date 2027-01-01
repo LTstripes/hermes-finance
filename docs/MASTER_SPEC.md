@@ -1758,8 +1758,8 @@ already saved XML for a closed month and confirm the evidence. A price gap
 leaves the reminder unavailable. No new evidence is required to import or
 close a month. The comparison changes neither holdings nor investment results.
 
-The recommended portfolio JSON is a full-history financial review in format `3.28.0`
-(`3.29.0` with a selected benchmark),
+The recommended portfolio JSON is a full-history financial review in format `3.30.0`
+(`3.31.0` with a selected benchmark),
 served by `GET /api/export/ai-financial-review/json`. Both variants include all
 accounts, active instruments and archived cards with an ISIN or saved references. The
 default keeps the same financial totals, dates, units and coverage,
@@ -1776,10 +1776,15 @@ The separate `capital_flow_twrr` section provides the existing exact period retu
 portfolio and each catalogue account between the selected and previous closed snapshots.
 Both AI pairs include Portfolio's statement calendar by linked account and together.
 Year-to-date, quarterly and monthly rows distinguish estimated daily TWRR, period
-XIRR and Modified Dietz. A separate exact TWRR column appears for an account
-with verified continuous, flow-free statement intervals. It covers a longer
-window only if each constituent month qualifies and all shared endpoints match.
-Other rows retain a dash. Never infer an exact portfolio return from one account.
+XIRR and Modified Dietz. A separate exact TWRR column appears for a linked
+account or the full set of selected brokerage accounts and IIS when every
+participant has verified continuous, flow-free intervals. Combine their
+observed RUB endpoints. Require every constituent month and every join per
+account. The calendar lets the owner review a continuous interval once, inspect
+XML and PDF differences, choose the settlement basis and withdraw the decision.
+The monthly page shows statement performance alongside the liquid portfolio's
+own historical membership, coverage and preparation actions. A statement
+decision changes neither the historical scope nor any closed month.
 Available results remain visible when an intermediate
 price is missing. The monthly stock and bond price contributions identify whether
 they reconcile with the market step or are available only for comparison.
