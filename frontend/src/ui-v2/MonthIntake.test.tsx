@@ -61,6 +61,60 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
 });
+it("shows valuation gaps and routes to existing checks without writing in a closed month", async () => {
+  preview.mockResolvedValueOnce({
+    ...result,
+    closed: true,
+    documents: [],
+    valuations: {
+      as_of: "2030-03-31",
+      gold: [
+        {
+          name: "Золото",
+          account: "Сейф",
+          account_id: 4,
+          instrument_id: 7,
+          value_rub: "5300.22",
+          price_date: "2030-03-31",
+          confirmed_through: "2030-02-28",
+          gap_from: "2030-03-01",
+          gap_to: "2030-03-31",
+          gaps: ["history_gap"],
+          can_preview_extension: true,
+          history_result_rub: "120.01",
+          history_result_date: "2030-02-28",
+        },
+      ],
+      bonds: [
+        {
+          name: "Выпуск",
+          account: "ИИС",
+          account_id: 5,
+          instrument_id: 8,
+          value_rub: "1000.32",
+          gaps: ["statement_basis", "accrued_unit", "schedule"],
+          checks: ["xml_pdf"],
+        },
+      ],
+    },
+  });
+  setup(true);
+  fireEvent.click(screen.getByText("Сверить уже загруженное"));
+  await screen.findByText(/История подтверждена по 28.02.2030.*01.03.2030.*31.03.2030/);
+  expect(screen.getByText(/Результат за доступную историю/)).toBeVisible();
+  expect(screen.getByText(/Проверить продление/)).toHaveAttribute(
+    "href",
+    "/v2/returns?capital_account=4&gold_instrument=7#returns-gold",
+  );
+  fireEvent.click(screen.getByText(/позиций для проверки/));
+  expect(screen.getByText(/входит ли НКД.*НКД на бумагу.*график выплат/)).toBeVisible();
+  expect(screen.getByText(/сверь исходные XML/)).toBeVisible();
+  expect(screen.getByText(/Проверить справочник/)).toHaveAttribute(
+    "href",
+    "/v2/data/files#files-exports-title",
+  );
+  expect(preview).toHaveBeenCalledTimes(1);
+});
 it("sends bare filenames and carries only new files into a resumable broker upload", async () => {
   preview.mockResolvedValueOnce({
     ...result,

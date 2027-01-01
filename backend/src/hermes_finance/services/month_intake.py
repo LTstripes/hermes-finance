@@ -14,6 +14,7 @@ from hermes_finance.services import statement_review
 from hermes_finance.services.ai_cash_review import bank_receipts
 from hermes_finance.services.diary_analysis import rub
 from hermes_finance.services.diary_close import expense_comparison
+from hermes_finance.services.portfolio_valuations import intake_valuations
 from hermes_finance.services.reporting_months import get_reporting_month
 from hermes_finance.services.statement_closes import ClosePrices
 from hermes_finance.spending_files import FileProblem, digest
@@ -262,6 +263,7 @@ def inspect_month(session, month_id, inputs, *, database_path=None):
             ),
             incomes=_income(session, period, projected),
             checks=checks(session, period, projected, inputs, inventory),
+            valuations=intake_valuations(session, period),
             rate=_rate(session, period, database_path)
             if any(r["source"] == XML and r["saved"] for r in inventory["accounts"])
             else "unverified",

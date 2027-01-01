@@ -4,6 +4,7 @@ import { apiMultipart } from "../api/client";
 import { Button } from "../components/ui";
 import { formatDate, formatMoney } from "../lib/format";
 import { useIntake } from "./IntakeFiles";
+import { ValuationChecks, type Valuations } from "./ValuationChecks";
 import styles from "./MonthIntake.module.css";
 
 type Amount = string | null;
@@ -82,6 +83,7 @@ type Review = {
   report: { total: Amount; basis: string; changed: boolean; partial: boolean | null };
   rate: string;
   checks: Check[];
+  valuations?: Valuations | null;
   incomes: Income[];
 };
 const words: Record<string, string> = {
@@ -317,6 +319,7 @@ function Detail({ data, files }: { data: Review; files: File[] }) {
           </p>
         </details>
       )}
+      {data.valuations && <ValuationChecks data={data.valuations} />}
       {data.incomes.length > 0 && (
         <section>
           <h3>Сверка доходов</h3>
