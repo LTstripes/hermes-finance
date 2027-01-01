@@ -636,6 +636,119 @@ def test_20_ladder_stressed_monthly_component(session):
     assert all(event["flow_type"] != "interest" for event in ladder_events)
 
 
+def test_fixed_term_tail_does_not_add_a_thirteenth_scenario_estimate(session):
+    from hermes_finance.services.saving_contracts import SavingChange, SavingTerms, save_contract
+
+    month = _month(session)
+    bank = _account(session, account_type=AccountType.DEPOSIT)
+    _deposit(session, month.id, bank.id, balance="36500.00", annual_rate="10.00")
+    save_contract(
+        session,
+        bank.id,
+        SavingChange(
+            confirmed=True,
+            terms=SavingTerms(
+                effective_on=month.snapshot_date, term_kind="fixed", end_date=date(2031, 5, 10)
+            ),
+        ),
+    )
+    result = evaluate_scenario_lab(
+        session, month.id, {"deposit_rate_assumption": {**RATE_ALL, "all_eligible_deposits": True}}
+    )
+    for case, monthly in ((result.base, 30_417), (result.stressed, 36_500)):
+        rows = case["cash_flow_ladder"]["months"]
+        assert [row["deposit_interest_kopecks"] for row in rows] == [monthly] * 12
+        assert (
+            sum(row["passive_income_kopecks"] for row in rows)
+            == case["forecast_passive_income"]["annual_total_kopecks"]
+        )
+    inflation = evaluate_scenario_lab(
+        session, month.id, {"inflation_real_value": {"annual_inflation_pct": "12"}}
+    )
+    assert len(inflation.normalized_target_scope["ladder_months"]) == 12
+
+
+def test_dated_interest_is_preserved_alongside_the_scenario_estimate(session):
+    month, bank = _month(session), _account(session)
+    _deposit(session, month.id, bank.id)
+    create_expected_cash_flow(
+        session,
+        reporting_month_id=month.id,
+        account_id=_account(session, name="Other").id,
+        instrument_id=_bond(session).id,
+        flow_type="interest",
+        expected_date=date(2030, 5, 19),
+        gross_amount="20.00",
+        source="synthetic",
+        source_as_of_date=month.snapshot_date,
+        forecast_version="v1",
+    )
+    result = evaluate_scenario_lab(
+        session, month.id, {"deposit_rate_assumption": {**RATE_ALL, "all_eligible_deposits": True}}
+    )
+    for case, monthly in ((result.base, 60_000), (result.stressed, 120_000)):
+        first, *rest = case["cash_flow_ladder"]["months"]
+        assert first["deposit_interest_kopecks"] == monthly
+        assert first["dated_interest_kopecks"] == 2000 and first["dated_interest"] == "20.00"
+        assert all("dated_interest_kopecks" not in item for item in rest)
+        assert first["passive_income_kopecks"] == monthly + 2_000
+        assert first["passive_income_kopecks"] == sum(
+            first[field + "_kopecks"]
+            for field in (
+                "coupon",
+                "dividend",
+                "other_capital_income",
+                "deposit_interest",
+                "dated_interest",
+            )
+        )
+        assert case["forecast_passive_income"]["annual_total_kopecks"] == monthly * 12 + 2_000
+
+
+def test_scenario_forecast_excludes_out_of_scope_accounts_and_later_dividends(session):
+    month = _month(session)
+    bank = _account(session)
+    excluded = create_account(
+        session,
+        name="Excluded",
+        account_type=AccountType.SAVINGS,
+        include_in_capital=False,
+        include_in_returns=False,
+    )
+    eligible = _deposit(session, month.id, bank.id)
+    other = _deposit(session, month.id, excluded.id)
+    stock = _stock(session)
+    for number, account in ((4, excluded), (6, bank)):
+        closed = _month(session, month=number, snapshot_date=date(2030, number, 12))
+        create_investment_cash_flow(
+            session,
+            reporting_month_id=closed.id,
+            account_id=account.id,
+            instrument_id=stock.id,
+            flow_type="dividend",
+            event_date=date(2030, number, 10),
+            gross_amount="30.00",
+            tax_amount="0.00",
+            commission_amount="0.00",
+            net_amount="30.00",
+            currency="RUB",
+            source="test",
+        )
+        close_reporting_month(session, closed.id)
+    result = evaluate_scenario_lab(
+        session, month.id, {"deposit_rate_assumption": {**RATE_ALL, "all_eligible_deposits": True}}
+    )
+    assert result.normalized_target_scope["deposit_ids"] == [eligible.id]
+    assert result.row_applicability[str(other.id)] == "not_applicable"
+    for case, monthly in ((result.base, 60_000), (result.stressed, 120_000)):
+        assert case["forecast_passive_income"]["annual_total_kopecks"] == 12 * monthly
+        assert case["cash_flow_ladder"]["months"][0]["deposit_interest_kopecks"] == monthly
+    direct = evaluate_scenario_lab(
+        session, month.id, {"deposit_rate_assumption": {**RATE_ALL, "deposit_ids": [other.id]}}
+    )
+    assert direct.impact["annual_deposit_interest_delta_kopecks"] == 0
+
+
 # 21. upcoming 14/30 windows unchanged
 def test_21_upcoming_windows_unchanged(session):
     month, account = _month(session), _account(session)

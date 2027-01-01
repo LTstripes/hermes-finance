@@ -750,10 +750,17 @@ def test_existing_numeric_return_and_presence_claim_get_scoped_pending_defect(da
         assert coverage.status == "complete"  # Existing presence contract is unchanged.
         assert coverage.source_account_financial_coverage["status"] == "partial"
         assert source_intake.scoped_status(session, month_id, 999)["status"] == "complete"
-    bundle = client.post("/api/export/ai-analysis-bundle?generated_at=2030-02-01T00:00:00Z")
-    assert bundle.status_code == 200, bundle.text
-    assert source_intake.PENDING in bundle.json()["current_portfolio"]["coverage"]["reason_codes"]
-    capital = bundle.json()["reporting_history"][-1]["kpis"]["liquid_capital_net"]
+    from datetime import datetime
+
+    from hermes_finance.services.ai_analysis_bundle import assemble_ai_analysis_bundle
+
+    with database.session_factory() as session:
+        bundle = assemble_ai_analysis_bundle(
+            session,
+            generated_at=datetime.fromisoformat("2030-02-01T00:00:00Z"),
+        )
+    assert source_intake.PENDING in bundle["current_portfolio"]["coverage"]["reason_codes"]
+    capital = bundle["reporting_history"][-1]["kpis"]["liquid_capital_net"]
     assert capital["value"] is not None and source_intake.PENDING in capital["reason_codes"]
     from hermes_finance.services.portfolio_review_package import assemble_portfolio_review_package
 

@@ -22,6 +22,7 @@ from hermes_finance.persistence import (
 )
 from hermes_finance.services.applied_payouts import compute_applied_total_kopecks
 from hermes_finance.services.instrument_mappings import get_instrument_mapping
+from hermes_finance.services.payout_scope import excluded_accounts
 from hermes_finance.services.source_instrument_events import _decimal, read_events
 from hermes_finance.services.source_instrument_returns import _identities
 from hermes_finance.services.source_monthly_returns import _native_scope, _selected_sources
@@ -124,6 +125,8 @@ def source_payout_context(session, source_account: str, isin: str, as_of: date):
         session.scalars(select(BrokerIdentityMapping).order_by(BrokerIdentityMapping.id))
     )
     if account_id is not None:
+        if account_id in excluded_accounts(session, as_of):
+            reasons.add("account_excluded")
         account = session.get(Account, account_id)
         if (
             account is None
@@ -193,7 +196,7 @@ def source_payout_context(session, source_account: str, isin: str, as_of: date):
         reasons.add("exact_instrument_required")
     elif instrument.instrument_type not in {"stock", "bond"}:
         reasons.add("instrument_type_unsupported")
-    else:
+    elif "account_excluded" not in reasons:
         mapping = get_instrument_mapping(session, instrument.id)
         if (
             mapping.state == MarketMappingState.MAPPED

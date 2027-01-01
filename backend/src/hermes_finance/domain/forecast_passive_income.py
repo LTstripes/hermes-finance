@@ -13,9 +13,7 @@ Implements MASTER_SPEC §10.6:
 Component sources (C04 checkpoint clarification):
 - **expected_deposit_interest** — manual expected ``interest`` flows from the
   12-month calendar window plus the selected month's persisted deposit
-  snapshot estimate annualised from its monthly sum.  Snapshot-based
-  annualisation is approximate because maturity and rate changes are not
-  modelled.
+  snapshot projections until known maturity under a constant-rate assumption.
 - **expected_coupon_net** — sum of expected ``coupon`` flows (net of tax when
   known, marked approximate when tax is unknown).
 - **expected_dividend_component** — annualised projection from the **actual**
@@ -89,6 +87,7 @@ class ForecastPassiveIncomeInput:
     # snapshots.  A zero value means snapshots exist but their persisted
     # monthly estimates sum to zero, which is still an approximate source.
     deposit_snapshot_monthly_interest_kopecks: int | None = None
+    deposit_projection_kopecks: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,7 +168,10 @@ def calculate_forecast_passive_income(
         # REDEMPTION: ignored — principal repayment is never income.
         # Unknown types: ignored (defense in depth).
 
-    if input_data.deposit_snapshot_monthly_interest_kopecks is not None:
+    if input_data.deposit_projection_kopecks is not None:
+        deposit_interest_kop += input_data.deposit_projection_kopecks
+        is_approximate = True
+    elif input_data.deposit_snapshot_monthly_interest_kopecks is not None:
         deposit_interest_kop += input_data.deposit_snapshot_monthly_interest_kopecks * 12
         is_approximate = True
 
@@ -216,7 +218,11 @@ def calculate_forecast_passive_income(
 
     if not input_data.expected_flows:
         warnings.append("Нет ожидаемых выплат в календаре прогноза")
-    if input_data.deposit_snapshot_monthly_interest_kopecks is not None:
+    if input_data.deposit_projection_kopecks is not None:
+        warnings.append(
+            "Проценты по вкладам оценены при неизменных ставке и остатке до известного срока договора."
+        )
+    elif input_data.deposit_snapshot_monthly_interest_kopecks is not None:
         warnings.append(
             "Проценты по вкладам оценены по текущему месячному прогнозу × 12; "
             "срок и изменение ставки не моделируются."

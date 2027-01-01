@@ -51,7 +51,10 @@ from hermes_finance.services.deterministic_insights import (
     DeterministicInsightsResult,
     build_deterministic_insights,
 )
-from hermes_finance.services.forecast_passive_income import forecast_passive_income
+from hermes_finance.services.forecast_passive_income import (
+    DEPOSIT_OVERLAP_WARNING,
+    forecast_passive_income,
+)
 from hermes_finance.services.goal_achievement import build_goal_achievement_summary
 from hermes_finance.services.iis_result import benefit_visible_at, iis_result
 from hermes_finance.services.instruments import list_instruments, unused_archived_ids
@@ -72,6 +75,7 @@ from hermes_finance.services.properties import (
     list_property_snapshots,
     mortgage_coverage,
     property_equity,
+    property_issues,
     total_mortgage_balance,
     total_property_value,
 )
@@ -99,7 +103,7 @@ DUPLICATE_PROPERTY_SNAPSHOT = "duplicate_property_snapshot"
 LIQUIDITY_RULE = "real_estate_and_mortgage_are_excluded_from_liquid_capital"
 IIS_RESULT_RULE = "only_received_tax_benefits_are_added_to_actual_result"
 DIVIDEND_COMPONENT_SOURCE = "actual_closed_month_dividend_average_annualized"
-DEPOSIT_PROJECTION_METHOD = "persisted_monthly_estimate_times_12_plus_expected_interest"
+DEPOSIT_PROJECTION_METHOD = "snapshot_interest_until_contract_end_plus_expected_interest"
 MONTHLY_SUMMARY_VERSION = "v3"
 ISIN_PATTERN = re.compile(r"^[A-Z]{2}[A-Z0-9]{9}[0-9]$")
 _SEVERITY_RANK = {"info": 0, "warning": 1, "error": 2}
@@ -159,11 +163,6 @@ def validate_bundle(bundle: dict[str, object]) -> None:
 
 def canonical_json(bundle: dict[str, object]) -> str:
     return json.dumps(bundle, ensure_ascii=False, indent=2) + "\n"
-
-
-def bundle_filename(*, as_of_date: date, media: str) -> str:
-    extension = "md" if media == "markdown" else "json"
-    return f"hermes-ai-analysis-bundle-{as_of_date.isoformat()}-v{SCHEMA_VERSION}.{extension}"
 
 
 def _money(kopecks: int) -> dict[str, str]:
@@ -699,6 +698,7 @@ def assemble_ai_analysis_bundle(
     generated_at: datetime | None = None,
     forecast_version: str = DEFAULT_FORECAST_VERSION,
     _cash_results: dict | None = None,
+    _include_insights: bool = True,
     _inputs: ReviewInputs | None = None,
 ) -> dict[str, object]:
     inputs = _inputs or ReviewInputs(session)
@@ -799,28 +799,8 @@ def assemble_ai_analysis_bundle(
         "Cash-flow-adjusted investment return is unavailable; market value change must not be interpreted as investment return.",
     )
 
-    # PropertySnapshot has no persisted identity beyond its display name.  A
-    # repeated normalized name therefore cannot be deterministically deduped
-    # by the export layer.  Keep the rows available to the canonical report,
-    # but gate every affected aggregate rather than presenting a sum as exact.
-    property_quality_by_month: dict[int, set[str]] = {}
-    for month_id, rows in properties_by_month.items():
-        names = [row.name.strip().casefold() for row in rows]
-        if len(names) != len(set(names)):
-            property_quality_by_month.setdefault(month_id, set()).add(DUPLICATE_PROPERTY_SNAPSHOT)
-
+    property_quality_by_month = property_issues(properties_by_month, ordered_months)
     property_quality_codes: set[str] = set()
-    previous_property_equity: int | None = None
-    for month in ordered_months:
-        rows = properties_by_month.get(month.id, [])
-        if not rows:
-            continue
-        month_equity = property_equity(session, month.id).kopecks
-        if previous_property_equity and month_equity == previous_property_equity * 2:
-            property_quality_by_month.setdefault(month.id, set()).add(
-                PROPERTY_EQUITY_SUSPICIOUS_JUMP
-            )
-        previous_property_equity = month_equity
 
     for month_reasons in property_quality_by_month.values():
         property_quality_codes.update(month_reasons)
@@ -1135,13 +1115,20 @@ def assemble_ai_analysis_bundle(
     forecast = forecast_passive_income(session, current.id, forecast_version)
     forecast_reasons = []
     deposit_method = DEPOSIT_PROJECTION_METHOD
-    if forecast.is_approximate:
+    from hermes_finance.services.forecast_deposits import projections
+
+    if projections(session, current, current.snapshot_date):
         forecast_reasons.append("deposit_projection_approximate")
         add_warning(
             "deposit_projection_approximate",
             "info",
             "passive_income",
-            "Deposit forecast annualises persisted monthly estimates; maturity and rate changes are not modelled.",
+            "Deposit estimates stop at known maturity and assume unchanged rates and balances.",
+        )
+    if DEPOSIT_OVERLAP_WARNING in forecast.warnings:
+        forecast_reasons.append("deposit_interest_overlap")
+        add_warning(
+            "deposit_interest_overlap", "warning", "passive_income", DEPOSIT_OVERLAP_WARNING
         )
     if not average.is_complete_12m:
         forecast_reasons.append("incomplete_dividend_history")
@@ -1819,10 +1806,15 @@ def assemble_ai_analysis_bundle(
             else:
                 non_principal_total += item.expected_net_amount.kopecks
 
+    from hermes_finance.services.payout_scope import excluded_accounts
+
     skipped_providers = list(
         session.scalars(
             select(AppliedProviderPayout).where(
                 AppliedProviderPayout.reporting_month_id == current.id,
+                AppliedProviderPayout.account_id.not_in(
+                    excluded_accounts(session, current.snapshot_date, current.id)
+                ),
                 AppliedProviderPayout.lifecycle == "active",
                 AppliedProviderPayout.payment_date >= window_start,
                 AppliedProviderPayout.payment_date < window_end,
@@ -1935,14 +1927,17 @@ def assemble_ai_analysis_bundle(
         key=lambda item: (_SEVERITY_RANK.get(item["severity"], 9), item["code"], item["scope"]),
     )
 
-    insights_result = inputs.insights(
-        evaluated_on=generated.date(),
-        forecast_version=forecast_version,
-        valuation_eligible=not bool(future_dated_selected_included_positions),
-    )
+    # The financial review reads the package's signals at its evaluation date.
+    # Do not build another set for the export clock when dates differ.
     insights_section: dict[str, object] | None = None
-    if insights_result is not None:
-        insights_section = _deterministic_insights_section(insights_result)
+    if _include_insights:
+        insights_result = inputs.insights(
+            evaluated_on=generated.date(),
+            forecast_version=forecast_version,
+            valuation_eligible=not bool(future_dated_selected_included_positions),
+        )
+        if insights_result is not None:
+            insights_section = _deterministic_insights_section(insights_result)
 
     calculation_versions: dict[str, object] = {
         "monthly_summary": MONTHLY_SUMMARY_VERSION,
@@ -2081,119 +2076,3 @@ def _calendar_item(
         "included_in_passive_income_forecast": in_forecast,
         "forecast_treatment": treatment,
     }
-
-
-def render_bundle_markdown(bundle: dict[str, object]) -> str:
-    metadata = bundle["metadata"]
-    coverage = bundle["coverage"]
-    lines = [
-        f"# Finance AI Analysis Bundle {bundle['schema_version']}",
-        "",
-        f"- generated_at: {metadata['generated_at']}",
-        f"- as_of_date: {metadata['as_of_date']}",
-        f"- generation_mode: {metadata['generation_mode']}",
-        f"- application: {metadata['application']['name']} {metadata['application']['version']}",
-        "",
-        "## Coverage",
-        "",
-        f"- first: {coverage['first_reporting_period']['year']:04d}-{coverage['first_reporting_period']['month']:02d}",
-        f"- last: {coverage['last_reporting_period']['year']:04d}-{coverage['last_reporting_period']['month']:02d}",
-        f"- closed_month_count: {coverage['closed_month_count']}",
-        f"- draft_month_count: {coverage['draft_month_count']}",
-        f"- missing_calendar_periods: {len(coverage['missing_calendar_periods'])}",
-        "",
-        "## Warnings",
-        "",
-    ]
-    for warning in bundle["warnings"]:
-        lines.append(
-            f"- `{warning['code']}` ({warning['severity']}, {warning['scope']}): {warning['message']}"
-        )
-    if not bundle["warnings"]:
-        lines.append("- none")
-    lines.append("")
-    income = bundle.get("income_summary")
-    if income is not None:
-        lines.extend(["## Income summary", "", income["components"]["note"], ""])
-        for name, window in income["windows"].items():
-            lines.extend(
-                [
-                    f"### {name} ({window['from']} — {window['to']})",
-                    "",
-                    f"- months_used: {', '.join(window['months_used']) or 'none'}",
-                    f"- coverage: {window['coverage']['status']}; reason_codes: {', '.join(window['coverage']['reason_codes']) or 'none'}",
-                ]
-            )
-            for field in (
-                "months_observed",
-                "salary_months",
-                "passive_months",
-                "bonus_months",
-                "bonus_target_months",
-                "estimate_months",
-                "current_passive_months",
-            ):
-                lines.append(f"- {field}: {window[field]}")
-            lines.extend(
-                ["", "| Metric | RUB | Precision | Reasons |", "| --- | --- | --- | --- |"]
-            )
-            for field in (
-                "salary_sum",
-                "passive_sum",
-                "bonus_sum",
-                "other_sum",
-                "salary_monthly_average",
-                "passive_monthly_average",
-                "bonus_smoothed_monthly",
-                "monthly_average",
-                "current_level",
-            ):
-                metric = window[field]
-                amount = metric["value"]["amount"] if metric["value"] is not None else "unavailable"
-                lines.append(
-                    f"| {field} | {amount} | {metric['precision']} | {', '.join(metric['reason_codes']) or 'none'} |"
-                )
-            lines.extend(["", *[f"- {warning}" for warning in window["warnings"]], ""])
-        components = income["components"]
-        lines.extend(
-            [
-                f"- salary_estimate_months: {', '.join(components['salary_estimate_months']) or 'none'}",
-                f"- passive_missing_months: {', '.join(components['passive_missing_months']) or 'none'}",
-                f"- reason_codes: {', '.join(components['reason_codes']) or 'none'}",
-                f"- {components['other_net_note']}",
-                "",
-                "| Reporting month | Status | Salary is estimate | Paid bonus net (RUB) |",
-                "| --- | --- | --- | --- |",
-            ]
-        )
-        for point in bundle["reporting_history"]:
-            kpis = point["kpis"]
-            bonus = kpis.get("bonus_net", {}).get("value")
-            amount = bonus["amount"] if bonus is not None else "unavailable"
-            period = point["period"]
-            lines.append(
-                f"| {period['year']:04d}-{period['month']:02d} | {point['status']} | {str(kpis.get('salary_is_estimate', False)).lower()} | {amount} |"
-            )
-        lines.append("")
-    funding = bundle.get("statement_top_ups", {}).get("months", [])
-    if funding:
-        lines.extend(
-            [
-                "## Statement top-ups by investment account and month",
-                "",
-                "Known effective broker-money events only; history completeness and portfolio scope are unknown.",
-                "",
-                "| Account | Period | Known top-ups (RUB) |",
-                "| --- | --- | --- |",
-            ]
-        )
-        for row in funding:
-            amount = row["known_top_ups"]["value"]
-            text = amount["amount"] if amount is not None else "unavailable"
-            lines.append(f"| {row['account_ref']} | {row['period_label']} | {text} |")
-        lines.append("")
-    lines.append(
-        "Canonical machine-readable artifact is the JSON bundle assembled from the same DTO."
-    )
-    lines.append("")
-    return "\n".join(lines)

@@ -658,6 +658,32 @@ def read_sections(session, request_id):
         }
 
 
+def stage_sections(session, intent, plan, *, request_id):
+    """Stage a just-revalidated plan inside the caller's reserved transaction."""
+    if not plan["can_apply"]:
+        raise MyBrokerError("section_acceptance_blocked")
+    bindings = plan["proof"]["bindings"]
+    confirmation = plan["confirmation_digest"]
+    session.add(
+        BrokerMonthApply(
+            request_id=request_id,
+            request_fingerprint=_fingerprint(
+                _intent(intent),
+                confirmation,
+                bindings["original_sha256"],
+                bindings["filename_digest"],
+            ),
+            confirmation_digest=confirmation,
+            reporting_month_id=intent.reporting_month_id,
+            account_id=intent.account_id,
+            import_id=intent.import_id,
+            projection_json=canonical(plan["proof"]),
+            accepted_at=datetime.now(UTC),
+        )
+    )
+    session.flush()
+
+
 def apply_sections(session, intent, document, filename, *, confirmation_digest, request_id):
     if session.new or session.dirty or session.deleted:
         raise MyBrokerError("clean_session_required")
@@ -685,20 +711,7 @@ def apply_sections(session, intent, document, filename, *, confirmation_digest, 
             plan = _plan(session, intent, document, filename)
             if plan["confirmation_digest"] != confirmation_digest:
                 raise MyBrokerError("section_preview_stale")
-            if not plan["can_apply"]:
-                raise MyBrokerError("section_acceptance_blocked")
-            session.add(
-                BrokerMonthApply(
-                    request_id=request_id,
-                    request_fingerprint=fingerprint,
-                    confirmation_digest=confirmation_digest,
-                    reporting_month_id=intent.reporting_month_id,
-                    account_id=intent.account_id,
-                    import_id=intent.import_id,
-                    projection_json=canonical(plan["proof"]),
-                    accepted_at=datetime.now(UTC),
-                )
-            )
+            stage_sections(session, intent, plan, request_id=request_id)
             session.commit()
     except BaseException:
         session.rollback()

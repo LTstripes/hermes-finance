@@ -1142,8 +1142,8 @@ def test_brief_pair_keeps_position_result_and_pending_plan_without_execution_his
         session.commit()
     before = snapshot(database)
     with TestClient(create_app(database)) as client:
-        full, _ = _read_zip(client.get("/api/export/ai-reviews/zip?include_purchases=true"))
-        overview, _ = _read_zip(client.get("/api/export/ai-reviews/zip?overview=true"))
+        full, _ = _read_zip(client.get("/api/export/ai-reviews/zip?mode=full"))
+        overview, _ = _read_zip(client.get("/api/export/ai-reviews/zip?mode=overview"))
     assert snapshot(database) == before
     detailed = full["sections"]
     brief = overview["sections"]

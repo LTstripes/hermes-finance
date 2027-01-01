@@ -21,6 +21,7 @@ from hermes_finance.persistence import (
     SpendingExpenseLink,
     SpendingLinkOperation,
     SpendingOperation,
+    SpendingPartialStatement,
     SpendingPaymentOccurrence,
     SpendingPaymentRule,
     SpendingReview,
@@ -60,6 +61,7 @@ def _can_remember(row: dict) -> bool:
     return (
         row["source"] in BANK_SOURCES
         and row["kind"] != "income"
+        and row["reason"] != "unknown_status"
         and not (
             row["source"] == "sber_pdf" and row["reason"] in {"loan_payment", "transfer_decision"}
         )
@@ -79,6 +81,7 @@ TABLES = (
     SpendingReview,
     ExpenseEntry,
     ReportingMonth,
+    MonthDiaryExpense,
 )
 ROW_FIELDS = (
     "operation_date transaction_date amount_kopecks direction currency status category description "
@@ -123,6 +126,7 @@ def _row(operation: SpendingOperation) -> dict:
         decision_category_id=operation.decision_category_id,
         duplicate_of_id=operation.duplicate_of_id,
         needs_review=operation.needs_review,
+        pending_decision=operation.pending_decision,
     )
     return result
 
@@ -309,6 +313,16 @@ def _effective(
             row["effective_reason"] = "cash_withdrawal_decision"
         if row["kind"] == "income":
             row.update(included=False, effective_reason=None)
+        # A hold is a property of the bank operation, never of its merchant.
+        # No resolution here can turn an ambiguous transfer / technical row into a purchase.
+        row["pending_reviewable"] = (
+            row["source"] == "alfa_csv"
+            and row["status"] == "В обработке"
+            and row["included"]
+            and not row["effective_reason"]
+        )
+        if row["pending_reviewable"] and row.get("pending_decision") == "exclude":
+            row["included"] = False
         result.append(row)
     return result
 
@@ -334,6 +348,8 @@ def _public(row: dict) -> dict:
             "ordinal",
             "merchant_key",
             "included",
+            "pending_decision",
+            "pending_reviewable",
             "effective_reason",
             "effective_action",
             "duplicate_candidates",
@@ -361,6 +377,8 @@ def _public(row: dict) -> dict:
         row["source"] == "sber_pdf" or row.get("effective_reason") != "decision_not_transferred"
     ):
         result["kind_hint"] = row["reason"]
+    if row.get("reason") == "unknown_status":
+        result["kind_hint"] = "unknown_status"
     result["remember_key"] = row.get("merchant_key") if _can_remember(row) else None
     result["remember_default"] = row.get("effective_reason") == "uncategorized" and _can_remember(
         row
@@ -901,6 +919,10 @@ def _read(
         returns_kopecks=returns,
         pending_kopecks=pending,
         processing_count=processing_count,
+        accepted_pending_count=sum(
+            r.get("pending_decision") == "accept" and r["pending_reviewable"] for r in effective
+        ),
+        reviewable_pending_count=sum(r["pending_reviewable"] for r in effective),
         sources=dict(sorted(sources.items())),
         origins=dict(sorted(origins.items())),
         detail_sources={key: dict(sorted(value.items())) for key, value in detail_sources.items()},
@@ -958,6 +980,56 @@ def _identity(row: dict) -> tuple:
     return row["fingerprint"], row["ordinal"]
 
 
+def _choose_pending(rows: list[dict], choices: list[dict]) -> dict:
+    eligible = {_identity(r) for r in rows if r["pending_reviewable"]}
+    selected = {}
+    for item in choices:
+        key = _identity(item)
+        if (
+            key not in eligible
+            or key in selected
+            or item["action"] not in {"accept", "exclude", "defer"}
+        ):
+            raise ValueError("Сначала проверь назначение платежа и его статус")
+        selected[key] = None if item["action"] == "defer" else item["action"]
+    return selected
+
+
+def pending_token(session: Session, month: str) -> str:
+    return digest(["payment_holds_v1", month, _state_token(session)])
+
+
+def decide_pending(session: Session, month: str, choices: list[dict], token: str) -> dict:
+    from hermes_finance.services.spending_insights import exceptions
+
+    month_bounds(month)
+    if not token or token != pending_token(session, month):
+        raise PreviewChanged("Расходы изменились. Проверь платежи заново.")
+    rows = _effective(session, _month_rows(session, month))
+    selected = _choose_pending(rows, choices)
+    for row in rows:
+        if _identity(row) in selected:
+            session.get(SpendingOperation, row["id"]).pending_decision = selected[_identity(row)]
+    session.flush()
+    return exceptions(session, month)
+
+
+def _possible_replacement(old: dict, row: dict) -> bool:
+    """Scope a question. Similarity never transfers a previous answer."""
+    if (
+        old["source"] != row["source"]
+        or old["account"] != row["account"]
+        or old["direction"] != row["direction"]
+        or old["card"] != row["card"]
+        or old["currency"] != row["currency"]
+        or old["operation_date"] != row["operation_date"]
+    ):
+        return False
+    return (
+        old["merchant_key"] == row["merchant_key"] or old["amount_kopecks"] == row["amount_kopecks"]
+    )
+
+
 def _validate_choice(
     row: dict, action: str, category: str | None, duplicate_of_id: int | None
 ) -> None:
@@ -978,6 +1050,8 @@ def _validate_choice(
         raise ValueError("Решение не соответствует направлению операции")
     if row["currency"] != "RUR" and action != "not_spending":
         raise ValueError("Валютную операцию нельзя складывать с рублями")
+    if row["reason"] == "unknown_status" and action != "not_spending":
+        raise ValueError("Отменённый или неизвестный статус нельзя принимать в расходы")
     if row["reason"] == "cash_withdrawal_decision" and action != "not_spending":
         raise ValueError("Снятие наличных не является тратой")
     if action in {"duplicate", "separate"} and (
@@ -997,6 +1071,7 @@ def _plan(
     choices: list[dict],
     skip_error_lines: list[int],
     current_rows: list[dict] | None = None,
+    pending_decisions: list[dict] | None = None,
 ) -> dict:
     month_bounds(month)
     adapters = {
@@ -1013,7 +1088,12 @@ def _plan(
             f"Нужен файл {extension}",
             allowed_extension=extension,
         )
-    parsed = adapter(content, month)
+    parsed = (
+        adapter(content, month, allow_partial=True)
+        if source == "sber_pdf"
+        else adapter(content, month)
+    )
+    mismatch = parsed.get("closing_mismatch")
     period = statement_period(filename) if source == "alfa_csv" else parsed.get("period")
     incoming = parsed["rows"]
     session.info.setdefault("spending_redactions", set()).update(
@@ -1035,6 +1115,7 @@ def _plan(
             decision_category_id=None,
             duplicate_of_id=None,
             needs_review=False,
+            pending_decision=None,
         )
     scopes = {}
     if source == "manual_md":
@@ -1078,6 +1159,13 @@ def _plan(
                 row["reason"] = "new_category"
     old_counts = Counter(r["fingerprint"] for r in replaced)
     new_counts = Counter(r["fingerprint"] for r in incoming)
+    # Independent repetitions can retain their ordinals if their entire group
+    # is unchanged, even when this file adds a purchase elsewhere.
+    stable_groups = {k for k, count in old_counts.items() if count == new_counts[k]}
+    for r in incoming:
+        old = old_by_id.get(_identity(r))
+        if old and any(r[k] != old[k] for k in ROW_FIELDS):
+            stable_groups.discard(r["fingerprint"])
     unchanged = bool(
         session.scalar(
             select(SpendingUpload.id)
@@ -1105,6 +1193,11 @@ def _plan(
                 else None
             )
             unchanged = unchanged and previous is not None and previous_period == period
+            if source == "sber_pdf" and unchanged:
+                # A corrected bank header can leave every operation identical.
+                unchanged = previous.closing_delta_kopecks == (mismatch or {}).get(
+                    "difference_kopecks"
+                ) and (not mismatch or previous.sha256 == hashlib.sha256(content).hexdigest())
     added, changed, removed, lost = [], [], [], []
     memberships = {m.operation_id for m in _objects(session, SpendingLinkOperation)}
     annotated = set(
@@ -1121,11 +1214,24 @@ def _plan(
     )
     ambiguous_notes = set()
     duplicate_targets = {r["duplicate_of_id"] for r in current if r["duplicate_of_id"]}
+
+    def has_decision(old):
+        return bool(
+            old["decision"]
+            or old.get("pending_decision")
+            or old["id"] in memberships
+            or old["id"] in duplicate_targets
+        )
+
     for r in incoming:
         old = old_by_id.get(_identity(r))
         if old:
             r["id"] = old["id"]
-            if unchanged or old_counts[r["fingerprint"]] == new_counts[r["fingerprint"]] == 1:
+            stable = (
+                r["fingerprint"] in stable_groups
+                or old_counts[r["fingerprint"]] == new_counts[r["fingerprint"]] == 1
+            )
+            if stable:
                 for field in (
                     "decision",
                     "decision_category_id",
@@ -1133,14 +1239,19 @@ def _plan(
                     "needs_review",
                 ):
                     r[field] = old[field]
-            elif old["decision"] or old["id"] in memberships or old["id"] in duplicate_targets:
+                if old.get("pending_decision") and old["status"] == "В обработке":
+                    if (
+                        r["status"] == "В обработке"
+                        and old["kind"] == r["kind"]
+                        and old["reason"] == r["reason"]
+                    ):
+                        r["pending_decision"] = old["pending_decision"]
+                    elif r["status"] in ("", "Выполнен") and old["pending_decision"] == "exclude":
+                        r.update(decision="not_spending", decision_category_id=None)
+            elif has_decision(old):
                 lost.append(old)
                 r["needs_review"] = True
-            if (
-                old["id"] in annotated
-                and not unchanged
-                and (old_counts[r["fingerprint"]] != 1 or new_counts[r["fingerprint"]] != 1)
-            ):
+            if old["id"] in annotated and not stable:
                 ambiguous_notes.add(old["id"])
             if any(r[k] != old[k] for k in ROW_FIELDS):
                 changed.append(r)
@@ -1150,12 +1261,16 @@ def _plan(
     for old in replaced:
         if _identity(old) not in new_keys:
             removed.append(old)
-            if old["decision"] or old["id"] in memberships or old["id"] in duplicate_targets:
+            if has_decision(old):
                 lost.append(old)
-    if lost:
-        for r in added:
-            if r["kind"] != "income":
-                r["needs_review"] = True
+    affected = lost + [r for r in removed if r["status"] == "В обработке"]
+    lost_groups = {r["fingerprint"] for r in lost}
+    for r in incoming:
+        if r["kind"] != "income" and (
+            r["fingerprint"] in lost_groups
+            or (not r["id"] and any(_possible_replacement(old, r) for old in affected))
+        ):
+            r["needs_review"] = True
     choice_map = {}
     for choice in choices:
         key = choice["fingerprint"], choice["ordinal"]
@@ -1173,6 +1288,7 @@ def _plan(
                 decision_category_id=by_name.get(normalize(choice.get("category") or "")),
                 duplicate_of_id=choice.get("duplicate_of_id"),
                 needs_review=False,
+                pending_decision=None,
             )
             if choice.get("category"):
                 r["choice_category"] = (
@@ -1184,6 +1300,14 @@ def _plan(
         raise ValueError("Решение относится к отсутствующей строке")
     kept = [r for r in current if r not in replaced]
     projected = kept + incoming
+    if pending_decisions:
+        selected = _choose_pending(
+            _effective(session, incoming, _preview_rules(session, projected, choices)),
+            pending_decisions,
+        )
+        for r in incoming:
+            if _identity(r) in selected:
+                r["pending_decision"] = selected[_identity(r)]
     explicit_choices = {(choice["fingerprint"], choice["ordinal"]) for choice in choices}
     for r in _effective(session, projected):
         if (
@@ -1191,6 +1315,15 @@ def _plan(
             and r.get("decision") == "duplicate"
             and r["effective_reason"] == "duplicate_target_missing"
         ):
+            # An excluded hold may have been linked before the owner changed
+            # the pending decision. Leave a visible unresolved manual row,
+            # but never allow an unrelated or invented duplicate target.
+            target = next((x for x in projected if x["id"] == r["duplicate_of_id"]), None)
+            if target and target.get("pending_decision") == "exclude":
+                manual = next(x for x in projected if _identity(x) == _identity(r))
+                pair = _effective(session, [{**target, "pending_decision": None}, manual])
+                if target["id"] in pair[-1].get("duplicate_candidates", ()):
+                    continue
             raise ValueError("Выбранная операция не является кандидатом в дубль")
     errors = parsed["errors"]
     if source in BANK_SOURCES and skip_error_lines:
@@ -1208,6 +1341,7 @@ def _plan(
             month,
             hashlib.sha256(content).hexdigest(),
             choices,
+            pending_decisions or [],
             sorted(skip_error_lines),
             period,
         ]
@@ -1255,7 +1389,7 @@ def _plan(
             if after["total_kopecks"] is not None and before["total_kopecks"] is not None
             else None
         ),
-        advice="Выгружайте выписку не раньше 5-го числа следующего месяца",
+        advice="Проверьте статус незавершённых платежей при следующей загрузке.",
         category_proposals=sorted(
             {
                 r["category"]
@@ -1283,7 +1417,8 @@ def _plan(
         scopes=scopes,
         lost=lost,
         removed=removed,
-        unchanged=unchanged and not choices,
+        closing_mismatch=mismatch,
+        unchanged=unchanged and not choices and not pending_decisions,
         period=period,
         projected=projected,
         ambiguous_notes=ambiguous_notes,
@@ -1299,10 +1434,18 @@ def preview_upload(
     content: bytes,
     choices: list[dict] | None = None,
     skip_error_lines: list[int] | None = None,
+    pending_decisions: list[dict] | None = None,
 ) -> dict:
     with session.no_autoflush:
         return _plan(
-            session, source, month, filename, content, choices or [], skip_error_lines or []
+            session,
+            source,
+            month,
+            filename,
+            content,
+            choices or [],
+            skip_error_lines or [],
+            pending_decisions=pending_decisions,
         )["public"]
 
 
@@ -1388,10 +1531,21 @@ def apply_upload(
     content: bytes,
     preview_token: str,
     confirm_disappearance: bool = False,
+    confirm_partial: bool = False,
     choices: list[dict] | None = None,
     skip_error_lines: list[int] | None = None,
+    pending_decisions: list[dict] | None = None,
 ) -> dict:
-    plan = _plan(session, source, month, filename, content, choices or [], skip_error_lines or [])
+    plan = _plan(
+        session,
+        source,
+        month,
+        filename,
+        content,
+        choices or [],
+        skip_error_lines or [],
+        pending_decisions=pending_decisions,
+    )
     public = plan["public"]
     if not public["applicable"]:
         raise ValueError("Исправьте ошибки файла или подтвердите пропуск строк ручного файла")
@@ -1401,6 +1555,9 @@ def apply_upload(
         raise PreviewChanged("Данные изменились: получите новое preview")
     if plan["removed"] and not confirm_disappearance:
         raise ValueError("Подтвердите исчезновение операций внутри диапазона замены")
+    mismatch = plan["closing_mismatch"]
+    if mismatch and confirm_partial is not True:
+        raise ValueError("Подтверди частичную выписку Сбера и сохранение оригинала")
     uploads = {}
     for account, (start, end) in sorted(plan["scopes"].items()):
         period = plan["period"]
@@ -1424,10 +1581,17 @@ def apply_upload(
             period_to=period[1] if period else None,
             account_name=account_name,
             uploaded_at=datetime.now(UTC),
+            closing_delta_kopecks=(mismatch or {}).get("difference_kopecks"),
         )
         session.add(upload)
         session.flush()
         uploads[account] = upload.id
+        if mismatch:
+            session.add(
+                SpendingPartialStatement(
+                    upload_id=upload.id, bank_kopecks=mismatch["bank_kopecks"], original_pdf=content
+                )
+            )
     lost_ids = {r["id"] for r in plan["lost"]} | {r["id"] for r in plan["removed"]}
     receipts = [_decision_receipt(session, old) for old in plan["lost"]]
     for rule in session.scalars(
@@ -1468,6 +1632,7 @@ def apply_upload(
             decision_category_id=category.id if category else r["decision_category_id"],
             duplicate_of_id=r["duplicate_of_id"],
             needs_review=r["needs_review"],
+            pending_decision=r["pending_decision"],
         )
         operation = session.get(SpendingOperation, r["id"]) if r["id"] is not None else None
         if operation is None:
@@ -1516,6 +1681,7 @@ def decide_operation(
     operation.decision, operation.decision_category_id = action, cat.id if cat else None
     operation.duplicate_of_id = duplicate_of_id if action == "duplicate" else None
     operation.needs_review = False
+    operation.pending_decision = None
     if remember:
         if action not in {"expense", "refund", "not_spending"} or not _can_remember(row):
             raise ValueError("Это решение не может стать правилом продавца")

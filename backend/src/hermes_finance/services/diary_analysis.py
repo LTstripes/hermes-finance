@@ -40,7 +40,11 @@ def _fact(rows, field, source):
     """Show raw historical amounts, but never infer an attested zero from a default."""
     if not rows:
         return _metric(None, source)
-    saved = [r for r in rows if r.actual_fact_origin != "clone_template_v1"]
+    saved = [
+        r
+        for r in rows
+        if r.actual_fact_origin != "clone_template_v1" and getattr(r, field) is not None
+    ]
     if not saved:
         return _metric(None, source)
     value = sum(getattr(r, field) for r in saved)
@@ -53,6 +57,8 @@ def _fact(rows, field, source):
             r.actual_fact_origin != "saved_actual_v1"
             or (
                 field == "net_amount_kopecks"
+                and r.gross_amount_kopecks is not None
+                and r.tax_amount_kopecks is not None
                 and r.gross_amount_kopecks > r.tax_amount_kopecks
                 and r.received_at is None
             )

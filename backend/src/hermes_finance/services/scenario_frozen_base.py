@@ -23,7 +23,6 @@ from sqlalchemy import select
 from hermes_finance.database import coherent_read_operation
 from hermes_finance.domain import RubleAmount
 from hermes_finance.domain.cash_flows import ExpectedCashFlowType
-from hermes_finance.domain.reporting import ReportingMonthStatus
 from hermes_finance.domain.scenario_frozen_base import (
     FrozenCash,
     FrozenDebt,
@@ -54,11 +53,12 @@ from hermes_finance.persistence import (
     ReportingMonth,
 )
 from hermes_finance.services.cash_flow_ladder import build_cash_flow_ladder
-from hermes_finance.services.passive_income import passive_income_for_months
+from hermes_finance.services.forecast_passive_income import dividend_history
 from hermes_finance.services.payout_calendar import (
     INCOMPLETE_PAYOUT_WARNING,
     merged_payout_calendar,
 )
+from hermes_finance.services.payout_scope import excluded_accounts
 from hermes_finance.services.portfolio_source_coverage import coverage_from_capital_facts
 from hermes_finance.services.reporting_months import ReportingMonthNotFoundError
 from hermes_finance.services.settings import parse_passive_income_history_start_month
@@ -74,11 +74,6 @@ def _capture_stage_merged_payout_calendar(session, *, reporting_month_id, foreca
     return merged_payout_calendar(
         session, reporting_month_id=reporting_month_id, forecast_version=forecast_version
     )
-
-
-def _capture_stage_passive_income_for_months(session, month_ids):
-    """Capture-stage indirection for the actual passive-income history read."""
-    return passive_income_for_months(session, month_ids)
 
 
 def _capture_stage_build_cash_flow_ladder(session, *, reporting_month_id, forecast_version):
@@ -124,6 +119,15 @@ def _frozen_ladder(ladder) -> FrozenLadder:
                 coupon_kopecks=item.coupon.kopecks,
                 dividend_kopecks=item.dividend.kopecks,
                 deposit_interest_kopecks=item.deposit_interest.kopecks,
+                dated_interest_kopecks=sum(amounts)
+                if (
+                    amounts := [
+                        event.expected_net_amount.kopecks
+                        for event in item.items
+                        if event.component == "deposit_interest"
+                    ]
+                )
+                else None,
                 other_capital_income_kopecks=item.other_capital_income.kopecks,
                 redemption_principal_kopecks=item.redemption_principal.kopecks,
                 passive_income_kopecks=item.passive_income.kopecks,
@@ -244,28 +248,17 @@ def materialize_frozen_base(
         # captured in this same materialization phase (no second DB read of
         # the deposit table — a later re-read could observe a different DB
         # state and mix snapshots inside one evaluation).
-        deposit_monthly_sum = (
-            sum(snapshot.expected_monthly_interest_kopecks for snapshot, _n, _i in deposit_rows)
-            if deposit_rows
-            else None
-        )
-
-        closed_months = session.execute(
-            select(ReportingMonth.id, ReportingMonth.year, ReportingMonth.month)
-            .where(ReportingMonth.status == ReportingMonthStatus.CLOSED.value)
-            .order_by(ReportingMonth.year, ReportingMonth.month)
-        ).all()
-        results_by_month = _capture_stage_passive_income_for_months(
-            session, [month_id for month_id, _, _ in closed_months]
-        )
-        dividend_months: list[FrozenDividendMonth] = []
-        for month_id, year, month_number in closed_months:
-            result = results_by_month[month_id]
-            dividend_months.append(
-                FrozenDividendMonth(
-                    year=year, month=month_number, amount_kopecks=result.breakdown.dividends.kopecks
-                )
-            )
+        excluded = excluded_accounts(session, month.snapshot_date, month.id)
+        monthly_estimates = [
+            snapshot.expected_monthly_interest_kopecks
+            for snapshot, *_ in deposit_rows
+            if snapshot.account_id not in excluded
+        ]
+        deposit_monthly_sum = sum(monthly_estimates) if monthly_estimates else None
+        dividend_months = [
+            FrozenDividendMonth(year=row.year, month=row.month, amount_kopecks=row.amount.kopecks)
+            for row in dividend_history(session, month)
+        ]
 
         settings = session.scalar(select(AppSettings).where(AppSettings.id == APP_SETTINGS_ID))
         history_start_month = parse_passive_income_history_start_month(
@@ -276,28 +269,23 @@ def materialize_frozen_base(
         ladder = _capture_stage_build_cash_flow_ladder(
             session, reporting_month_id=reporting_month_id, forecast_version=version
         )
-        # Retain the existing reconciliation of the ladder's flat deposit
-        # component with the captured rows. The ladder's internal re-read now
-        # shares this materializer's snapshot. The upcoming
-        # windows never contain deposit rows (undated estimates), so they
-        # stay untouched.
-        if deposit_rows:
-            frozen_deposit_monthly = sum(
-                snapshot.expected_monthly_interest_kopecks for snapshot, _n, _i in deposit_rows
-            )
-        else:
-            frozen_deposit_monthly = 0
+        # Scenario v1 uses twelve flat monthly estimates. The daily forecast
+        # may span a thirteenth calendar month for the last partial term.
         reconciled_months = []
-        for item in ladder.months:
-            deposit_component = item.deposit_interest.kopecks
-            if deposit_component != frozen_deposit_monthly:
-                passive = item.passive_income.kopecks - deposit_component + frozen_deposit_monthly
+        for item in ladder.months[:12]:
+            if deposit_monthly_sum is not None:
+                passive = (
+                    item.passive_income.kopecks
+                    - item.deposit_interest.kopecks
+                    + deposit_monthly_sum
+                )
                 total = passive + item.redemption_principal.kopecks
                 item = replace(
                     item,
-                    deposit_interest=RubleAmount(frozen_deposit_monthly),
+                    deposit_interest=RubleAmount(deposit_monthly_sum),
                     passive_income=RubleAmount(passive),
                     total_cash_flow=RubleAmount(total),
+                    is_approximate=True,
                 )
             reconciled_months.append(item)
         ladder = replace(ladder, months=tuple(reconciled_months))
@@ -324,6 +312,7 @@ def materialize_frozen_base(
             annual_rate_basis_points=snapshot.annual_rate_basis_points,
             expected_monthly_interest_kopecks=snapshot.expected_monthly_interest_kopecks,
             include_in_capital=bool(include_in_capital),
+            include_in_forecast=snapshot.account_id not in excluded,
         )
         for snapshot, _name, include_in_capital in sorted(deposit_rows, key=lambda item: item[0].id)
     )
@@ -394,6 +383,7 @@ def materialize_frozen_base(
             "annual_rate_basis_points": snapshot.annual_rate_basis_points,
             "expected_monthly_interest_kopecks": snapshot.expected_monthly_interest_kopecks,
             "include_in_capital": bool(include_in_capital),
+            **({"include_in_forecast": False} if snapshot.account_id in excluded else {}),
         }
         for snapshot, _name, include_in_capital in sorted(deposit_rows, key=lambda item: item[0].id)
     ]
@@ -459,6 +449,11 @@ def materialize_frozen_base(
             "coupon_kopecks": item.coupon_kopecks,
             "dividend_kopecks": item.dividend_kopecks,
             "deposit_interest_kopecks": item.deposit_interest_kopecks,
+            **(
+                {"dated_interest_kopecks": item.dated_interest_kopecks}
+                if item.dated_interest_kopecks is not None
+                else {}
+            ),
             "other_capital_income_kopecks": item.other_capital_income_kopecks,
             "redemption_principal_kopecks": item.redemption_principal_kopecks,
             "is_approximate": item.is_approximate,

@@ -182,8 +182,10 @@ Reporting month and snapshot date are separate identities. A month may contain a
 с учётом уже принятых решений. При выходе список файлов и неприменённые
 решения теряются. Загруженные ранее ручные записи сохраняются.
 
-Покупки относятся к месяцу даты операции, включая «В обработке»; их сумма
-показывается отдельно. Переводы, возможные возвраты, неизвестные технические
+Покупки относятся к месяцу даты операции. Для покупок Альфы в обработке
+владелец может отложить решение, принять их в расходы или исключить по одной
+либо проверенной группой. Статус банка остаётся виден до замены выписки.
+Повторная загрузка показывает разницу и оставшиеся вопросы. Переводы, возможные возвраты, неизвестные технические
 операции требуют решения владельца. Наличие карты не является критерием:
 обычные платежи со счёта без карты учитываются. Списание «Накопления» —
 техническое перемещение, как перевод между своими счетами. Снятие наличных не является тратой;
@@ -490,6 +492,37 @@ It is provisional and read-only; an ambiguous paid match needs review and cannot
 again as a future payment. Screen integration remains a separate UI milestone.
 
 Historical loading is part of the same source-first direction. A long report can supply dated events and outer valuations; missing intermediate month-end values require specific additional evidence. Do not demand redundant monthly exports, invent intermediate prices, or imply that accepting a long file automatically reconstructs every financial month.
+
+#### Сверка папки и продолжение месяца (#1507, #1608, #1609, #1611–#1614)
+
+В «Месяце» выбери «Сверить выписки за месяц». Можно указать папку, выбрать
+отдельные файлы или перечитать уже загруженное. Сверка показывает текущий
+дневник, предложение по расходам и принятый итог отчёта. Раскрой счета для
+проверки периодов и пропусков. Исправь только документы с замечаниями.
+Переход в дневник или брокерские выписки передаёт выбор файлов в этой вкладке.
+Каждый раздел требует своего действия для записи. Повторная сверка читает
+сохранённые данные. Закрытие месяца остаётся отдельным решением.
+
+- Если у Сбера расходится только конечный остаток, видны обе суммы и разница.
+  Можно отдельно принять проверенные строки с сохранением оригинала.
+  До получения корректного документа покрытие остаётся частичным.
+- Сверка доходов показывает банковские и ручные суммы раздельно. Когда
+  известна только выплата зарплаты или премии, можно указать сумму на руки.
+  Позднее привяжи расчётный листок к этой выплате при совпадении суммы.
+- Для брокера и ИИС выбери исходные XML и общий инвестиционный PDF.
+  Сверь позиции, расчёты и выплаты. Подтверди новые связи бумаг отдельно.
+  После перерыва укажи оригиналы вновь. Принятые шаги видны при перечитывании.
+- В «Депозитах» выбери «Переоткрыть вклад» для каждого истёкшего договора.
+  Перед закрытием в банке сохрани условия, возврат, начисленные проценты и движения.
+  Выбери прежний счёт, используй подсказки из выписки или укажи известные
+  данные по документу либо снимку экрана. Для переезда накопительного счёта
+  укажи отдельный новый счёт. Разнеси тело, проценты, деньги из других
+  накоплений, новые деньги и изъятия. Проверь остаток после переноса.
+  В истории можно уточнить неполную запись. Остатки и полученные проценты
+  в отчёте месяца подтверждаются отдельно.
+- В начале следующего месяца проверь наступившие сроки и найденные совпадения
+  по возвратам, покупкам в обработке, расчётам и выплатам. Подсказки
+  не переносят прошлые решения в новые денежные операции.
 
 <a id="p2-master_spec-931"></a>
 ### Manual month lifecycle and editor capabilities
@@ -1687,22 +1720,20 @@ initially and omits supported-status badges while retaining material limitations
 
 Scenario Lab freezes its base and supports only the accepted single-shock families and explicit applicability evidence. Currency tags alone do not authorize FX translation; issuer exposure cannot be guessed from names. Account WHAT-IF uses finite named assumptions under C7. Instrument WHAT-IF is the supported fixed-holding stock scenario; editing prose does not enable bonds or changing-quantity total return.
 
-The files page offers two independent AI downloads. The financial review keeps
-the short budget of its reporting period. The separate [spending review](ARCHITECTURE_AND_CONTRACTS.md#c10-ai-spending-review)
-summarizes the entire spending history by month, type and category, including
-refunds, coverage and unresolved items. It works without a closed investment
-report. Check custom category names before sharing. Neither download sends
-data to an AI service. The page shows the effective financial snapshot date and
-the range and number of recorded spending months. It signals different ending
-months without changing either download.
-
-«Краткая пара» и «Полная пара» сохраняют ZIP с финансовым обзором и расходами за одно чтение.
+В разделе «Экспорт и копии» выбери «Ежемесячный анализ» или «Подробная сверка».
+Оба варианта создают ZIP с финансами и расходами за одно чтение. Над кнопками
+видны дата снимка и период расходов. Если доступна только одна часть, можно
+скачать её JSON отдельно. При ошибке чтения повтори проверку. Сравнение с индексом
+и порог проверки облигаций действуют для обеих пар.
 Краткая пара содержит основные показатели, структуру портфеля, сверку потоков,
-обзор облигаций, крупные траты и ограничения. Для каждой покупки бумаги даётся
-строка сравнения по счёту и выпуску. Доступны результат по цене, выплаты,
-комиссии и итог за срок владения. Полная пара добавляет детализацию по
-операциям и бумагам, включая историю партий без дополнительной настройки.
-В обеих парах неизвестные показатели остаются пустыми с причиной. Результат
+обзор облигаций, крупные траты и ограничения. По каждой позиции видны
+период результата, выплаты и комиссии с учётом охвата. Подробная сверка
+добавляет партии покупок и справочник с датами проверки полей.
+В обеих парах неизвестные показатели остаются пустыми с причиной.
+«Сохранить жильё» показывает разницу ликвидного капитала и подтверждённого
+остатка ипотеки. «Продать по записанной оценке» отдельно показывает цену за
+вычетом ипотеки. Точность записи не подтверждает рыночную стоимость.
+Обе оценки относятся к одной дате и не учитывают расходы на сделку и налоги. Результат
 покупок раскрывает состав результата бумаги, повторно его не прибавляют.
 Скачивание не передаёт данные модели. Каждый архив используют отдельно.
 Проверь одинаковые номер пары и время. Сравнивай только месяцы из
@@ -1758,14 +1789,11 @@ already saved XML for a closed month and confirm the evidence. A price gap
 leaves the reminder unavailable. No new evidence is required to import or
 close a month. The comparison changes neither holdings nor investment results.
 
-The recommended portfolio JSON is a full-history financial review in format `3.28.0`
-(`3.29.0` with a selected benchmark),
-served by `GET /api/export/ai-financial-review/json`. Both variants include all
-accounts, active instruments and archived cards with an ISIN or saved references. The
-default keeps the same financial totals, dates, units and coverage,
-without the FIFO purchase rows. Select «Включить историю покупок» for the same
-report with FIFO details. Compactness does not guarantee that the file fits any
-model's context. The option changes presentation, not financial calculations.
+The financial report uses format `3.32.0` or `3.33.0` with a selected benchmark.
+Use «Ежемесячный анализ» for an overview and «Подробная сверка» for FIFO lots
+and the detailed reference. Both use the same financial calculations. The
+separate financial JSON endpoint remains available when the diary is absent.
+Report size depends on the history and may exceed a model's context.
 Its optional `instrument_reference_data` section reuses saved reference cards
 for instruments found in the report's historical position snapshots, including
 sold instruments. It carries provider observation and save dates separately
@@ -1776,10 +1804,15 @@ The separate `capital_flow_twrr` section provides the existing exact period retu
 portfolio and each catalogue account between the selected and previous closed snapshots.
 Both AI pairs include Portfolio's statement calendar by linked account and together.
 Year-to-date, quarterly and monthly rows distinguish estimated daily TWRR, period
-XIRR and Modified Dietz. A separate exact TWRR column appears for an account
-with verified continuous, flow-free statement intervals. It covers a longer
-window only if each constituent month qualifies and all shared endpoints match.
-Other rows retain a dash. Never infer an exact portfolio return from one account.
+XIRR and Modified Dietz. A separate exact TWRR column appears for a linked
+account or the full set of selected brokerage accounts and IIS when every
+participant has verified continuous, flow-free intervals. Combine their
+observed RUB endpoints. Require every constituent month and every join per
+account. The calendar lets the owner review a continuous interval once, inspect
+XML and PDF differences, choose the settlement basis and withdraw the decision.
+The monthly page shows statement performance alongside the liquid portfolio's
+own historical membership, coverage and preparation actions. A statement
+decision changes neither the historical scope nor any closed month.
 Available results remain visible when an intermediate
 price is missing. The monthly stock and bond price contributions identify whether
 they reconcile with the market step or are available only for comparison.
@@ -1816,10 +1849,9 @@ cost basis stays unknown, while an explicit zero stays zero.
 
 By the Owner decision of 2026-11-08, Finance UI is the sole API consumer; external
 clients and scripts do not use these AI exports. Older financial-review generation
-and its unsuffixed GET are retired. The technical AI Analysis Bundle retains only
-its JSON and Markdown `1.5.0` buttons, using `POST /api/export/ai-analysis-bundle`
-and `POST /api/export/ai-analysis-bundle/markdown`. Its `/json` alias and query
-format selector are retired. Retired selectors return an explicit 4xx error.
+and its unsuffixed GET are retired. AI Analysis Bundle serves as an internal data source.
+Its annual, trailing twelve-month and all-history income summaries are available
+under income_summary in both financial reviews. No separate download is offered.
 Schemas and v2 reference expansion remain available to read and validate already
 saved files; historical file compatibility does not enable old-format generation.
 

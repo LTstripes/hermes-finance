@@ -9,19 +9,22 @@ import json
 from datetime import date, timedelta
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from hermes_finance.domain import PerformanceScope, RubleAmount
 from hermes_finance.persistence import (
     Account,
+    DepositSnapshot,
     Instrument,
     InvestmentCashFlow,
+    PositionSnapshot,
     ReportingMonth,
     SourceIntakeOriginal,
 )
 from hermes_finance.services.instrument_cash_income import known_instrument_cash_income
 from hermes_finance.services.performance_attribution import performance_attribution_for_interval
 from hermes_finance.services.performance_availability import (
+    _has_membership_transition_inside,
     _membership_at,
     _scope_membership_coverage,
 )
@@ -155,6 +158,17 @@ def read_context(session):
         return snapshot_read_result(session, "returns_context", (), lambda: _read_context(session))
 
 
+def _statement_ranges(periods):
+    """Inclusive document dates only. Never use the synthetic history selector to fill gaps."""
+    ranges = []
+    for start, end in sorted((p["start"], p["end"]) for p in periods):
+        if ranges and start <= ranges[-1]["end"]:
+            ranges[-1]["end"] = max(ranges[-1]["end"], end)
+        else:
+            ranges.append(bounds(start + timedelta(days=1), end))
+    return ranges
+
+
 def _read_context(session):
     with source_read_snapshot(session):
         closed = [m for m in _months(session) if m.status == "closed"]
@@ -175,6 +189,7 @@ def _read_context(session):
         saved_month_ends = {
             key: max(p["end"] for p in periods) for key, periods in source_periods.items()
         }
+        statement_ranges = {key: _statement_ranges(rows) for key, rows in source_periods.items()}
         for periods in source_periods.values():
             periods[:] = list({(p["start"], p["end"]): p for p in periods}.values())
             periods.append(bounds(min(p["start"] for p in periods), max(p["end"] for p in periods)))
@@ -206,6 +221,7 @@ def _read_context(session):
             "accounts": _accounts(session, canonical),
             "scope_aliases": {f"source:{a}": f"source:{b}" for a, b in canonical.items() if a != b},
             "source_periods": source_periods,
+            "statement_ranges": statement_ranges,
             # Selection metadata only. The ordinary reader still validates the
             # exact proof's currentness before exposing any numerical result.
             "source_history_periods": history_periods,
@@ -769,6 +785,75 @@ def read_overview(session, *, scope, start, end):
         return {"scope": scope, "account_link": link, **view}
 
 
+def _portfolio_scope(session, start, end):
+    """Explain the selected historical scope separately from today's statement selection."""
+    interval = dict(start_date=start, end_date=end)
+    coverage, history = _scope_membership_coverage(
+        session, scope=PerformanceScope.PORTFOLIO, account_id=None, **interval
+    )
+
+    def membership(account_id):
+        if account_id in coverage.missing_or_ambiguous_account_ids:
+            return "unknown"
+        rows = history[account_id]
+        if _has_membership_transition_inside(rows, **interval):
+            return "changed"
+        return "included" if _membership_at(rows, start) else "excluded"
+
+    # These are observations on the exact dates, not evidence of a return.
+    snapshots = (
+        select(
+            DepositSnapshot.account_id, ReportingMonth.snapshot_date, DepositSnapshot.deposit_type
+        )
+        .join(ReportingMonth)
+        .where(ReportingMonth.status == "closed", ReportingMonth.snapshot_date.in_((start, end)))
+        .union(
+            select(
+                PositionSnapshot.account_id,
+                ReportingMonth.snapshot_date,
+                func.coalesce(
+                    PositionSnapshot.historical_instrument_type, Instrument.instrument_type
+                ),
+            )
+            .join(ReportingMonth, PositionSnapshot.reporting_month_id == ReportingMonth.id)
+            .join(Instrument, PositionSnapshot.instrument_id == Instrument.id)
+            .where(
+                ReportingMonth.status == "closed",
+                ReportingMonth.snapshot_date.in_((start, end)),
+                func.coalesce(
+                    PositionSnapshot.historical_instrument_type, Instrument.instrument_type
+                )
+                == "gold",
+                PositionSnapshot.quantity > 0,
+            )
+        )
+    )
+    assets = {}
+    for account_id, day, kind in session.execute(snapshots):
+        assets.setdefault((account_id, day), set()).add(kind)
+    return {
+        "reporting_month_id": session.scalar(
+            select(ReportingMonth.id).where(
+                ReportingMonth.status == "closed",
+                ReportingMonth.period_end == end,
+                ReportingMonth.period_start == start + timedelta(days=1),
+            )
+        ),
+        "accounts": [
+            {
+                "id": a.id,
+                "name": a.name,
+                "account_type": a.account_type,
+                "for_statements": a.account_type in ("brokerage", "iis") and a.include_in_returns,
+                "membership": membership(a.id),
+                "opening_assets": sorted(assets.get((a.id, start), ())),
+                "closing_assets": sorted(assets.get((a.id, end), ())),
+            }
+            for a in session.scalars(select(Account).order_by(Account.id))
+        ],
+    }
+
+
 def read_clean_source_overview(session, *, scope, start, end):
     """Selected source period on the same clean basis as the main overview."""
     from hermes_finance.services.clean_instrument_return import read_clean_account
@@ -777,17 +862,9 @@ def read_clean_source_overview(session, *, scope, start, end):
     with source_read_snapshot(session):
         view = read_overview(session, scope=scope, start=start, end=end)
         if not scope.startswith("source:"):
-            return {
-                **view,
-                "contract_version": "returns_capital_v1",
-                **(
-                    {
-                        "portfolio_return_unavailable_reason": "portfolio_monthly_return_not_supported"
-                    }
-                    if scope == "portfolio"
-                    else {}
-                ),
-            }
+            if scope == "portfolio":
+                view["portfolio_scope"] = _portfolio_scope(session, start, end)
+            return {**view, "contract_version": "returns_capital_v1"}
         resolved = _validate_scope(session, scope).removeprefix("source:")
         link = view["account_link"]
         cache = {}

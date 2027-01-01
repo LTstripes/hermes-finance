@@ -4,6 +4,7 @@ from datetime import date
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from pydantic import Field, StrictBool, StrictInt
 from sqlalchemy.orm import Session
 
 from hermes_finance.api.read_cache import cached_read_endpoint, investment_read_endpoint
@@ -182,10 +183,17 @@ class StatementRow(DTO):
     exact_twrr: ExactStatementReturn | None = None
 
 
+class ConfirmedPeriod(DTO):
+    start: date
+    end: date
+    exact_twrr: ExactStatementReturn
+
+
 class StatementGroup(DTO):
     label: str
     account_ids: list[int]
     rows: list[StatementRow]
+    longest_confirmed: ConfirmedPeriod | None = None
 
 
 class StatementCalendar(DTO):
@@ -230,6 +238,118 @@ def statement_periods(
     except ValueError as exc:
         raise HTTPException(422, "returns_selection_invalid") from exc
     return read_calendar(session, end, prices, coverage=coverage)
+
+
+class ReviewedDelivery(DTO):
+    isin: str
+    quantity: str
+    trade_date: date
+    settlement_date: date
+    market_value_kopecks: str
+    trade_amount_kopecks: str
+    fee_kopecks: str
+
+
+class ReviewedDifference(DTO):
+    previous_closing_delta_kopecks: str | None = None
+    previous_pnl_delta_kopecks: str | None = None
+    next_closing_delta_kopecks: str | None = None
+    next_pnl_delta_kopecks: str | None = None
+    closing_delta_kopecks: str
+    pnl_delta_kopecks: str
+    trades: list[ReviewedDelivery]
+
+
+class ReviewRow(DTO):
+    account_id: int
+    label: str
+    start: date
+    end: date
+    documents: int
+    opening_kopecks: str | None = None
+    closing_kopecks: str | None = None
+    confirmed: bool
+    reason: str | None
+    difference: ReviewedDifference | None
+
+
+class StatementReview(DTO):
+    start: date
+    end: date
+    rows: list[ReviewRow]
+    reason: str | None
+    can_confirm: bool
+    can_revoke: bool
+    needs_xml: bool
+    token: str
+
+
+class ReviewResult(DTO):
+    action: Literal["confirm", "revoke"]
+
+
+class ReviewDecision(ReviewResult):
+    start: date
+    end: date
+    account_id: StrictInt | None
+    token: str = Field(pattern="^[0-9a-f]{64}$")
+    continuous_no_crossings: StrictBool
+    approve_xml: StrictBool
+
+
+def _review(request, session, account_id, start, end, prices, decision=None):
+    from hermes_finance.api.settings import _database_for_request
+    from hermes_finance.services.statement_review import ReviewError, review
+
+    try:
+        return review(
+            session,
+            _database_for_request(request).database_path,
+            account_id,
+            start,
+            end,
+            prices,
+            decision=decision,
+        )
+    except ReviewError as exc:
+        raise HTTPException(409, str(exc), headers={"Cache-Control": "no-store"}) from None
+    except (OSError, ValueError, RecursionError):
+        raise HTTPException(
+            409, "statement_coverage_unavailable", headers={"Cache-Control": "no-store"}
+        ) from None
+
+
+@router.get("/statement-periods/review", response_model=StatementReview)
+def statement_review(
+    request: Request,
+    response: Response,
+    start: date,
+    end: date,
+    account_id: int | None = None,
+    session: Session = Depends(session_for_request),
+    prices: ClosePrices = Depends(_prices),
+):
+    no_store(response)
+    params = request.query_params
+    if set(params) - {"start", "end", "account_id"} or len(params.multi_items()) != len(params):
+        raise HTTPException(422, "returns_selection_invalid")
+    return _review(request, session, account_id, start, end, prices)
+
+
+@router.post("/statement-periods/review", response_model=ReviewResult)
+def update_statement_review(
+    payload: ReviewDecision,
+    request: Request,
+    response: Response,
+    session: Session = Depends(session_for_request),
+    prices: ClosePrices = Depends(_prices),
+):
+    no_store(response)
+    if request.query_params:
+        raise HTTPException(422, "returns_selection_invalid")
+    return _review(
+        request, session, payload.account_id, payload.start, payload.end, prices, payload
+    )
 
 
 class RefreshPeriodPrices(DTO):

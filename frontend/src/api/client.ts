@@ -25,7 +25,7 @@ export function notifyApiWrite(path: string, method = "GET") {
     return;
   if (
     !spendingApply &&
-    /\/(?:[^/]*(?:preview|prepare|inspect|lookup|search|probe)|scenario-lab|broker-statement-what-if|broker-statement-provisional|ai-analysis-bundle|export)(?:\/|$)/.test(
+    /\/(?:[^/]*(?:preview|prepare|inspect|lookup|search|probe)|scenario-lab|broker-statement-what-if|broker-statement-provisional|export)(?:\/|$)/.test(
       pathname,
     )
   )

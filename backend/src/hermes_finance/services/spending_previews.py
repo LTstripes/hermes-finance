@@ -40,6 +40,7 @@ class PreviewStore:
             month=month,
             files=files,
             choices=[],
+            pending=[],
             link_choices=[],
             skipped=[],
             created=monotonic(),
@@ -69,20 +70,38 @@ class PreviewStore:
         choices: list[dict],
         link_choices: list[dict],
         skipped: list[int] | None,
+        pending: list[dict] | None = None,
+        revision: str | None = None,
     ) -> dict:
         item = copy.deepcopy(self.get(preview_id))
+        if (pending or item["pending"] or revision is not None) and revision != item["last"][
+            "revision"
+        ]:
+            raise diary.PreviewChanged("Предпросмотр изменился. Проверь платежи заново.")
         if item["state"] != diary._state_token(session):
             raise diary.PreviewChanged("Данные изменились: получите новое preview")
         existing = {diary._identity(choice): choice for choice in item["choices"]}
         for choice in choices:
             existing[diary._identity(choice)] = choice
         item["choices"] = list(existing.values())
+        holds = {diary._identity(row): row for row in item["pending"]}
+        for choice in choices:
+            holds.pop(diary._identity(choice), None)
+        if pending:
+            if not any(f["source"] == "alfa_csv" for f in item["files"]):
+                raise ValueError("Платежи в обработке доступны в выписке Альфы")
+            if len({diary._identity(row) for row in pending}) != len(pending):
+                raise ValueError("Повторное решение для платежа")
+            holds.update({diary._identity(row): row for row in pending})
+        item["pending"] = list(holds.values())
         links = {choice["expense_entry_id"]: choice for choice in item["link_choices"]}
         links.update({choice["expense_entry_id"]: choice for choice in link_choices})
         item["link_choices"] = list(links.values())
         if skipped is not None:
             item["skipped"] = skipped
         result = self.build(session, item)
+        if self.get(preview_id)["last"]["revision"] != item["last"]["revision"]:
+            raise diary.PreviewChanged("Предпросмотр изменился. Проверь платежи заново.")
         item["last"] = result
         self.items[preview_id] = item
         return result
@@ -121,6 +140,7 @@ class PreviewStore:
                 for identity in list(choices_left)
                 if identity in identities
             ]
+            pending = item["pending"] if file["source"] == "alfa_csv" else []
             plan = (
                 diary._plan(
                     session,
@@ -131,8 +151,9 @@ class PreviewStore:
                     choices,
                     item["skipped"] if file["source"] == "manual_md" else [],
                     current_rows=projected,
+                    pending_decisions=pending,
                 )
-                if choices
+                if choices or pending
                 else initial
             )
             errors.extend(plan["public"]["file_errors"])
@@ -155,6 +176,9 @@ class PreviewStore:
                         period_to=period[1] if period else None,
                         date_from=span[0],
                         date_to=span[1],
+                        closing_delta_kopecks=(plan["closing_mismatch"] or {}).get(
+                            "difference_kopecks"
+                        ),
                     )
                 )
         if choices_left:
@@ -212,11 +236,31 @@ class PreviewStore:
         removed = [row for plan in plans for row in plan["public"]["disappearing"]]
         result = dict(
             preview_id=item["id"],
+            revision=digest(
+                [
+                    item["id"],
+                    item["state"],
+                    item["choices"],
+                    item["pending"],
+                    item["link_choices"],
+                    item["skipped"],
+                ]
+            ),
+            pending_items=[
+                row
+                for row in after["operations"]
+                if row["pending_reviewable"] and diary._identity(row) in incoming
+            ],
             month=month,
             stale=False,
             applicable=bool(plans),
             total_before=insights.money(before["total_kopecks"]) if before["loaded"] else None,
             total_after=insights.money(after["total_kopecks"]),
+            delta=insights.money(after["total_kopecks"] - before["total_kopecks"])
+            if before["loaded"]
+            and before["total_kopecks"] is not None
+            and after["total_kopecks"] is not None
+            else None,
             sets=[scope for plan in plans for scope in plan["public"]["sets"]],
             exceptions=exceptions,
             technical=dict(count=len(technical), items=technical),
@@ -237,6 +281,7 @@ class PreviewStore:
             },
             blocking=dict(
                 needs_removal_confirmation=bool(removed),
+                needs_partial_confirmation=any(plan["closing_mismatch"] for plan in plans),
                 unreadable_manual_rows=[
                     error["line"]
                     for error in errors
@@ -282,8 +327,12 @@ class PreviewStore:
         *,
         confirm_removal: bool,
         skip_unreadable_manual: bool,
+        confirm_partial: bool = False,
+        revision: str | None = None,
     ) -> dict:
         item = self.get(preview_id)
+        if (item["pending"] or revision is not None) and revision != item["last"]["revision"]:
+            raise diary.PreviewChanged("Предпросмотр изменился. Проверь платежи заново.")
         if item["state"] != diary._state_token(session):
             raise diary.PreviewChanged("Данные изменились: получите новое preview")
         # Work on a copy so failed/rolled-back applies leave the preview intact.
@@ -299,6 +348,8 @@ class PreviewStore:
             raise ValueError("Исправьте ошибки файла или подтвердите пропуск строк ручного файла")
         if public["removed"] and not confirm_removal:
             raise ValueError("Подтвердите исчезновение операций")
+        if public["blocking"]["needs_partial_confirmation"] and confirm_partial is not True:
+            raise ValueError("Подтверди частичную выписку Сбера и сохранение оригинала")
         identities = {row["id"]: diary._identity(row) for row in public["operations"]}
 
         def actual_id(operation_id):
@@ -318,7 +369,6 @@ class PreviewStore:
             return found
 
         applicable_kinds = {scope["kind"] for scope in public["sets"]}
-        applied_choices = set()
         for file in item["files"]:
             kind = "statement" if file["source"] in diary.BANK_SOURCES else "manual"
             if kind not in applicable_kinds:
@@ -338,13 +388,13 @@ class PreviewStore:
                 for choice in item["choices"]
                 if diary._identity(choice) in keys
             ]
-            applied_choices.update(diary._identity(choice) for choice in choices)
             kwargs = dict(
                 source=file["source"],
                 month=item["month"],
                 filename=file["filename"],
                 content=file["content"],
                 choices=choices,
+                pending_decisions=item["pending"] if file["source"] == "alfa_csv" else [],
                 skip_error_lines=item["skipped"] if file["source"] == "manual_md" else [],
             )
             fresh = diary.preview_upload(session, **kwargs)
@@ -353,6 +403,7 @@ class PreviewStore:
                 **kwargs,
                 preview_token=fresh["preview_token"],
                 confirm_disappearance=confirm_removal,
+                confirm_partial=confirm_partial,
             )
         for choice in item["link_choices"]:
             if choice["action"] == "separate":
@@ -364,21 +415,8 @@ class PreviewStore:
                     [actual_id(i) for i in choice["operation_ids"]],
                     remember=choice.get("remember", False),
                 )
-        for choice in item["choices"]:
-            if choice.get("remember") and diary._identity(choice) in applied_choices:
-                row = next(
-                    row
-                    for row in diary._month_rows(session, item["month"])
-                    if diary._identity(row) == diary._identity(choice)
-                )
-                diary.decide_operation(
-                    session,
-                    row["id"],
-                    action=choice["action"],
-                    category=choice.get("category"),
-                    duplicate_of_id=actual_id(choice.get("duplicate_of_id")),
-                    remember=True,
-                )
+        # apply_upload has already persisted each per-row decision and merchant
+        # rule. A second write here would undo the independent hold decision.
         return dict(
             added=public["added"],
             changed=public["changed"],

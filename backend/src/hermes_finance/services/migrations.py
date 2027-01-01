@@ -14,6 +14,10 @@ ALEMBIC_CONFIG_PATH = BACKEND_ROOT / "alembic.ini"
 
 def _alembic_config(database_path: Path) -> Config:
     config = Config(str(ALEMBIC_CONFIG_PATH))
+    # Resolve the ini before running Alembic in-process. The CLI configures logging
+    # via env.py, while application calls must keep their own diagnostic handlers.
+    config.get_main_option("script_location")
+    config.config_file_name = None
     config.attributes["database_path"] = str(database_path.expanduser().resolve())
     return config
 

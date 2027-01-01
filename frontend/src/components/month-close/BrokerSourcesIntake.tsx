@@ -6,25 +6,13 @@ import {
   acceptBrokerSourceFunding,
   acceptBrokerSourceOperation,
   accountForReview,
-  confirmBrokerSourceFunding,
-  type BrokerWorkflowResult,
   type BrokerSourceFundingReview,
+  type BrokerWorkflowResult,
+  confirmBrokerSourceFunding,
   payoutCountLabel,
   processBrokerMonthlyFiles,
   splitBrokerOperationIssues,
 } from "../../api/brokerMonthlyWorkflow";
-import {
-  brokerWorkflowResultsEqual,
-  brokerWorkflowIdentityKey,
-  clearBrokerWorkflowFinancialFacts,
-  mergeBrokerWorkflowFiles,
-  markBrokerXmlMissingFromReadback,
-  markBrokerXmlSourceReadUnavailable,
-  PAYOUT_READ_UNCONFIRMED_PHASE,
-  projectBrokerWorkflowResult,
-  projectBrokerXmlSourceRow,
-  sameWorkflowSource,
-} from "../../api/brokerWorkflowProjection";
 import {
   type BrokerSource,
   type BrokerSourceIssue,
@@ -37,28 +25,42 @@ import {
   readBrokerSources,
   uploadBrokerSources,
 } from "../../api/brokerSources";
+import {
+  brokerWorkflowIdentityKey,
+  brokerWorkflowResultsEqual,
+  clearBrokerWorkflowFinancialFacts,
+  markBrokerXmlMissingFromReadback,
+  markBrokerXmlSourceReadUnavailable,
+  mergeBrokerWorkflowFiles,
+  PAYOUT_READ_UNCONFIRMED_PHASE,
+  projectBrokerWorkflowResult,
+  projectBrokerXmlSourceRow,
+  sameWorkflowSource,
+} from "../../api/brokerWorkflowProjection";
 import { listCashBalances } from "../../api/cash";
 import { listInstruments } from "../../api/instruments";
 import { listInvestmentFlows } from "../../api/investmentFlows";
 import type { MonthChecklistStep } from "../../api/monthCloseWorkflow";
 import { readSourceIntake, type SourceIntake } from "../../api/sourceIntake";
+import { confirmStatementApply } from "../../api/statementImportVerification";
 import type { CloseReadinessItem, ReportingMonth } from "../../api/types";
 import { formatDate } from "../../lib/format";
-import { moneyText } from "../../ui-v2/valueFormat";
 import { brokerSourceTitle } from "../../lib/ownerCopy";
 import { UNAVAILABLE_REASON } from "../../lib/reasonCopy";
+import { useSelectedBrokerFiles } from "../../ui-v2/IntakeFiles";
 import workspaceStyles from "../../ui-v2/UiV2MonthWorkspace.module.css";
-import { confirmStatementApply } from "../../api/statementImportVerification";
+import { UiV2Loading } from "../../ui-v2/UiV2StateBlocks";
+import { moneyText } from "../../ui-v2/valueFormat";
 import { SavedInvestmentReports } from "../SavedInvestmentReports";
 import { SourceReportPreviewPanel } from "../SourceReportPreviewPanel";
 import { StatementImportPanel } from "../StatementImportPanel";
 import { Button, ConfirmDialog } from "../ui";
-import { UiV2Loading } from "../../ui-v2/UiV2StateBlocks";
-import { BrokerSourcesFileTable } from "./BrokerSourcesFileTable";
-import { BrokerSourcesResult } from "./BrokerSourcesResult";
-import { BrokerSourcesDecisionList } from "./BrokerSourcesDecisionList";
-import { BrokerSourcesFundingDialog } from "./BrokerSourcesFundingDialog";
 import { brokerMonthQuery } from "./BrokerMonthReview";
+import { BrokerPackageReview } from "./BrokerPackageReview";
+import { BrokerSourcesDecisionList } from "./BrokerSourcesDecisionList";
+import { BrokerSourcesFileTable } from "./BrokerSourcesFileTable";
+import { BrokerSourcesFundingDialog } from "./BrokerSourcesFundingDialog";
+import { BrokerSourcesResult } from "./BrokerSourcesResult";
 import { closedFindingCopy, brokerIntakeCopy as copy } from "./ownerCopy";
 import styles from "./SourceIntakeUpload.module.css";
 
@@ -222,6 +224,8 @@ export function BrokerSourcesIntake({
   const running = useRef(false);
   const [busy, setBusy] = useState(false);
   const [proofPending, setProofPending] = useState(false);
+  const [packagePending, setPackagePending] = useState(false);
+  const [packageDirty, setPackageDirty] = useState(false);
   const [xmlFiles, setXmlFiles] = useState<File[]>([]);
   const [applying, setApplying] = useState(false);
   const [uncertain, setUncertain] = useState<Attempt | null>(null);
@@ -388,6 +392,7 @@ export function BrokerSourcesIntake({
       busy ||
         applying ||
         proofPending ||
+        packagePending ||
         deletingProof ||
         decliningOperation !== null ||
         uncertain !== null ||
@@ -399,6 +404,7 @@ export function BrokerSourcesIntake({
     busy,
     applying,
     proofPending,
+    packagePending,
     deletingProof,
     decliningOperation,
     uncertain,
@@ -407,9 +413,9 @@ export function BrokerSourcesIntake({
     onPendingChange,
   ]);
   useEffect(() => {
-    onDirtyChange?.(pdf !== null || fundingConfirmation !== null);
+    onDirtyChange?.(pdf !== null || fundingConfirmation !== null || packageDirty);
     return () => onDirtyChange?.(false);
-  }, [pdf, fundingConfirmation, onDirtyChange]);
+  }, [pdf, fundingConfirmation, packageDirty, onDirtyChange]);
   useEffect(() => {
     const input = uploadInput.current;
     if (!input || !pendingOperation) return;
@@ -766,7 +772,15 @@ export function BrokerSourcesIntake({
     await client.invalidateQueries({ queryKey: ["source-intakes"] });
   }
   async function submit(attempt: Attempt) {
-    if (running.current || disabled || proofPending || month.status === "closed" || pdf) return;
+    if (
+      running.current ||
+      disabled ||
+      proofPending ||
+      packagePending ||
+      month.status === "closed" ||
+      pdf
+    )
+      return;
     running.current = true;
     setBusy(true);
     setMessages([]);
@@ -977,6 +991,7 @@ export function BrokerSourcesIntake({
       running.current ||
       disabled ||
       proofPending ||
+      packagePending ||
       uncertain ||
       pdf ||
       month.status === "closed"
@@ -1000,12 +1015,16 @@ export function BrokerSourcesIntake({
       if (mounted.current) setBusy(false);
     }
   }
+  const selected = useSelectedBrokerFiles(month.id);
+  const intakeXml = selected.originals.filter((f) => /\.xml$/i.test(f.name));
+  const intakePdf = selected.originals.find((f) => /\.pdf$/i.test(f.name));
   const items = !query.isError ? (query.data?.items ?? []) : [];
   const blocked =
     disabled ||
     busy ||
     applying ||
     proofPending ||
+    packagePending ||
     sourceReadUnconfirmed ||
     !!uncertain ||
     !!pdf ||
@@ -1703,6 +1722,17 @@ export function BrokerSourcesIntake({
     : null;
   return (
     <div className={workspaceStyles.stack}>
+      {month.status === "draft" &&
+        selected.load.length > 0 &&
+        !selected.load.every((f) => originals.current.some((saved) => saved.file === f)) && (
+          <Button
+            type="button"
+            disabled={blocked || !!pendingOperation || packageDirty}
+            onClick={() => void choose(selected.load)}
+          >
+            Загрузить документы из сверки ({selected.load.length})
+          </Button>
+        )}
       <div className={styles.primaryStatus}>
         <p role="status">
           <strong>{primaryStatus}</strong>
@@ -1813,6 +1843,50 @@ export function BrokerSourcesIntake({
         pending={query.isPending}
         rows={fileRows}
       />
+      {month.status === "draft" && items.some((item) => item.kind === "mybroker_xml") && (
+        <BrokerPackageReview
+          key={month.id}
+          monthId={month.id}
+          xmlFiles={
+            intakeXml.length > xmlFiles.length && xmlFiles.every((f) => intakeXml.includes(f))
+              ? intakeXml
+              : xmlFiles
+          }
+          pdf={investmentPdf ?? intakePdf ?? null}
+          disabled={
+            blocked ||
+            (reviewDisabled && !packageDirty) ||
+            deletingProof ||
+            !!decliningOperation ||
+            !!fundingConfirmation
+          }
+          onPendingChange={setPackagePending}
+          onDirtyChange={setPackageDirty}
+          onRefresh={async (intakeIds) => {
+            const reviewed = items.filter(
+              (item) =>
+                item.kind === "mybroker_xml" &&
+                item.intake_id !== null &&
+                intakeIds.includes(item.intake_id),
+            );
+            const retained = workflowRef.current?.files.filter(
+              (file) => !reviewed.some((item) => matchesWorkflowFile(file, item)),
+            );
+            const remaining = retained?.length ? projectBrokerWorkflowResult(retained) : null;
+            workflowRef.current = remaining;
+            setWorkflow(remaining);
+            await Promise.all([
+              client.invalidateQueries({ queryKey: ["broker-sources", month.id] }),
+              client.invalidateQueries({ queryKey: ["broker-months", month.id] }),
+              client.invalidateQueries({ queryKey: ["source-intakes"] }),
+              client.invalidateQueries({ queryKey: ["cash-balances"] }),
+              client.invalidateQueries({ queryKey: ["investment-flows"] }),
+              client.invalidateQueries({ queryKey: ["source-returns"] }),
+              client.invalidateQueries({ queryKey: ["returns"] }),
+            ]);
+          }}
+        />
+      )}
       <BrokerSourcesDecisionList
         rows={decisionDisplayRows}
         monthId={month.id}
@@ -2055,7 +2129,7 @@ export function BrokerSourcesIntake({
             {month.status !== "closed" && (
               <fieldset
                 className={styles.proofForm}
-                disabled={busy || applying || disabled || !!pdf || !!uncertain}
+                disabled={busy || applying || disabled || packagePending || !!pdf || !!uncertain}
               >
                 <SourceReportPreviewPanel
                   monthPdf={investmentPdf}

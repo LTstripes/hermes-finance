@@ -12,6 +12,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     Numeric,
     String,
     Text,
@@ -180,6 +181,9 @@ class SpendingOperation(Base):
     decision_category_id: Mapped[int | None] = mapped_column(ForeignKey("spending_categories.id"))
     duplicate_of_id: Mapped[int | None] = mapped_column(ForeignKey("spending_operations.id"))
     needs_review: Mapped[bool] = mapped_column(Boolean, default=False)
+    pending_decision: Mapped[str | None] = mapped_column(
+        String(8), CheckConstraint("pending_decision IN ('accept','exclude')")
+    )
 
 
 class SpendingUpload(Base):
@@ -200,6 +204,16 @@ class SpendingUpload(Base):
     period_to: Mapped[date | None] = mapped_column(Date)
     account_name: Mapped[str] = mapped_column(Text, default="", server_default="")
     uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    closing_delta_kopecks: Mapped[int | None] = mapped_column(BigInteger)
+
+
+class SpendingPartialStatement(Base):
+    """Private evidence only for an explicitly accepted closing discrepancy."""
+
+    __tablename__ = "spending_partial_statements"
+    upload_id: Mapped[int] = mapped_column(ForeignKey("spending_uploads.id"), primary_key=True)
+    bank_kopecks: Mapped[int] = mapped_column(BigInteger)
+    original_pdf: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
 
 
 class SpendingExpenseLink(Base):
@@ -1143,6 +1157,21 @@ class SavingContract(Base):
     terms_json: Mapped[str] = mapped_column(Text, nullable=False)
 
 
+class SavingRenewal(Base):
+    """Append-only owner links and their evidence, independent of month balances."""
+
+    __tablename__ = "saving_renewals"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    previous_account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"))
+    previous_terms_id: Mapped[int | None] = mapped_column(ForeignKey("saving_contracts.id"))
+    terms_id: Mapped[int] = mapped_column(ForeignKey("saving_contracts.id"), unique=True)
+    parent_id: Mapped[int | None] = mapped_column(ForeignKey("saving_renewals.id"))
+    revises_id: Mapped[int | None] = mapped_column(ForeignKey("saving_renewals.id"), unique=True)
+    receipt: Mapped[str] = mapped_column(String(64), unique=True)
+    evidence_json: Mapped[str] = mapped_column(Text)
+
+
 class BondFact(Base):
     """One confirmed field observation, with publication and check dates."""
 
@@ -1156,6 +1185,21 @@ class BondFact(Base):
     source: Mapped[str] = mapped_column(String(512), nullable=False)
     published_on: Mapped[date | None] = mapped_column(Date)
     checked_on: Mapped[date] = mapped_column(Date, nullable=False)
+
+
+class PayoutAccountScope(Base):
+    """Settings before the first later edit, not evidence of historic return membership."""
+
+    __tablename__ = "payout_account_scopes"
+
+    reporting_month_id: Mapped[int] = mapped_column(
+        ForeignKey("reporting_months.id", ondelete="CASCADE"), primary_key=True
+    )
+    account_id: Mapped[int] = mapped_column(
+        ForeignKey("accounts.id", ondelete="CASCADE"), primary_key=True
+    )
+    include_in_capital: Mapped[bool] = mapped_column(nullable=False)
+    include_in_returns: Mapped[bool] = mapped_column(nullable=False)
 
 
 class AccountPerformanceScopeMembership(Base):
@@ -2104,6 +2148,12 @@ class IncomeEntry(Base):
         CheckConstraint("gross_amount_kopecks >= 0", name="ck_income_entries_gross_nonnegative"),
         CheckConstraint("tax_amount_kopecks >= 0", name="ck_income_entries_tax_nonnegative"),
         CheckConstraint("net_amount_kopecks >= 0", name="ck_income_entries_net_nonnegative"),
+        CheckConstraint(
+            "(gross_amount_kopecks IS NOT NULL AND tax_amount_kopecks IS NOT NULL) OR "
+            "(income_type IN ('salary', 'bonus') AND gross_amount_kopecks IS NULL AND "
+            "tax_amount_kopecks IS NULL AND net_amount_kopecks > 0)",
+            name="ck_income_entries_components",
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -2115,8 +2165,8 @@ class IncomeEntry(Base):
     )
     income_type: Mapped[str] = mapped_column(String(16), nullable=False)
     name: Mapped[str] = mapped_column(String(128), nullable=False)
-    gross_amount_kopecks: Mapped[int] = mapped_column(BigInteger, nullable=False)
-    tax_amount_kopecks: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    gross_amount_kopecks: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    tax_amount_kopecks: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     net_amount_kopecks: Mapped[int] = mapped_column(BigInteger, nullable=False)
     received_at: Mapped[date | None] = mapped_column(Date, nullable=True)
     is_recurring: Mapped[bool] = mapped_column(

@@ -347,12 +347,22 @@ export function PayoutCalendar({
   const columns = periods.map((row) => {
     const title = formatMonth(row.year, row.month);
     const entry = calendarByKey.get(keyOf(row));
-    const deposit = "deposit_interest" in row ? row.deposit_interest : null;
+    const monthEvidence = ladder?.forecast?.months.find((bucket) => bucket.month === keyOf(row));
+    const deposit =
+      "deposit_interest" in row && monthEvidence?.deposit_estimate !== null
+        ? row.deposit_interest
+        : null;
     const evidence = payoutEvidence(
       entry?.items ?? [],
       entry?.actual_attribution_coverage === "unknown" || incompleteMonth(ladder, keyOf(row)),
     );
-    const paid = evidence.income ? entry?.passive_net : null;
+    const paid = monthEvidence
+      ? monthEvidence.dated_income === null
+        ? null
+        : { amount: monthEvidence.dated_income, currency: "RUB" }
+      : evidence.income
+        ? entry?.passive_net
+        : null;
     return {
       key: keyOf(row),
       label: title,
@@ -371,11 +381,12 @@ export function PayoutCalendar({
       ),
     };
   });
-  const deposits = !hasSnapshots
-    ? undefined
-    : short
-      ? window?.deposit_interest_estimate && [window.deposit_interest_estimate]
-      : ladder?.months.map((row) => row.deposit_interest);
+  const deposits =
+    !hasSnapshots || (!short && ladder?.forecast?.totals.deposit_estimate === null)
+      ? undefined
+      : short
+        ? window?.deposit_interest_estimate && [window.deposit_interest_estimate]
+        : ladder?.months.map((row) => row.deposit_interest);
   const datedIncome = window
     ? [window.passive_income]
     : broader
@@ -391,6 +402,10 @@ export function PayoutCalendar({
         !!info?.incomplete ||
           calendar.some((entry) => entry.actual_attribution_coverage === "unknown"),
       );
+  if (info?.annual) {
+    evidence.income = info.annual.totals.dated_income !== null;
+    evidence.principal = info.annual.totals.principal !== null;
+  }
   const selectedIncome = short
     ? evidence.income
     : payoutEvidence(dated, partial || !!(selected && incompleteMonth(ladder, keyOf(selected))))
@@ -410,7 +425,11 @@ export function PayoutCalendar({
           <div>
             <dt>{short || broader ? "Доход по датам" : "Прогноз дохода · купоны и дивиденды"}</dt>
             <dd title={evidence.income ? calendarTotal(datedIncome) : undefined}>
-              {evidence.income ? `≈ ${calendarTotal(datedIncome, true)}` : "—"}
+              {info?.annual?.status === "confirmed_empty"
+                ? "0 ₽"
+                : evidence.income
+                  ? `≈ ${calendarTotal(datedIncome, true)}`
+                  : "—"}
             </dd>
           </div>
         )}

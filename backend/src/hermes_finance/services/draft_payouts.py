@@ -246,6 +246,9 @@ def _is_refreshable(session, month, current):
 
 
 def _position_items(session, month, *, current):
+    from hermes_finance.services.payout_scope import excluded_accounts
+
+    excluded = excluded_accounts(session, month.snapshot_date, month.id)
     month_id = month.id
     receipts = [
         r
@@ -255,7 +258,7 @@ def _position_items(session, month, *, current):
     refreshable = _is_refreshable(session, month, current)
     items = []
     for position in broker_months._rows(session, PositionSnapshot):
-        if position.reporting_month_id != month_id:
+        if position.reporting_month_id != month_id or position.account_id in excluded:
             continue
         # Manual/copied positions never become statement-backed through this CTA.
         if position.price_source != NATIVE_SOURCE:
@@ -329,6 +332,9 @@ def _context(session, month_id, *, current=False, version="v1"):
             .join(PositionSnapshot, PositionSnapshot.id == CurrentPayoutForecast.position_id)
             .where(
                 PositionSnapshot.reporting_month_id == month_id,
+                PositionSnapshot.id.in_(
+                    [i["position_snapshot_id"] for i in items if i["eligible"]]
+                ),
                 CurrentPayoutForecast.forecast_version == version,
             )
             .order_by(CurrentPayoutForecast.checked_at.desc())
@@ -674,7 +680,7 @@ def _refresh_position(
     return "updated", sorted(reasons), [i.payout_id for i in result.items]
 
 
-def current_provider_rows(session, month_id, version):
+def current_observations(session, month_id, version):
     """Project current cache rows into C9 without exposing them to settlement."""
     if latest_closed_id(session) != month_id:
         return []
@@ -710,10 +716,14 @@ def current_provider_rows(session, month_id, version):
             ),
         )
     )
+    return [row for row in saved_rows if row[1].id in eligible]
+
+
+def current_provider_rows(session, month_id, version):
     rows = []
-    for saved, position, account_name, instrument_name in saved_rows:
-        if position.id not in eligible:
-            continue
+    for saved, position, account_name, instrument_name in current_observations(
+        session, month_id, version
+    ):
         for key, event in json.loads(saved.events_json).items():
             payout = AppliedProviderPayout(
                 # Disjoint from persisted historical payout IDs and JS-safe.

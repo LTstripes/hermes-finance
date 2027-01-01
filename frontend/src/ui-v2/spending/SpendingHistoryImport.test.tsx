@@ -373,6 +373,140 @@ it("sends a Sber PDF through the monthly form and previews controls without chan
   expect(screen.getByText(/Доходы в отчёте за месяц не изменятся/)).toBeVisible();
 });
 
+it("requires separate consent for an isolated Sber closing mismatch and resets on recheck", async () => {
+  const rub = (amount: string) => ({ amount, currency: "RUB" });
+  let applied: unknown;
+  setup(
+    async (route, body) => {
+      if (route.endsWith("/apply")) applied = JSON.parse(String(body));
+      return Response.error();
+    },
+    () => ({
+      revision: "current",
+      coverage: { full: false },
+      sets: [
+        {
+          kind: "statement",
+          label: "Сбер ··0000",
+          removed_items: [],
+          removed: 0,
+          added: 3,
+          control: {
+            opening: rub("100.00"),
+            credits: rub("1000.00"),
+            debits: rub("75.40"),
+            closing: rub("1024.60"),
+          },
+          closing_mismatch: {
+            bank: rub("1030.00"),
+            ledger: rub("1024.60"),
+            difference: rub("-5.40"),
+            page: 1,
+            operation: 1,
+          },
+        },
+      ],
+      blocking: { needs_partial_confirmation: true, needs_removal_confirmation: false },
+    }),
+  );
+  await userEvent.upload(
+    screen.getByLabelText("Выписка Альфа-Банка (CSV) или Сбера (PDF)"),
+    new File(["%PDF-synthetic"], "synthetic.pdf", { type: "application/pdf" }),
+  );
+  fireEvent.click(button("Проверить"));
+  await screen.findByText(/Конечный остаток в шапке/);
+  expect(screen.getByText(/По строкам всего документа/)).toHaveTextContent("5,40");
+  const approval = () => screen.getByRole("checkbox", { name: /Принимаю проверенные операции/ });
+  expect(button("Применить")).toBeDisabled();
+  fireEvent.click(approval());
+  expect(button("Применить")).toBeEnabled();
+  fireEvent.click(button("Проверить"));
+  await waitFor(() => expect(button("Проверить")).toBeEnabled());
+  expect(approval()).not.toBeChecked();
+  fireEvent.click(approval());
+  fireEvent.click(button("Применить"));
+  await waitFor(() =>
+    expect(applied).toMatchObject({ confirm_partial: true, revision: "current" }),
+  );
+});
+
+it("changes only selected holds, sends latest revision, and rereads after a lost result", async () => {
+  const items = ["Трамвай", "Маркет"].map((description, i) => ({
+    id: i + 1,
+    source: "alfa_csv",
+    operation_date: "2021-01-20",
+    description,
+    amount_kopecks: 10000,
+    currency: "RUR",
+    fingerprint: "same",
+    ordinal: i + 1,
+  }));
+  let current = items.map(() => null as string | null);
+  const draft = () => ({
+    month: jan,
+    preview_id: "synthetic",
+    revision: JSON.stringify(current),
+    applicable: true,
+    exceptions: [],
+    file_errors: [],
+    sets: [{ kind: "statement", label: "Альфа", removed_items: [], removed: 0 }],
+    coverage: { full: true },
+    out_of_month: { count: 0 },
+    entry_links: [],
+    technical: { count: 0 },
+    processing: { count: 2 },
+    pending_items: items.map((row, i) => ({ ...row, pending_decision: current[i] })),
+    blocking: { needs_removal_confirmation: false },
+  });
+  let writes = 0;
+  const bodies: unknown[] = [];
+  const { select, requests } = setup(async (route, body) => {
+    if (route.endsWith("/decisions")) {
+      const answer = JSON.parse(String(body));
+      bodies.push(answer);
+      current = current.map(
+        (value, i) =>
+          answer.pending.find((item: { ordinal: number }) => item.ordinal === i + 1)?.action ??
+          value,
+      );
+      return Response.json(draft());
+    }
+    if (route.endsWith("/apply")) {
+      writes++;
+      bodies.push(JSON.parse(String(body)));
+      throw new Error("response lost");
+    }
+    if (route.endsWith("/result")) return Response.json(receipt);
+    return Response.error();
+  }, draft);
+  select("first.csv");
+  await screen.findByText(/Платежи в обработке · 2/);
+  expect(button("Принять в расходы")).toBeDisabled();
+  fireEvent.click(screen.getByRole("checkbox", { name: /Трамвай/ }));
+  fireEvent.click(button("Исключить"));
+  await screen.findByText("Исключён");
+  expect(bodies[0]).toEqual({
+    revision: "[null,null]",
+    pending: [{ action: "exclude", ordinal: 1, fingerprint: "same" }],
+  });
+  fireEvent.click(screen.getByRole("checkbox", { name: /Выбрать все платежи/ }));
+  fireEvent.click(button("Принять в расходы"));
+  await waitFor(() => expect(screen.getAllByText("Принят")).toHaveLength(2));
+  expect(bodies[1]).toEqual({
+    revision: JSON.stringify(["exclude", null]),
+    pending: [
+      { action: "accept", ordinal: 1, fingerprint: "same" },
+      { action: "accept", ordinal: 2, fingerprint: "same" },
+    ],
+  });
+  fireEvent.click(button("Применить"));
+  await screen.findByText("Проверить сохранение ещё раз");
+  expect(bodies[2]).toMatchObject({ revision: JSON.stringify(["accept", "accept"]) });
+  fireEvent.click(button("Проверить сохранение ещё раз"));
+  await waitFor(() => expect(requests).toContain("GET preview/synthetic/result"));
+  expect(writes).toBe(1);
+});
+
 it.each([
   ["sber_format", "Не удалось прочитать выписку Сбера"],
   ["sber_balance", "Суммы в выписке Сбера не сходятся"],

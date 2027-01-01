@@ -1,13 +1,13 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router";
+import { formatApiError } from "../api/client";
 import {
   type CapitalReconciliation,
   type CloseExpenses,
-  type ExpenseBasis,
   closeExpenses,
+  type ExpenseBasis,
 } from "../api/diaryClose";
-import { formatApiError } from "../api/client";
 import { Button, Table, Td, Th } from "../components/ui";
 import { formatDate, formatMoney, formatMoneyDelta } from "../lib/format";
 import { PRICE_CARRY_LABELS } from "../lib/labels";
@@ -206,6 +206,9 @@ function Details({ data: d }: { data: CloseExpenses }) {
         {d.partial ? " · возможны пропуски в датах" : ""} · возвраты {amount(d.returns_kopecks)} ·
         исключено операций {d.excluded_count} · возможных повторов {d.duplicate_count} · на проверке{" "}
         {d.exception_count} · в обработке {d.pending_count} на {amount(d.pending_kopecks)}.
+        {Boolean(d.accepted_pending_count) && (
+          <> Включено по твоему решению · {d.accepted_pending_count}.</>
+        )}
       </p>
       {d.statement_coverage?.map((item) => (
         <p key={`${item.label}-${JSON.stringify(item.periods)}`}>
@@ -215,7 +218,11 @@ function Details({ data: d }: { data: CloseExpenses }) {
                 .map((period) => `${formatDate(period.from)} – ${formatDate(period.to)}`)
                 .join(", ")
             : "даты не подтверждены"}
-          {item.full ? " · полный месяц" : " · неполная выписка"}
+          {item.full
+            ? " · полный месяц"
+            : item.closing_unverified
+              ? " · частично, расхождение с шапкой"
+              : " · неполная выписка"}
         </p>
       ))}
       {d.status === "needs_review" && (
@@ -225,7 +232,9 @@ function Details({ data: d }: { data: CloseExpenses }) {
         </p>
       )}
       {d.status === "pending" && (
-        <p>Сумма предварительная. Обнови выписку после проведения платежей.</p>
+        <p>
+          Сумма предварительная. Проверь платежи в обработке или обнови выписку после проведения.
+        </p>
       )}
       {d.expense_delta_kopecks !== null && (
         <p>
@@ -381,6 +390,9 @@ export function DiaryClose({
         )}
         {journal && d.status !== "missing" && (
           <Link to={`${monthPath(period)}#spending-operations`}>Платежи и связи</Link>
+        )}
+        {journal && d.pending_count > 0 && (
+          <Link to={importPath(period, true)}>Проверить платежи в обработке</Link>
         )}
       </div>
       {notice && <p role="status">{notice}</p>}

@@ -55,16 +55,23 @@ def _receipt(diary: dict) -> dict:
         ],
         operations=[
             {
-                k: item[k]
-                for k in (
-                    "id",
-                    "fingerprint",
-                    "ordinal",
-                    "transaction_date",
-                    "included",
-                    "effective_action",
-                    "effective_reason",
-                )
+                **{
+                    k: item[k]
+                    for k in (
+                        "id",
+                        "fingerprint",
+                        "ordinal",
+                        "transaction_date",
+                        "included",
+                        "effective_action",
+                        "effective_reason",
+                    )
+                },
+                **(
+                    {"pending_decision": item["pending_decision"], "bank_status": item["status"]}
+                    if item.get("pending_decision")
+                    else {}
+                ),
             }
             for item in diary["operations"]
         ],
@@ -131,7 +138,7 @@ def _compare(diary: dict, saved: dict | None, manual: list[ExpenseEntry]) -> dic
         status = "missing"
     elif diary["unresolved"] or total is None:
         status = "needs_review"
-    elif diary["processing_count"]:
+    elif diary["processing_count"] > diary["accepted_pending_count"]:
         status = "pending"
     else:
         status = "available"
@@ -228,6 +235,7 @@ def _preview(session: Session, month: ReportingMonth) -> tuple[dict, dict]:
         returns_kopecks=diary["returns_kopecks"],
         pending_kopecks=diary["pending_kopecks"],
         pending_count=diary["processing_count"],
+        accepted_pending_count=diary["accepted_pending_count"],
         linked_count=sum(link["confirmed"] for link in diary["links"]),
         excluded_count=sum(not op["included"] for op in diary["operations"]),
         duplicate_count=len(diary["month_link_candidates"])
@@ -279,7 +287,7 @@ def approve(session: Session, month_id: int, basis: str, token: str) -> dict:
         row.receipt_json = json.dumps(receipt, ensure_ascii=False, default=str)
     else:
         raise ValueError(
-            "Для выбора дневника нужен итог без спорных операций и платежей в обработке."
+            "Для выбора дневника разбери спорные операции и прими решение по платежам в обработке."
         )
     session.flush()
     return dict(

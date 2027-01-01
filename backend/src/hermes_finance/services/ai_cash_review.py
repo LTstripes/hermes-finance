@@ -48,6 +48,34 @@ def _possible_reward(row):
     )
 
 
+def _alfa_payroll(row):
+    """Only explicit payroll labels, never infer a payment from its amount."""
+    category = row["category"].strip().casefold()
+    kinds = {
+        "заработная плата": "salary",
+        "зарплата": "salary",
+        "аванс по заработной плате": "advance",
+        "отпускные": "vacation",
+        "премия": "bonus",
+        "годовая премия": "annual_bonus",
+    }
+    if category not in kinds:
+        return None
+    try:
+        raw = json.loads(row.get("raw_json") or "{}")
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    if any(
+        _REFUND.search(text) or "перевод" in text.casefold()
+        for text in (row.get("description"), raw.get("comment"), raw.get("merchant"))
+        if isinstance(text, str)
+    ):
+        return None
+    return kinds[category]
+
+
 def bank_receipts(rows, operations=()):
     """Fixed enum, dates and sums only. Exclude refunds, pending and reused rows."""
     # Statement amounts and bank categories come from the original row,
@@ -72,9 +100,11 @@ def bank_receipts(rows, operations=()):
             and row.get("decision") in (None, "not_spending")
             and row.get("kind") not in ("transfer", "refund", "duplicate")
             and row.get("reason") != "transfer_decision"
-            and _possible_reward(row)
         ):
-            result.append(_credit("reward_candidate", row))
+            if _possible_reward(row):
+                result.append(_credit("reward_candidate", row))
+            elif kind := _alfa_payroll(row):
+                result.append(_credit(kind, row))
     return sorted(
         result,
         key=lambda v: (v["posting_date"] or v["operation_date"] or "", v["kind"], v["amount"]),

@@ -27,6 +27,20 @@ SEMANTIC_MODULES = (
     "services/capital_gold.py",
     "services/ai_statement_cash.py",
     "services/ai_review_overview.py",
+    "services/overview_limits.py",
+    "services/portfolio_evidence.py",
+    "services/portfolio_statements.py",
+    "services/portfolio_valuations.py",
+    "services/budget_evidence.py",
+    "services/budget_income.py",
+    "services/budget_periods.py",
+    "services/payout_scope.py",
+    "services/forecast_schedule.py",
+    "services/forecast_evidence.py",
+    "services/forecast_deposits.py",
+    "services/cash_flow_ladder.py",
+    "services/forecast_passive_income.py",
+    "services/payout_calendar.py",
     "services/investment_reconciliation.py",
     "services/investment_projections.py",
     "services/investment_result_positions.py",
@@ -58,6 +72,8 @@ SEMANTIC_MODULES = (
     "services/closed_statement_result.py",
     "services/statement_daily_twrr.py",
     "services/statement_exact.py",
+    "services/statement_review.py",
+    "services/statement_settlement.py",
     "services/statement_endpoints.py",
     "services/statement_payout_coverage.py",
     "domain/daily_twrr.py",
@@ -213,9 +229,13 @@ SEMANTIC_MODULES = (
 # fact preserves external Money totals without changing custody or S1 facts.
 # A partial investment report must keep the position blocker on period totals.
 # V42 requires a new investment review for newly matched nine-month tax notes.
+# V43 extends bounded XIRR certification and preserves V42 evidence on read.
+# The calendar and R08 independently verify their valuation perimeters. The
+# local statement assertion grants no new authority to write financial facts.
+# V44 adds dated payout scope, forecast coverage and position evidence.
 SEMANTICS_PIN = (
-    "source_investment_semantics_v42",
-    "220d7cbda8093a6e51a4a039f8b00153043cc757ffd86e03f5e1647aaa1a224f",
+    "source_investment_semantics_v44",
+    "03da5ba31c3e1128d52f0f109d1dd258d111e4d621ba7ea0a9db729d59a4fae6",
 )
 
 

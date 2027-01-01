@@ -48,9 +48,6 @@ from hermes_finance.services.total_income import total_income
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCHEMA_PATH = REPO_ROOT / "docs" / "schemas" / "ai_analysis_bundle.schema.json"
-FINANCIAL_REVIEW_SCHEMA_PATH = (
-    REPO_ROOT / "docs" / "schemas" / "ai_financial_review.v3_28.schema.json"
-)
 PORTFOLIO_REVIEW_SCHEMA_PATH = (
     REPO_ROOT / "docs" / "schemas" / "portfolio_review_package.schema.json"
 )
@@ -184,7 +181,9 @@ def _validator() -> Draft202012Validator:
 
 
 def _financial_review_validator() -> Draft202012Validator:
-    schema = json.loads(FINANCIAL_REVIEW_SCHEMA_PATH.read_text(encoding="utf-8"))
+    from hermes_finance.services.ai_financial_review import _schema
+
+    schema = _schema()
     return Draft202012Validator(schema, format_checker=FormatChecker())
 
 
@@ -545,14 +544,48 @@ def _seed_issue_285_august_fixture(client: TestClient) -> int:
     return month_ids[8]
 
 
-def _export(client: TestClient, *, media: str = "json", path: str | None = None):
-    target = path or (
-        "/api/export/ai-analysis-bundle/markdown"
-        if media == "markdown"
-        else "/api/export/ai-analysis-bundle"
-    )
-    params: dict[str, str] = {"generated_at": GENERATED_AT}
-    return client.post(target, params=params)
+def as_saved_review(current):
+    from copy import deepcopy
+
+    saved = deepcopy(current)
+    for key in ("budget_evidence", "forecast_evidence", "portfolio_evidence", "income_summary"):
+        del saved[key]
+    del saved["sections"]["debts_and_real_estate"]["data"]["mortgage_coverage_gap"]
+    data = saved["sections"]["budget_and_saving"]["data"]
+    for row in (
+        data["actual_expenses"]
+        + data["planned_budget"]["lines"]
+        + data["planned_budget"]["plan_vs_actual"]
+    ):
+        row.pop("category_ref", None)
+    clean = saved["sections"]["clean_returns"]["data"]
+    for row in clean.get("gold_snapshots", []) + clean.get("gold", []):
+        row.pop("portfolio_account_ref", None)
+        row.pop("portfolio_instrument_ref", None)
+
+    def restore_counts(obj):
+        if isinstance(obj, list):
+            for x in obj:
+                restore_counts(x)
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                if k.endswith("_kopecks") and type(v) is str:
+                    obj[k] = int(v)
+                elif k in {"diary_sources", "report_sources", "asset_class_changes_kopecks"} and v:
+                    obj[k] = {name: int(value) for name, value in v.items()}
+                else:
+                    restore_counts(v)
+
+    for key in ("expense_reconciliation", "savings", "tax_year_review"):
+        restore_counts(saved[key])
+    return saved
+
+
+def _export(client: TestClient) -> dict:
+    with client.app.state.database.session_factory() as session:
+        return bundle_service.assemble_ai_analysis_bundle(
+            session, generated_at=datetime.fromisoformat(GENERATED_AT)
+        )
 
 
 def test_bundle_export_is_schema_valid_full_history_and_read_only(
@@ -665,13 +698,7 @@ def test_bundle_export_is_schema_valid_full_history_and_read_only(
         socket.create_connection(("example.com", 443), timeout=1)
 
     with _forbid_sql_writes(database.engine):
-        response = _export(client)
-    assert response.status_code == 200, response.text
-    assert (
-        "hermes-ai-analysis-bundle-2026-04-30-v1.5.0.json"
-        in response.headers["content-disposition"]
-    )
-    payload = json.loads(response.content.decode("utf-8"))
+        payload = _export(client)
     _validator().validate(payload)
 
     periods = [
@@ -737,8 +764,7 @@ def test_bundle_export_is_schema_valid_full_history_and_read_only(
     assert not any(isinstance(value, float) for value in _walk(payload))
     assert _table_counts(database) == before
 
-    again = _export(client)
-    assert again.content == response.content
+    assert bundle_service.canonical_json(_export(client)) == bundle_service.canonical_json(payload)
 
 
 def test_latest_closed_selection_refreshes_after_close_in_same_process(
@@ -747,7 +773,7 @@ def test_latest_closed_selection_refreshes_after_close_in_same_process(
     client, _database = app_context
     _seed_history(client)
 
-    before = _export(client).json()
+    before = _export(client)
     assert before["current_portfolio"]["reporting_period"] == {"year": 2026, "month": 4}
     assert before["current_portfolio"]["selection_reason"] == "latest_closed"
     review_before = client.get(
@@ -761,7 +787,7 @@ def test_latest_closed_selection_refreshes_after_close_in_same_process(
     july = _create_month(client, 2026, 7)
     august = _create_month(client, 2026, 8)
 
-    after = _export(client).json()
+    after = _export(client)
     assert after["current_portfolio"]["reporting_period"] == {"year": 2026, "month": 6}
     assert after["current_portfolio"]["selection_reason"] == "latest_closed"
     assert after["current_portfolio"]["reporting_status"] == "closed"
@@ -789,7 +815,7 @@ def test_latest_closed_selection_refreshes_after_close_in_same_process(
 
     _close(client, august)
 
-    final = _export(client).json()
+    final = _export(client)
     assert final["current_portfolio"]["reporting_period"] == {"year": 2026, "month": 8}
     assert final["current_portfolio"]["selection_reason"] == "latest_closed"
     review_final = client.get(
@@ -828,9 +854,7 @@ def test_future_dated_valuation_is_unavailable_in_period_aggregates(
         session.commit()
     _close(client, seed["draft"])
 
-    bundle_response = _export(client)
-    assert bundle_response.status_code == 200, bundle_response.text
-    bundle = bundle_response.json()
+    bundle = _export(client)
     _validator().validate(bundle)
 
     current = bundle["current_portfolio"]
@@ -972,9 +996,7 @@ def test_excluded_debt_does_not_make_missing_portfolio_snapshot_available(
     }
     assert owner_point["portfolio_source_coverage"] == expected_coverage
 
-    bundle_response = _export(client)
-    assert bundle_response.status_code == 200, bundle_response.text
-    bundle = bundle_response.json()
+    bundle = _export(client)
     _validator().validate(bundle)
     mortgage = bundle["debts_and_real_estate"]["mortgage_coverage"]
     assert mortgage["availability"] == "unavailable" and mortgage["value_pct"] is None
@@ -1009,7 +1031,7 @@ def test_future_dated_valuation_on_excluded_account_does_not_degrade_capital_or_
         session.commit()
     _close(client, seed["draft"])
 
-    bundle = _export(client).json()
+    bundle = _export(client)
     _validator().validate(bundle)
     position_data = bundle["current_portfolio"]["positions"][0]
     assert position_data["market_value"]["availability"] == "unavailable"
@@ -1038,9 +1060,7 @@ def test_issue_285_august_fixture_preserves_data_quality_semantics(
     client, _database = app_context
     _seed_issue_285_august_fixture(client)
 
-    response = _export(client)
-    assert response.status_code == 200, response.text
-    payload = json.loads(response.content.decode("utf-8"))
+    payload = _export(client)
     _validator().validate(payload)
 
     january = next(
@@ -1178,9 +1198,7 @@ def test_cash_snapshot_detection_is_account_specific(
         )
     _close(client, month_id)
 
-    response = _export(client)
-    assert response.status_code == 200, response.text
-    payload = response.json()
+    payload = _export(client)
     _validator().validate(payload)
 
     account_refs = {item["name"]: item["ref"] for item in payload["current_portfolio"]["accounts"]}
@@ -1247,7 +1265,7 @@ def test_historical_missing_account_keeps_capital_domain_partial_after_current_i
             )
         _close(client, month_id)
 
-    payload = _export(client).json()
+    payload = _export(client)
     _validator().validate(payload)
     first, selected = payload["reporting_history"]
     assert first["coverage"]["reason_codes"] == ["active_account_snapshot_missing"]
@@ -1333,7 +1351,7 @@ def test_two_account_snapshot_gap_propagates_across_review_goal_and_allocation(
     _close(client, month_id)
 
     before = _table_counts(database)
-    bundle = _export(client).json()
+    bundle = _export(client)
     _validator().validate(bundle)
     point = bundle["reporting_history"][0]
     subtotal = "100.00"
@@ -1500,33 +1518,11 @@ def test_two_account_snapshot_gap_propagates_across_review_goal_and_allocation(
     assert _table_counts(database) == before
 
 
-def test_bundle_export_markdown_uses_same_dto_and_triggers_no_network(
-    app_context: tuple[TestClient, Database],
-) -> None:
-    client, database = app_context
-    _seed_history(client)
-    before = _table_counts(database)
-    install_network_guard()
-    with pytest.raises(AssertionError, match=NETWORK_FORBIDDEN):
-        socket.create_connection(("example.com", 443), timeout=1)
-    response = _export(client, media="markdown")
-    assert response.status_code == 200, response.text
-    assert "text/markdown" in response.headers["content-type"]
-    assert (
-        "hermes-ai-analysis-bundle-2026-04-30-v1.5.0.md" in response.headers["content-disposition"]
-    )
-    body = response.content.decode("utf-8")
-    assert body.startswith("# Finance AI Analysis Bundle 1.5.0")
-    assert "generation_mode: read_only" in body
-    assert "Canonical machine-readable artifact" in body
-    assert _table_counts(database) == before
-
-
 def test_bundle_export_without_months_is_not_found(
     app_context: tuple[TestClient, Database],
 ) -> None:
     client, _database = app_context
-    response = client.post("/api/export/ai-analysis-bundle")
+    response = client.get("/api/export/ai-financial-review/json")
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "not_found"
 
@@ -1579,11 +1575,9 @@ def test_income_summary_uses_one_t1_read_and_preserves_saved_salary_and_bonus(
     monkeypatch.setattr(bundle_service, "total_income", counted)
     before = _table_counts(database)
     with _forbid_sql_writes(database.engine):
-        response = _export(client)
-    assert response.status_code == 200, response.text
+        payload = _export(client)
     assert calls == [True]
     assert _table_counts(database) == before
-    payload = response.json()
     summary = payload["income_summary"]
     assert summary["latest_closed_period"] == {"year": 2031, "month": 6}
     assert summary["configured_start_month"] == "2031-04"
@@ -1631,16 +1625,6 @@ def test_income_summary_uses_one_t1_read_and_preserves_saved_salary_and_bonus(
     assert history[-1]["kpis"]["salary_is_estimate"] is False
     assert history[-1]["kpis"]["bonus_net"]["value"] == _money("960.00")
     assert history[-1]["kpis"]["bonus_net"]["reason_codes"] == ["draft_value"]
-    markdown = bundle_service.render_bundle_markdown(payload)
-    for text in (
-        "## Income summary",
-        "13351.33",
-        "salary_estimate_months: 2031-01",
-        "passive_missing_months: 2031-01",
-        "| 2031-07 | draft | false | 960.00 |",
-        "other_net (window other_sum)",
-    ):
-        assert text in markdown
 
 
 def test_income_summary_with_only_draft_has_no_known_closed_income(
@@ -1649,9 +1633,7 @@ def test_income_summary_with_only_draft_has_no_known_closed_income(
     client, database = app_context
     _create_month(client, 2031, 1)
     with _forbid_sql_writes(database.engine):
-        response = _export(client)
-    assert response.status_code == 200, response.text
-    summary = response.json()["income_summary"]
+        summary = _export(client)["income_summary"]
     assert summary["latest_closed_period"] is None
     assert summary["components"]["salary_estimate_months"] == []
     for window in summary["windows"].values():
@@ -1681,9 +1663,7 @@ def test_bundle_export_uses_latest_available_when_no_closed_month(
             },
         )
     )
-    response = _export(client)
-    assert response.status_code == 200, response.text
-    payload = json.loads(response.content.decode("utf-8"))
+    payload = _export(client)
     _validator().validate(payload)
     assert payload["current_portfolio"]["selection_reason"] == "latest_available"
     assert payload["current_portfolio"]["reporting_status"] == "draft"
@@ -1708,7 +1688,7 @@ def test_bundle_schema_validation_failure_is_http_500_without_payload_or_mutatio
     monkeypatch.setattr(bundle_service, "validate_bundle", _fail_closed)
     failing_client = TestClient(client.app, raise_server_exceptions=False)
     with _forbid_sql_writes(database.engine):
-        response = _export(failing_client)
+        response = failing_client.get("/api/export/ai-financial-review/json")
     assert response.status_code == 500
     disposition = response.headers.get("content-disposition", "")
     assert "attachment" not in disposition.lower()
@@ -1876,7 +1856,7 @@ def test_ai_financial_review_route_is_schema_valid_and_read_only(
         )
         session.commit()
     before = _table_counts(database)
-    baseline_bundle = _export(client).content
+    baseline_bundle = bundle_service.canonical_json(_export(client))
     baseline_package = _assemble_package(client)
 
     install_network_guard()
@@ -1896,7 +1876,7 @@ def test_ai_financial_review_route_is_schema_valid_and_read_only(
     payload = json.loads(response.content.decode("utf-8"))
     _financial_review_validator().validate(payload)
     assert payload["schema_name"] == "hermes.finance.ai_financial_review"
-    assert payload["schema_version"] == "3.28.0"
+    assert payload["schema_version"] == "3.32.0"
     assert response.headers["content-type"] == "application/json; charset=utf-8"
     assert payload["metadata"]["generation_mode"] == "read_only"
     assert payload["metadata"]["source_contracts"] == [
@@ -2073,7 +2053,7 @@ def test_ai_financial_review_route_is_schema_valid_and_read_only(
         'attachment; filename="hermes-ai-financial-review-2026-04-30.json"'
     )
 
-    after_bundle = _export(client).content
+    after_bundle = bundle_service.canonical_json(_export(client))
     after_package = _assemble_package(client)
     assert after_bundle == baseline_bundle
     assert after_package == baseline_package
@@ -2164,10 +2144,9 @@ def test_ai_financial_review_exports_previous_event_values(
     assert event["data"] == {"kind": "CPN", "status": "EXECUTED", **current}
     assert event["previous_changed_content"] == {"status": None, **old, **nullable}
     assert saved == original
-    comparison_schema = FINANCIAL_REVIEW_SCHEMA_PATH.with_name(
-        "ai_financial_review.v3_29.schema.json"
-    )
-    definitions = json.loads(comparison_schema.read_text(encoding="utf-8"))["$defs"]
+    from hermes_finance.services.ai_financial_review import _schema
+
+    definitions = _schema("3.33.0")["$defs"]
     Draft202012Validator(
         {"$defs": definitions, "$ref": "#/$defs/instrument_reference_section"},
         format_checker=FormatChecker(),
@@ -2650,9 +2629,7 @@ def test_ai_cash_identity_survives_bundle_package_and_review_with_linked_pair(
     )
     _close(client, month_id)
 
-    bundle_response = _export(client)
-    assert bundle_response.status_code == 200, bundle_response.text
-    bundle = bundle_response.json()
+    bundle = _export(client)
     _validator().validate(bundle)
     bundle_portfolio = bundle["current_portfolio"]
     bundle_account_refs = {item["name"]: item["ref"] for item in bundle_portfolio["accounts"]}
@@ -2806,9 +2783,7 @@ def test_iis_complete_and_partial_metadata_are_both_present(
     client, _database = app_context
     _seed_iis_complete_and_partial(client)
 
-    response = _export(client)
-    assert response.status_code == 200, response.text
-    payload = json.loads(response.content.decode("utf-8"))
+    payload = _export(client)
     _validator().validate(payload)
 
     iis = payload["iis_and_tax"]
@@ -2891,9 +2866,7 @@ def test_selected_month_salary_tax_is_consistent_when_nets_match(
     client, _database = app_context
     _seed_salary_month(client, close_january=True, net="87000.00")
 
-    response = _export(client)
-    assert response.status_code == 200, response.text
-    payload = json.loads(response.content.decode("utf-8"))
+    payload = _export(client)
     _validator().validate(payload)
 
     context = payload["iis_and_tax"]["salary_tax_context"]
@@ -2931,9 +2904,7 @@ def test_selected_month_salary_tax_is_unavailable_when_history_incomplete(
         client, close_january=close_january, known_zero_january=False, net="86000.00"
     )
 
-    response = _export(client)
-    assert response.status_code == 200, response.text
-    payload = json.loads(response.content.decode("utf-8"))
+    payload = _export(client)
     _validator().validate(payload)
 
     context = payload["iis_and_tax"]["salary_tax_context"]
@@ -2969,7 +2940,7 @@ def test_capital_goal_source_metric_path_translates_to_historical_dynamics(
     )
     assert goal_response.status_code == 201, goal_response.text
 
-    bundle = _export(client).json()
+    bundle = _export(client)
     bundle_goal = next(item for item in bundle["goals"] if item["goal_type"] == "capital")
     assert bundle_goal["source_metric_path"] == "reporting_history[].kpis.liquid_capital_net"
 
@@ -3053,7 +3024,7 @@ def test_statement_top_ups_count_effective_funding_once(app_context):
             expected = rows[0].known_top_ups.to_api()
             assert Decimal(expected) > 0
 
-        compact = _ok(client.post("/api/export/ai-analysis-bundle"), status=200)
+        compact = _export(client)
         full = _ok(client.get("/api/export/ai-financial-review/json"), status=200)
         validate_ai_financial_review(full)
         assert full["statement_top_ups"] == compact["statement_top_ups"]
@@ -3068,9 +3039,6 @@ def test_statement_top_ups_count_effective_funding_once(app_context):
         assert item["known_top_ups"]["value"] == _money(expected)
         assert item["known_top_ups"]["availability"] == "available"
         assert item["known_top_ups"]["precision"] == "exact"
-        markdown = client.post("/api/export/ai-analysis-bundle/markdown")
-        assert markdown.status_code == 200, markdown.text
-        assert f"| {item['account_ref']} | 2030-01 | {expected} |" in markdown.text
 
         assert item["account_ref"] in {
             row["ref"] for row in compact["current_portfolio"]["accounts"]
@@ -3091,7 +3059,7 @@ def test_statement_top_ups_count_effective_funding_once(app_context):
             rows = statement_top_up_totals(session)
             assert rows[0].known_top_ups is None
             assert rows[0].excluded_event_count == 1
-        refreshed = _ok(client.post("/api/export/ai-analysis-bundle"), status=200)
+        refreshed = _export(client)
         assert refreshed["statement_top_ups"]["months"][0]["known_top_ups"]["value"] is None
         assert (
             refreshed["statement_top_ups"]["months"][0]["known_top_ups"]["availability"]
@@ -3187,29 +3155,7 @@ def test_financial_review_rejects_retired_version_selector_before_assembly(
             "/api/export/ai-financial-review/json", params={"format_version": version}
         )
     assert response.status_code == 422, response.text
-    assert "only 3.28.0; omit format_version" in response.json()["error"]["message"]
-    assert "content-disposition" not in response.headers
-    assert _table_counts(database) == before
-
-
-@pytest.mark.parametrize(
-    "path", ["/api/export/ai-analysis-bundle", "/api/export/ai-analysis-bundle/markdown"]
-)
-@pytest.mark.parametrize("media", ["json", "markdown", "invalid", ""])
-def test_bundle_rejects_retired_media_query_before_assembly(app_context, monkeypatch, path, media):
-    from hermes_finance.api import ai_analysis_bundle as api
-
-    client, database = app_context
-
-    def forbidden(*_args, **_kwargs):
-        pytest.fail("retired media selector reached assembly")
-
-    monkeypatch.setattr(api, "assemble_ai_analysis_bundle", forbidden)
-    before = _table_counts(database)
-    with _forbid_sql_writes(database.engine):
-        response = client.post(path, params={"media": media})
-    assert response.status_code == 422, response.text
-    assert "Choose the JSON or Markdown endpoint; omit media" in response.json()["error"]["message"]
+    assert "only 3.32.0; omit format_version" in response.json()["error"]["message"]
     assert "content-disposition" not in response.headers
     assert _table_counts(database) == before
 
@@ -3221,15 +3167,29 @@ def test_openapi_exposes_only_current_ai_export_routes_and_parameters(app_contex
     assert "/api/export/ai-analysis-bundle/json" not in paths
     for path, method in [
         ("/api/export/ai-financial-review/json", "get"),
-        ("/api/export/ai-analysis-bundle", "post"),
-        ("/api/export/ai-analysis-bundle/markdown", "post"),
     ]:
         expected = {"forecast_version", "generated_at"}
         if path == "/api/export/ai-financial-review/json":
             expected.update(("include_purchases", "detailed_reference", "drop_threshold_percent"))
         assert {p["name"] for p in paths[path][method].get("parameters", [])} == expected
     assert client.get("/api/export/ai-financial-review").status_code == 404
-    assert client.post("/api/export/ai-analysis-bundle/json").status_code == 404
+    for suffix in ("", "/json", "/markdown"):
+        path = "/api/export/ai-analysis-bundle" + suffix
+        assert path not in paths
+        assert client.post(path).status_code == 404
+    for verb in ("get", "post"):
+        assert {p["name"] for p in paths["/api/export/ai-reviews/zip"][verb]["parameters"]} == {
+            "mode",
+            "drop_threshold_percent",
+        }
+    for query in (
+        "",
+        "?mode=standard",
+        "?include_purchases=true",
+        "?mode=overview&mode=full",
+        "?mode=overview&include_purchases=true",
+    ):
+        assert client.get("/api/export/ai-reviews/zip" + query).status_code == 422
 
 
 def test_retired_portfolio_package_routes_are_absent_with_frontend_build(app_context, tmp_path):

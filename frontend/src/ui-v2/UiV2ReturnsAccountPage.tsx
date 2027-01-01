@@ -1,29 +1,25 @@
-import { Segmented } from "./SelectionIndicator";
-import { useAccountName } from "./returns/useAccountName";
-import { useReturnsPrefetch } from "./returns/useReturnsPrefetch";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useState, useTransition } from "react";
 import { flushSync } from "react-dom";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
-import sheet from "./ReportSheet.module.css";
-import layout from "./returns/Dashboard.module.css";
 import { reasonCopy } from "../lib/reasonCopy";
+import sheet from "./ReportSheet.module.css";
 import { breakdownRows } from "./returns/breakdown";
-import { UiV2Skeleton } from "./UiV2StateBlocks";
-import { portfolioLink } from "./returns/portfolioSelection";
-import { UiV2Tabs } from "./UiV2Tabs";
-import { ReturnsMonthInstruments as Instruments } from "./returns/ReturnsMonthInstruments";
+import layout from "./returns/Dashboard.module.css";
 import {
   getContext,
   getOverview,
   isPartialResult,
+  monthLabel,
   type Period,
-  type Result,
   periodKey,
   periodLabel,
-  validDate,
+  type Result,
   unavailable,
+  validDate,
 } from "./returns/model";
+import { isCalendarMonth } from "./returns/monthLink";
+import { portfolioLink } from "./returns/portfolioSelection";
 import styles from "./returns/Returns.module.css";
 import { ReturnsAcceptedIncome } from "./returns/ReturnsAcceptedIncome";
 import { ReturnsAvailable } from "./returns/ReturnsAvailable";
@@ -31,8 +27,15 @@ import { ReturnsBasket } from "./returns/ReturnsBasket";
 import { ReturnsBreakdown } from "./returns/ReturnsBreakdown";
 import { ReturnsHistory } from "./returns/ReturnsHistory";
 import { CompactValue, Info, Value } from "./returns/ReturnsInfo";
+import { ReturnsMonthInstruments as Instruments } from "./returns/ReturnsMonthInstruments";
+import { CapitalPeriod, StatementMonth } from "./returns/ReturnsPortfolioMonth";
 import { ReturnsResultMeta } from "./returns/ReturnsResultMeta";
+import { useAccountName } from "./returns/useAccountName";
+import { useReturnsPrefetch } from "./returns/useReturnsPrefetch";
+import { Segmented } from "./SelectionIndicator";
 import { UiV2Shell } from "./UiV2Shell";
+import { UiV2Skeleton } from "./UiV2StateBlocks";
+import { UiV2Tabs } from "./UiV2Tabs";
 
 const ReturnsSourceDiagnostics = lazy(() => import("./ReturnsSourceDiagnostics"));
 const ReturnsPerformanceDiagnostics = lazy(() => import("./ReturnsPerformanceDiagnostics"));
@@ -74,6 +77,13 @@ export default function UiV2ReturnsAccountPage() {
   const [basketExpanded, setBasketExpanded] = useState(() => params.has("categories"));
   const navigate = useNavigate();
   const { hash } = useLocation();
+  const diagnostics = params.has("diagnostics");
+  useEffect(() => {
+    if (diagnostics && (hash === "#performance-preparation" || hash === "#funding-review")) {
+      setDiagnosticsExpanded(true);
+      setDiagnosticsLoaded(true);
+    }
+  }, [diagnostics, hash]);
   const queryClient = useQueryClient();
   const context = useQuery({
     queryKey: ["returns", "context"],
@@ -83,6 +93,8 @@ export default function UiV2ReturnsAccountPage() {
   const accountName = useAccountName(context.data?.accounts.map((a) => a.account_link) ?? []);
   const scope = params.get("scope") ?? "";
   const period = { start: params.get("start") ?? "", end: params.get("end") ?? "" };
+  const portfolio = scope === "portfolio";
+  const months = context.data?.closed_periods ?? [];
   const selectionValid =
     !!context.data?.accounts.some((a) => a.id === scope) &&
     validDate(period.start) &&
@@ -135,6 +147,7 @@ export default function UiV2ReturnsAccountPage() {
     next.set("start", p.start);
     next.set("end", p.end);
     next.delete("month");
+    next.delete("prepare_account");
     setParams(next);
   };
   const hasResult = (row: Result | null | undefined) =>
@@ -171,13 +184,17 @@ export default function UiV2ReturnsAccountPage() {
     ) ?? [];
   const currentAccount = context.data?.accounts.find((account) => account.id === scope);
   const refresh = () => void queryClient.invalidateQueries({ queryKey: ["returns"] });
+  const accountResult =
+    data &&
+    !portfolio &&
+    (data.selected.pnl.value !== null ||
+      data.selected.rate.value !== null ||
+      data.selected_available_months_total?.pnl.value != null);
   const summary =
     data && !empty ? (
       <>
         <div className={styles.cards}>
-          {(data.selected.pnl.value !== null ||
-            data.selected.rate.value !== null ||
-            data.selected_available_months_total?.pnl.value != null) && (
+          {accountResult && (
             <section
               className={`${styles.card} ${styles.primaryCard}`}
               aria-label="Результат периода"
@@ -257,7 +274,7 @@ export default function UiV2ReturnsAccountPage() {
           )}
         </div>
         <Link className={layout.quiet} to="/v2/returns?view=overview">
-          За всю историю →
+          {portfolio ? "Брокерские счета за всю историю →" : "За всю историю →"}
         </Link>
         {data.accepted_income?.net_kopecks != null ? (
           <ReturnsAcceptedIncome value={data.accepted_income} />
@@ -314,7 +331,10 @@ export default function UiV2ReturnsAccountPage() {
                   // A different account has its own exact proof interval. Never
                   // retain another account's inception dates as a valid selection.
                   const periods = context.data?.source_periods[account.id] ?? [];
-                  const available = periods.some((p) => periodKey(p) === periodKey(period));
+                  const available =
+                    account.id === "portfolio"
+                      ? isCalendarMonth(period)
+                      : periods.some((p) => periodKey(p) === periodKey(period));
                   if (!available) {
                     const own =
                       context.data?.source_history_periods?.[account.id] ??
@@ -328,7 +348,14 @@ export default function UiV2ReturnsAccountPage() {
                       next.delete("end");
                     }
                   }
-                  for (const key of ["isin", "source_account", "bond_isin", "bond_period"])
+                  for (const key of [
+                    "isin",
+                    "source_account",
+                    "bond_isin",
+                    "bond_period",
+                    "prepare_account",
+                    "prepare_reason",
+                  ])
                     next.delete(key);
                   // Retire outgoing source controls before another input can navigate
                   // using their previous account and search parameters.
@@ -340,6 +367,25 @@ export default function UiV2ReturnsAccountPage() {
               </button>
             ))}
           </Segmented>
+          {portfolio && months.length > 0 && (
+            <select
+              aria-label="Отчётный месяц"
+              value={periodKey(period)}
+              onChange={(event) => {
+                const month = months.find((p) => periodKey(p) === event.target.value);
+                if (month) choose(month);
+              }}
+            >
+              {!months.some((p) => periodKey(p) === periodKey(period)) && (
+                <option value={periodKey(period)}>Свой интервал</option>
+              )}
+              {[...months].reverse().map((p) => (
+                <option key={periodKey(p)} value={periodKey(p)}>
+                  {monthLabel(p)}
+                </option>
+              ))}
+            </select>
+          )}
           <details className={styles.dates}>
             <summary>Свой интервал</summary>
             <form
@@ -408,16 +454,13 @@ export default function UiV2ReturnsAccountPage() {
             {!context.data?.default_period && " Закрытых месяцев пока нет."}
           </p>
         ) : null}
-        {data?.portfolio_return_unavailable_reason ? (
-          <section className={styles.panel} aria-label="Результат общего портфеля">
-            <h2>Результат общего портфеля за месяц пока недоступен</h2>
-            <p>
-              Данные разных счетов пока не сведены в единый результат за месяц. Результаты отдельных
-              счетов доступны при выборе счёта.
-            </p>
-          </section>
-        ) : null}
-        {empty && !data?.portfolio_return_unavailable_reason && (
+        {data && portfolio && context.data && (
+          <>
+            {isCalendarMonth(period) && <StatementMonth data={data} />}
+            <CapitalPeriod data={data} context={context.data} />
+          </>
+        )}
+        {empty && !portfolio && (
           <section className={styles.panel} aria-label="Нет данных о доходности">
             <h2>За выбранный период пока нет данных о доходности</h2>
             <p>
@@ -436,7 +479,7 @@ export default function UiV2ReturnsAccountPage() {
               <ReturnsHistory
                 key={`${scope}/${periodKey(period)}`}
                 rows={
-                  data.contract_version === "returns_capital_v1"
+                  !portfolio && data.contract_version === "returns_capital_v1"
                     ? historyRows.map((row) => ({
                         ...row,
                         rate: { ...unavailable, unit: "fraction" },
@@ -444,6 +487,7 @@ export default function UiV2ReturnsAccountPage() {
                     : historyRows
                 }
                 selected={period}
+                capital={portfolio}
                 choose={choose}
                 summary={summary}
               />
@@ -479,14 +523,25 @@ export default function UiV2ReturnsAccountPage() {
               )}
             </p>
 
-            <p>
-              Процент по бумагам — Modified Dietz за выбранный период, без пересчёта на год. Прочерк
-              означает отсутствие подтверждённого значения.
-            </p>
+            {!portfolio && (
+              <p>
+                Процент по бумагам — Modified Dietz за выбранный период, без пересчёта на год.
+                Прочерк означает отсутствие подтверждённого значения.
+              </p>
+            )}
             {data && (
               <>
-                <Value metric={data.selected.pnl} label="Результат периода" signed />
-                <Value metric={data.selected.rate} label="Доходность периода" />
+                <Value
+                  metric={data.selected.pnl}
+                  label={
+                    portfolio ? "Изменение стоимости после вводов и выводов" : "Результат периода"
+                  }
+                  signed
+                />
+                <Value
+                  metric={data.selected.rate}
+                  label={portfolio ? "Точная TWRR" : "Доходность периода"}
+                />
                 <Value metric={data.selected.coupons} label="Полученные купоны" />
                 <Value metric={data.selected.dividends} label="Полученные дивиденды" />
                 {data.available_months_total && (

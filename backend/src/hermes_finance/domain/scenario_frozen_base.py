@@ -37,8 +37,8 @@ class FrozenDeposit:
     """Frozen canonical DepositSnapshot facts for the selected month.
 
     ``include_in_capital`` is the frozen account-level capital-inclusion flag.
-    Scenario deposit-interest eligibility is NOT equal to this flag: forecast
-    semantics use every canonical DepositSnapshot row of the month.
+    Forecast eligibility follows the payout scope at the observation date,
+    independently of the current capital-inclusion flag.
     """
 
     id: int
@@ -49,6 +49,7 @@ class FrozenDeposit:
     annual_rate_basis_points: int
     expected_monthly_interest_kopecks: int
     include_in_capital: bool
+    include_in_forecast: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +117,7 @@ class FrozenLadderMonth:
     passive_income_kopecks: int
     total_cash_flow_kopecks: int
     is_approximate: bool
+    dated_interest_kopecks: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

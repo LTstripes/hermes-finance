@@ -48,7 +48,11 @@ from hermes_finance.services.freshness_provenance import (
     build_freshness_provenance_summary,
 )
 from hermes_finance.services.monthly_summary import DEFAULT_FORECAST_VERSION
-from hermes_finance.services.properties import total_mortgage_balance
+from hermes_finance.services.properties import (
+    mortgage_overlap,
+    total_mortgage_balance,
+    total_net_worth,
+)
 from hermes_finance.services.risk_allocation import (
     DEFAULT_TOP_N,
     risk_allocation_for_month,
@@ -109,8 +113,12 @@ _WARNING_MESSAGES = {
     "incomplete_12_month_window": (
         "Fewer than 12 eligible closed months are available for the rolling actual average."
     ),
+    "deposit_interest_overlap": (
+        "Прогноз пассивного дохода складывает проценты с датой и оценку по тому же счёту за месяц. "
+        "Возможен двойной учёт. В календаре выплата с датой заменяет оценку."
+    ),
     "deposit_projection_approximate": (
-        "Deposit forecast uses persisted monthly estimates; maturity and rate changes are not modelled."
+        "Deposit estimates stop at known maturity and assume unchanged rates and balances."
     ),
     "reporting_history_gap": (
         "One or more calendar months between the first and last reporting period have no reporting month."
@@ -544,16 +552,8 @@ def _capital_data(inputs: ReviewInputs, current_point: Mapping[str, object]) -> 
     reasons = set(liquid["reason_codes"]) | set(equity["reason_codes"])
     if liquid["value"] is None or equity["value"] is None:
         reasons.add("net_worth_component_unavailable")
-    if (
-        not reasons
-        and total_mortgage_balance(inputs.session, month.id).kopecks
-        and any(
-            debt.reporting_month_id == month.id
-            and debt.debt_type == "other"
-            and debt.include_in_liquid_capital
-            and debt.current_balance_kopecks > 0
-            for debt in inputs.debts
-        )
+    if not reasons and mortgage_overlap(
+        inputs.debts, month.id, total_mortgage_balance(inputs.session, month.id).kopecks
     ):
         reasons.add("mortgage_debt_overlap_unverified")
     net_worth = (
@@ -561,9 +561,9 @@ def _capital_data(inputs: ReviewInputs, current_point: Mapping[str, object]) -> 
         if reasons
         else {
             "value": {
-                "amount": RubleAmount(
-                    RubleAmount.from_api(liquid["value"]["amount"]).kopecks
-                    + RubleAmount.from_api(equity["value"]["amount"]).kopecks
+                "amount": total_net_worth(
+                    RubleAmount.from_api(liquid["value"]["amount"]),
+                    RubleAmount.from_api(equity["value"]["amount"]),
                 ).to_api(),
                 "currency": "RUB",
             },

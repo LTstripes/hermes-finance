@@ -66,6 +66,7 @@ class Context(DTO):
     accounts: list[Account]
     scope_aliases: dict[str, str]
     source_periods: dict[str, list[Period]]
+    statement_ranges: dict[str, list[Period]]
     source_history_periods: dict[str, Period]
     default_period: Period | None
     closed_periods: list[Period]
@@ -127,7 +128,24 @@ class AcceptedIncome(AcceptedIncomeAmounts):
     instruments: list[AcceptedInstrumentIncome]
 
 
+class PortfolioAccount(DTO):
+    id: int
+    name: str
+    account_type: Literal["brokerage", "iis", "deposit", "savings", "cash", "other"]
+    for_statements: bool
+    membership: Literal["included", "excluded", "unknown", "changed"]
+    opening_assets: list[Literal["deposit", "savings", "gold"]]
+    closing_assets: list[Literal["deposit", "savings", "gold"]]
+
+
+class PortfolioScope(DTO):
+    reporting_month_id: int | None
+    accounts: list[PortfolioAccount]
+
+
 class Overview(DTO):
+    portfolio_scope: PortfolioScope | None = None
+    # Older responses may still carry this flag. Availability now belongs to each metric.
     portfolio_return_unavailable_reason: (
         Literal["portfolio_monthly_return_not_supported"] | None
     ) = None

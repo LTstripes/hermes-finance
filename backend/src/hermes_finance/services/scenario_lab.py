@@ -1227,7 +1227,8 @@ def _project_ladder(ladder: Any, *, deposit_monthly: int | None) -> list[dict]:
             deposit_kopecks = month.deposit_interest_kopecks
         else:
             deposit_kopecks = deposit_monthly
-        passive = coupon + dividend + deposit_kopecks + other
+        # Preserve dated interest, which is separate from the flat estimate.
+        passive = month.passive_income_kopecks - month.deposit_interest_kopecks + deposit_kopecks
         total = passive + redemption
         months.append(
             {
@@ -1239,6 +1240,14 @@ def _project_ladder(ladder: Any, *, deposit_monthly: int | None) -> list[dict]:
                 "dividend": _money_api(dividend),
                 "deposit_interest_kopecks": deposit_kopecks,
                 "deposit_interest": _money_api(deposit_kopecks),
+                **(
+                    {
+                        "dated_interest_kopecks": month.dated_interest_kopecks,
+                        "dated_interest": _money_api(month.dated_interest_kopecks),
+                    }
+                    if month.dated_interest_kopecks is not None
+                    else {}
+                ),
                 "other_capital_income_kopecks": other,
                 "other_capital_income": _money_api(other),
                 "redemption_principal_kopecks": redemption,
@@ -1373,6 +1382,11 @@ def _ladder_fingerprint_dict(ladder_dict: dict) -> dict:
                 "coupon_kopecks": month["coupon_kopecks"],
                 "dividend_kopecks": month["dividend_kopecks"],
                 "deposit_interest_kopecks": month["deposit_interest_kopecks"],
+                **(
+                    {"dated_interest_kopecks": month["dated_interest_kopecks"]}
+                    if "dated_interest_kopecks" in month
+                    else {}
+                ),
                 "other_capital_income_kopecks": month["other_capital_income_kopecks"],
                 "redemption_principal_kopecks": month["redemption_principal_kopecks"],
                 "passive_income_kopecks": month["passive_income_kopecks"],
@@ -1404,9 +1418,10 @@ def _evaluate_deposit_rate_assumption(
     account_names = dict(frozen.account_names)
     deposit_snapshots = frozen.deposits
     deposit_by_id = {deposit.id: deposit for deposit in frozen.deposits}
+    eligible_ids = {deposit.id for deposit in deposit_snapshots if deposit.include_in_forecast}
 
     if all_eligible:
-        target_ids = sorted(deposit_by_id)
+        target_ids = sorted(eligible_ids)
     else:
         missing = [d_id for d_id in requested_ids if d_id not in deposit_by_id]
         if missing:
@@ -1415,7 +1430,7 @@ def _evaluate_deposit_rate_assumption(
                 f"deposit_ids do not belong to the selected frozen reporting month: {missing}",
             )
         target_ids = sorted(requested_ids)
-    target_set = set(target_ids)
+    target_set = set(target_ids) & eligible_ids
 
     base_forecast_inputs = _forecast_inputs_from_frozen(frozen)
     ladder = frozen.ladder
@@ -1426,17 +1441,10 @@ def _evaluate_deposit_rate_assumption(
         rate_basis_points=rate_basis_points,
     )
 
-    if deposit_snapshots:
-        base_deposit_monthly = sum(
-            deposit.expected_monthly_interest_kopecks for deposit in deposit_snapshots
-        )
-        stressed_deposit_monthly = sum(
-            stressed_rows[str(deposit.id)]["expected_monthly_interest_kopecks"]
-            for deposit in deposit_snapshots
-        )
-    else:
-        base_deposit_monthly = None
-        stressed_deposit_monthly = None
+    base_deposit_monthly = frozen.forecast.deposit_snapshot_monthly_interest_kopecks
+    stressed_deposit_monthly = (
+        base_deposit_monthly + total_delta if base_deposit_monthly is not None else None
+    )
 
     base_forecast = _project_forecast(base_forecast_inputs, deposit_monthly=base_deposit_monthly)
     stressed_forecast = _project_forecast(
@@ -1465,7 +1473,7 @@ def _evaluate_deposit_rate_assumption(
     normalized_target_scope = {
         "selector": selector,
         "deposit_ids": list(target_ids),
-        "eligible_deposit_ids": sorted(deposit_by_id),
+        "eligible_deposit_ids": sorted(eligible_ids),
     }
 
     applied_count = sum(1 for value in applicability.values() if value == "applied")
@@ -1493,7 +1501,7 @@ def _evaluate_deposit_rate_assumption(
     }
     coverage = {
         "total_deposits": len(deposit_snapshots),
-        "eligible_deposits": len(deposit_by_id),
+        "eligible_deposits": len(eligible_ids),
         "applied": applied_count,
         "not_applicable": not_applicable_count,
         "unknown": 0,

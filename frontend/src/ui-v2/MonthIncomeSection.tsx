@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 
 import { formatApiError } from "../api/client";
 import { listIncomes, updateIncome } from "../api/incomes";
@@ -17,6 +17,7 @@ import {
   sumMoneyAmounts,
   toKopecks,
 } from "../lib/money";
+import { IncomeSlip } from "./IncomeSlip";
 import { MonthMoneyInput } from "./MonthMoneyInput";
 import { MonthSalaryTax } from "./MonthSalaryTax";
 import { MonthSaveBar } from "./MonthSaveBar";
@@ -121,11 +122,20 @@ function matchesSavedSalary(
   saved: IncomeEntry | undefined,
 ): boolean {
   if (isBlankMoney(form.salaryGross) && isBlankMoney(form.salaryActualNet)) return !saved;
+  if (isBlankMoney(form.salaryGross) && !isZeroMoney(form.salaryActualNet)) {
+    return (
+      saved?.gross_amount === null &&
+      saved.tax_amount === null &&
+      sameMoney(saved.net_amount.amount, form.salaryActualNet)
+    );
+  }
   return (
     !!saved &&
+    saved.gross_amount !== null &&
+    saved.tax_amount !== null &&
     sameMoney(saved.gross_amount.amount, form.salaryGross.trim() || "0.00") &&
     sameMoney(saved.net_amount.amount, form.salaryActualNet.trim() || "0.00") &&
-    sameMoney(saved.tax_amount.amount, previous?.tax_amount.amount ?? "0.00")
+    sameMoney(saved.tax_amount.amount, previous?.tax_amount?.amount ?? "0.00")
   );
 }
 
@@ -219,6 +229,7 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
     salaryRows.every(
       (row) =>
         row.actual_fact_origin !== "clone_template_v1" &&
+        row.gross_amount !== null &&
         (row.actual_fact_origin === "saved_actual_v1" || !isZeroMoney(row.gross_amount.amount)),
     );
   const summary = summaryQuery.isSuccess && grossKnown ? summaryQuery.data : null;
@@ -276,6 +287,18 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
         throw new Error("Появилось несколько выплат. Отмени правку суммы и проверь разбивку.");
       }
 
+      if (saveSalary && !isBlankMoney(form.salaryGross) && salary?.gross_amount === null) {
+        throw new Error("Укажи начисление и удержание вместе в сверке расчётного листка.");
+      }
+      if (
+        saveSalary &&
+        isBlankMoney(form.salaryGross) &&
+        !isZeroMoney(form.salaryActualNet) &&
+        salary?.gross_amount &&
+        salary.actual_fact_origin !== "clone_template_v1"
+      ) {
+        throw new Error("Уже есть начисление. Проверь его перед изменением зарплаты.");
+      }
       if (bank) {
         // An imported file or a manual amount may have changed while the panel was open.
         const [credits, current] = await Promise.all([
@@ -299,8 +322,8 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
       } else if (!dirty && needsConfirmation) {
         for (const row of loaded.filter((row) => row.actual_fact_origin === "clone_template_v1")) {
           await updateIncome(row.id, {
-            gross_amount: row.gross_amount,
-            tax_amount: row.tax_amount,
+            gross_amount: row.gross_amount ?? undefined,
+            tax_amount: row.tax_amount ?? undefined,
             net_amount: row.net_amount,
           });
           if (operation.current !== token) return;
@@ -348,8 +371,8 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
           fresh.reporting_month_id !== monthId ||
           fresh.income_type !== bank.entry.income_type ||
           !sameMoney(fresh.net_amount.amount, bank.net) ||
-          !sameMoney(fresh.gross_amount.amount, bank.entry.gross_amount.amount) ||
-          !sameMoney(fresh.tax_amount.amount, bank.entry.tax_amount.amount)
+          !sameMoney(moneyAmount(fresh.gross_amount), moneyAmount(bank.entry.gross_amount)) ||
+          !sameMoney(moneyAmount(fresh.tax_amount), moneyAmount(bank.entry.tax_amount))
         ) {
           throw new Error("Не удалось подтвердить сумму на руки после сохранения.");
         }
@@ -386,6 +409,7 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
 
       queryClient.setQueryData(["month-income", monthId], freshIncomes);
       queryClient.setQueryData(["month-income-summary", monthId], freshSummary);
+      void queryClient.invalidateQueries({ queryKey: ["payroll", monthId] });
       setForm(confirmed);
       setBaseline(confirmed);
       setAttempted([]);
@@ -469,6 +493,32 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
           onApply={(change) => void save(null, change)}
         />
       )}
+      {!loading &&
+        !loadFailed &&
+        incomes
+          ?.filter((row) => row.gross_amount === null)
+          .map((row) =>
+            readOnly ? (
+              <p key={row.id}>
+                {row.name} · {formatMoney(row.net_amount.amount)} на руки. Начисление и удержание
+                неизвестны.
+              </p>
+            ) : (
+              <IncomeSlip
+                key={JSON.stringify([
+                  month.id,
+                  row.id,
+                  row.income_type,
+                  row.received_at,
+                  row.name,
+                  row.net_amount.amount,
+                ])}
+                row={row}
+                context={context}
+                disabled={dirty || saving || retryBlocked || incomesQuery.isFetching}
+              />
+            ),
+          )}
       {!loading && !loadFailed ? (
         readOnly ? (
           <>
@@ -512,7 +562,7 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
             <div className="editor-grid">
               <Field htmlFor="salary-gross" label="Зарплата до вычета налогов">
                 <MonthMoneyInput
-                  disabled={readOnly || saving}
+                  disabled={readOnly || saving || salaryRows.some((r) => r.gross_amount === null)}
                   id="salary-gross"
                   inputMode="decimal"
                   onChange={(value) => patch("salaryGross", value)}
@@ -547,6 +597,12 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
                 />
               </Field>
             </div>
+            {isBlankMoney(form.salaryGross) && !isZeroMoney(form.salaryActualNet) && (
+              <p>
+                Сумма на руки учитывается в доходах. Начисление и налог останутся неизвестными до
+                сверки расчётного листка.
+              </p>
+            )}
             {!dirty && !saving && salaryRows.length > 0 && (
               <MonthSalaryTax monthId={month.id} view="editor" />
             )}

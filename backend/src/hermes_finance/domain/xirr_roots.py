@@ -7,6 +7,7 @@ No rounded NPV or finite scan is used to establish uniqueness.
 
 from dataclasses import dataclass
 from functools import reduce
+from itertools import accumulate
 from math import gcd
 
 _MAX_DEGREE = 8192
@@ -14,6 +15,7 @@ _MAX_BITS = 16384
 _MAX_WORK = 2_000_000
 _MAX_NODES = 512
 _MAX_EVALUATION_BITS = 1_000_000
+_SHORT_SHIFT_ROWS = 16
 
 
 class CertificationLimit(Exception):
@@ -73,6 +75,32 @@ class _Budget:
         return _primitive(result)
 
 
+def _certifies_at_most_one_shift_variation(row, budget):
+    """Prove at most one sign change in P(1+u), given P in descending order.
+
+    Each cumulative sum gives the coefficients of Q and then P(1), where
+    P(z) = P(1) + (z-1) Q(z). Repeat on Q to read successive low coefficients
+    of P(1+u). Once Q has only one sign, so does its whole shift Q(1+u).
+    A return to the opposite sign after reaching the leading sign, or a
+    mixed remainder after the last pass, leaves this proof inconclusive.
+    """
+    positive = row[0] > 0
+    reached_leading_sign = False
+    for _ in range(_SHORT_SHIFT_ROWS):
+        budget.charge(len(row) - 1)
+        row = list(accumulate(row))
+        budget.check(row)
+        term = row.pop()
+        if term:
+            if (term > 0) == positive:
+                reached_leading_sign = True
+            elif reached_leading_sign:
+                return False
+        if min(row) >= 0 or max(row) <= 0:
+            return True
+    return False
+
+
 def _matrix(values):
     if max(v.bit_length() for v in values) > _MAX_BITS:
         raise CertificationLimit
@@ -88,9 +116,9 @@ def positive_root_certificate(coefficients):
     A known root is never accepted while another unresolved cell remains.
     """
     budget = _Budget()
-    p = _primitive(list(coefficients))
-    budget.check(p)
-    pending = [(p, (1, 0, 0, 1))]
+    original = _primitive(list(coefficients))
+    budget.check(original)
+    pending = [(original, (1, 0, 0, 1))]
     count, point = 0, None
     while pending:
         p, matrix = pending.pop()
@@ -141,6 +169,21 @@ def positive_root_certificate(coefficients):
             if sum(p) == 0:
                 pending.append((p, matrix))
                 continue
+        # Keep all affordable splits and their exact rational boundaries.
+        # Only when both shifts cannot fit, spend the remaining budget on a
+        # global proof around z=1 in the original, unscaled coordinates.
+        if budget.work + n * (n + 1) > _MAX_WORK:
+            # At most one variation on each open side, opposite endpoint
+            # signs and P(1) != 0 force exactly one positive root overall.
+            if (
+                len(original) - 1 > _SHORT_SHIFT_ROWS
+                and (original[0] > 0) != (original[-1] > 0)
+                and sum(original) != 0
+                and _certifies_at_most_one_shift_variation(original, budget)
+                and _certifies_at_most_one_shift_variation(original[::-1], budget)
+            ):
+                return RootCertificate(1, point)
+            raise CertificationLimit
         a, b, c, d = matrix
         # (0,1): u=1/(1+w). (1,infinity): u=1+w. Interiors disjoint.
         left = budget.shift(list(reversed(p)))
@@ -164,18 +207,41 @@ def polynomial_from_dates(normalised):
     return _primitive(p), day_gcd
 
 
+def _enclosed_sign(p, numerator, denominator):
+    """Bound denominator * P(numerator/denominator) by integer Horner steps.
+
+    Reversal multiplies the value by a positive factor and keeps the argument
+    at most one. Rounding each product down and up encloses the exact value.
+    A bound touching zero is inconclusive and needs the full exact evaluation.
+    """
+    if numerator > denominator:
+        p, numerator, denominator = p[::-1], denominator, numerator
+    lower = upper = p[-1] * denominator
+    for coefficient in reversed(p[:-1]):
+        term = coefficient * denominator
+        lower = term + (lower * numerator) // denominator
+        upper = term - (-upper * numerator) // denominator
+    if lower > 0:
+        return 1
+    if upper < 0:
+        return -1
+    return None
+
+
 def rational_sign(p, numerator, denominator):
     """Sign of denominator^degree*P(numerator/denominator), exact integers."""
     if numerator <= 0 or denominator <= 0:
         raise CertificationLimit
     degree = len(p) - 1
-    estimated_bits = (
-        degree * max(numerator.bit_length(), denominator.bit_length())
-        + max(abs(v).bit_length() for v in p)
-        + degree.bit_length()
-        + 2
-    )
-    if estimated_bits > _MAX_EVALUATION_BITS:
+    ratio_bits = max(numerator.bit_length(), denominator.bit_length())
+    sum_bits = max(abs(v).bit_length() for v in p) + degree.bit_length() + 2
+    # Each bounded step adds at most one unit of outward rounding error.
+    # Its largest temporary multiplies one scaled sum by the numerator.
+    if 2 * ratio_bits + sum_bits <= _MAX_EVALUATION_BITS:
+        sign = _enclosed_sign(p, numerator, denominator)
+        if sign is not None:
+            return sign
+    if degree * ratio_bits + sum_bits > _MAX_EVALUATION_BITS:
         raise CertificationLimit
     result, power = p[-1], 1
     for coefficient in reversed(p[:-1]):

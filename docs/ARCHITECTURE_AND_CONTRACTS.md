@@ -328,11 +328,21 @@ The Sber adapter accepts original unencrypted ruble payment-account PDFs with a 
 layer whose period intersects the selected month. It validates page sequence, row pairs,
 operation dates, each running balance, credits, debits and opening/closing balances.
 Failures return `sber_format`, `sber_balance` or `sber_period` with page and operation
-positions when available. No partial bank replacement is allowed. A successful import
+positions when available. Individual rows cannot be skipped. A successful import
 replaces only this source, local account key and exact statement period. The account
 key contains a digest and last four digits. The occurrence fingerprint uses the bank,
 account key, operation day and time, authorization code, signed amount and normalized
-description. Retain both operation and processing dates. The PDF is transient.
+description. Retain both operation and processing dates. The complete PDF is transient
+except for the explicitly accepted discrepancy below.
+
+Migration `0092_statement_partial` retains the original local Sber PDF and the
+closing discrepancy on explicit acceptance. Require consecutive ledger pages,
+one statement scope, both turnover controls, the opening balance and every row
+balance. A final numbered signature notice is valid only in the known format.
+A mismatch isolated to the printed closing amount requires a second decision.
+Keep disputed days partial until a verified replacement covers them. Include
+the discrepancy in the approval receipt. Never manufacture a balancing operation,
+infer missing income or update a CLOSED report through a diary replacement.
 For a multi-month original, verify the complete ledger before partitioning by
 operation month. Require contiguous months in reverse ledger order. The selected
 period is the intersection with the calendar month. Derive its opening and
@@ -370,8 +380,12 @@ a spending criterion: ordinary debits without a card are purchases.
 Replenishments require refund/not-spending
 confirmation. Foreign currencies remain exceptions without conversion and cannot
 be included by a rule. Cash withdrawal cannot be classified as spending. Status
-`В обработке` is included for otherwise included spending, counted separately;
-unknown statuses stay exceptions. MCC never overrides bank category.
+`В обработке` is counted separately on eligible purchases. The owner can
+accept, exclude or defer each occurrence in preview or in the saved diary.
+Only accepted pending contributions may enter the approved expense basis.
+Preserve the original status. On replacement retain decisions on unambiguous
+identities, including exclusions on settlement. Recheck changed multiplicities,
+amounts and unsupported statuses. MCC never overrides bank category.
 An old expense decision conflicting with a newly technical bank class remains
 visible as `technical_decision_conflict` and cannot include a technical row.
 
@@ -455,7 +469,7 @@ exceptions, coverage, cash-flow income, saving allocations and balances.
 Unique manual plus unmatched bank plus confirmed payments equals the known
 diary subtotal. Refunds already have a negative sign. A missing upload has
 no diary total. A loaded empty month may have zero. Partial statement periods
-are eligible, unresolved questions or processing payments remain provisional.
+are eligible. Unresolved questions and undecided processing payments remain provisional.
 
 `POST /api/spending/close/{month_id}` requires the matching preview token
 and `basis=diary|manual` under the DRAFT writer reservation. A stale choice
@@ -622,6 +636,46 @@ API operation DTOs use an allowlist without account/card/raw CSV. Those values
 stay in the local DB; no diary data is added to export/AI bundles. Public fixtures
 are synthetic. Diary downgrade refuses populated data. No UI, bank ledger,
 deposit writer or capital bridge is introduced by T1.
+
+<a id="c2-month-intake"></a>
+#### Monthly intake and evidence (#1507, #1609, #1611, #1613, #1614)
+
+- `POST /api/months/{id}/intake/preview` reads one snapshot with no financial
+  writes. Use bare filenames. The browser selects top-level PDF, CSV, XML and MD
+  files, at most 64 files and 64 MiB total with existing per-file limits.
+  Scope conflicts and invalid originals are isolated. The revision covers the
+  originals and saved state. Rescan after writes. Only the active tab carries
+  the selected files. Each writer validates its own fresh preview. Diary, report,
+  financial Apply and return readiness are separate.
+- `0091_saving_renewals` retains the previous terms and dated successor on the
+  account chain. `/api/owner-reference/renewals/{id}` reads, previews and
+  applies confirmed DRAFT evidence. Use booked Alfa rows from this and the prior
+  month. Bind by source occurrence, booking date, account and contract evidence.
+  A transit amount alone cannot identify a contract. Reject conflicting contracts
+  and reuse. Flag changed evidence. Revisions preserve prior records. New principal
+  equals reused principal plus reinvested interest plus other savings plus fresh
+  funding when known. The remaining balance equals returned principal plus interest
+  less the reused amounts and withdrawal. Bound unknown components by available
+  funds, preserve unknowns and never generate income, deposits or contributions.
+- `0093_net_receipts` permits both payroll components to be NULL together on
+  positive salary and bonus receipts. Only the known net enters cash flow.
+  Preserve incomplete payroll bases in summaries and exports. Monthly JSON uses
+  version 1.5 for unknown payroll components or unknown computed tax and 1.4
+  otherwise. `POST /api/incomes/{id}/payslip` checks DRAFT, identity, type, date,
+  name and expected net under the writer reservation. Require gross less tax to
+  equal net exactly. The existing receipt is enriched once. Explicit Alfa payroll
+  labels and Sber bank codes are evidence for comparison only. Ignore expense
+  category overrides when reading bank purpose.
+- Broker package preview and apply under `/api/months/{id}/broker-sources`
+  recheck original XML and PDF identities, account scope, dates and actual payout
+  multiplicity. Show XML and PDF endpoint discrepancies independently. XML remains
+  the source for booked quantities. Keep pending trades out of realised money.
+  Resume base receipts per account, then confirm new registration links and money
+  evidence together. An incomplete or conflicting source cannot authorise a link.
+  Accepted analytical projections never replace original financial evidence.
+- Follow-ups are recomputed from the prior period, the merged payout calendar,
+  bank evidence, trades and current contract links. Date and amount matches alone
+  are suggestions. Reminders have no financial effect and create no recurring rules.
 
 <a id="c2-master_spec-295-9-модель-данных"></a>
 #### 9. Модель данных
@@ -841,7 +895,11 @@ basis-point rate × actual days / days in the respective calendar year (365/366)
 Split year crossings before adding exact fractions, then round HALF_UP once per
 deposit to kopecks. Assume unchanged balance/rate, no compounding and no tax
 deduction; this is an accrual estimate, never a known payment date or credited
-income. Existing monthly `balance × rate / 12` forecasts remain unchanged.
+income. Undated accounts keep their twelve monthly estimates. A fixed term
+caps accrual at the inclusive contractual end. Differences of rounded cumulative
+amounts reconcile to the whole interval, including days in the last partial
+calendar month. An ambiguous renewal, a redeemed balance or a contract with
+multiple possible balances contributes no projected interest. No renewal is assumed.
 
 `UpcomingEventsWindow` keeps its dated `items`, `passive_income` and
 `total_cash_flow` meanings. Additive `deposit_estimates` list snapshot identity,
@@ -3449,6 +3507,12 @@ older form cannot commit under the new revision. A new explicit XML Save can
 refresh assumed classifications under C7 and retire the corresponding proof.
 Reading does not rewrite prior choices or receipts.
 
+Version 43 changes bounded XIRR root certification. Exact V42 receipts with
+their original transfer grammar and matching proof dependencies remain readable.
+V41 and older receipts retain the earlier nine-month dividend and grammar gates.
+An old preview cannot authorize a new confirmation. Recalculation can expose a
+previously unavailable rate without modifying cash, balances or saved proofs.
+
 Scoped monotonic classification tokens detect
 ABA/deletion/reinsertion; unrelated later intervals and no-change XML resaves do
 not retire the proof. Legacy unscoped dependency tokens remain conservative.
@@ -5440,6 +5504,13 @@ membership history remain unclassified: no row is backfilled or inferred from
 `name`, `include_in_capital`, or present-state account flags. The performance
 service fails closed when either evidence set is incomplete.
 
+A dedicated deposit or savings account with only deposit snapshots uses those
+balances. A dedicated manual gold account of type `other` needs a single
+holding, matching owner gold history identity, RUB instrument, historical gold
+type and price on the snapshot date. Neither requires invented zero components.
+Unassigned cash, missing membership and mixed or stale observations retain their
+existing restrictions. These observations do not assert coverage of movements.
+
 Valuation points are derived read-only DTOs. They report exact RUB totals only
 for authoritative selected components, with component coverage, provenance,
 quality, and stable reason codes. Availability of an interval and return
@@ -6730,9 +6801,15 @@ search exhaustion or an unrepresentable rate reports convergence failure, not
 proof of no root. After exact same-day aggregation, day-offset gcd `g` reduces
 the equation to an integer polynomial in `z = (1 + rate) ** (-g / 365) > 0`.
 One coefficient sign variation certifies a unique simple root. Multiple sign
-variations require bounded exact integer Descartes subdivision of disjoint
-positive cells and their rational boundaries; they do not by themselves mean
-multiple rates. All cells must close before a sole root can be accepted.
+variations require a bounded exact integer Descartes certificate. Subdivision
+checks disjoint positive cells and their rational boundaries. If the next pair
+of shifts cannot fit the remaining work budget, the solver can spend that
+remainder on a global proof for the original polynomial. Successive cumulative
+sums extract coefficients of the reversed and original polynomials shifted by
+one. Once the remaining quotient has a single sign, all its shifted coefficients
+have that sign. At most one variation on each of `(0, 1)` and `(1, infinity)`,
+opposite endpoint signs and a nonzero value at `z = 1` together prove exactly
+one positive root. All cells must close before a sole root can be accepted.
 Two distinct certified roots remain ambiguous even inside one old scan cell or
 numerical tolerance neighbourhood. A fully certified single rational boundary
 root is verified against the original polynomial and converted directly; this
@@ -6740,8 +6817,10 @@ includes a unique tangent/double root. An unresolved irrational repeated root
 is a numerical failure, not a claim that multiple roots were found.
 
 For newly certified simple roots, the Decimal candidate additionally requires
-an exact rational polynomial sign enclosure with log-rate error below `1e-28`;
-a rounded NPV zero alone cannot prove a rate. Degree (8192 after gcd reduction),
+an exact rational polynomial sign enclosure with log-rate error below `1e-28`.
+Integer Horner bounds can certify each sign when the interval excludes zero.
+An inconclusive bound requires full exact evaluation within budget. A rounded
+NPV zero alone cannot prove a rate. Degree (8192 after gcd reduction),
 coefficient/mapping bits (16384), coefficient work (2000000), subdivision nodes
 (512) and rational evaluation size (1000000 bits) are independent numerical
 limits, not financial data prerequisites or a promise to support every input
@@ -7830,13 +7909,15 @@ or a profit floor; excluded unknown results may be negative. A true included zer
 survives, while no included operands means NULL. The overall portfolio result
 and mixed rate stay NULL; different horizons do not establish a common rate.
 
-The clean monthly portfolio overview additionally exposes
-`portfolio_return_unavailable_reason=portfolio_monthly_return_not_supported`.
-Its existing accepted capital bridge and income fields remain unchanged and are
-not reclassified as portfolio investment profit. The ordinary monthly page shows
-one explanation; individual source-account results retain their own readers.
-No mixed-horizon sum, account-plus-instrument addition or synthetic transfer flow
-is introduced to fill a portfolio result or percentage.
+The clean monthly portfolio overview exposes `portfolio_scope` with the
+historical membership of each account, observed deposit, savings and gold
+components on each closed date and today's distinct statement selection.
+The application pairs a statement result only with identical dates and the
+complete set of selected brokerage and IIS account IDs. If the strict capital
+result lacks coverage, show composition and preparation links alongside any
+available statement result. Statement date ranges are suggestions. Gaps remain
+visible. Neither the accepted capital bridge nor income fields supply a missing
+portfolio return. Individual source-account readers retain their own scope.
 
 For each proven native source account, only the latest from-zero original-bound
 proof (existing covered-to/proof-id tie-break), current and with a supported
@@ -8502,7 +8583,7 @@ known receipts. Only matching account sets and periods can tie statement
 payments to the combined result. Never sum the two presentations (#1599).
 
 The instrument card and full AI history share `purchases[].total` (#1595).
-The short pair projects the same results in `clean_returns.data.purchase_results`.
+The overview projects position totals and dated activity in portfolio_evidence.
 A confirmed full
 redemption disposes of the remaining units and contributes to
 `sale_proceeds_kopecks`. The card adds credited net dividends and coupons
@@ -8547,6 +8628,26 @@ The calendar marks that basis with an asterisk. AI reports use
 inferred. Adding or changing documents requires review. A missing
 or malformed file supplies no confirmations. These keys participate in the
 calendar cache selection. Never create them from a zero net cash balance.
+
+The calendar can join accounts only after each account qualifies independently.
+For longer intervals preserve account identity, cash, holdings and total RUB at
+each join. Sum the observed opening and closing values and apply the same
+no-flow TWRR. A missing key withholds the affected account and combined result.
+The longest consecutive verified run is scoped to the selected calendar year.
+An in-kind transfer, owner funding event, gift or offsetting cash legs prevent
+the no-crossings path even where net flows are zero. The ordinary performance
+reader retains its rules for transfers internal to a broader portfolio.
+
+For a pending purchase delivered in the next month, each month's XML
+priority binds both proof digests and the reconciled trades. Require matching
+trade identities, settlement, custody, RUB consideration, accrued interest,
+fees, individual PDF holdings and adjacent native inventories. The preceding
+closing and P&L differences must equal the sum of trade amounts minus boundary
+market values. The next closing difference must vanish and P&L must reverse
+that amount exactly. A compensating amount alone proves nothing. After delivery
+an independently matching close may support the account total despite that
+specific P&L difference. It cannot supply a missing unit price, clean/dirty
+split, first-date financial acceptance or single-security return.
 
 For this projection only, verify the current statement history, membership,
 absence of external flows and exact monthly cash and settled quantities.
@@ -11133,7 +11234,7 @@ evidence.
 
 <a id="c8"></a>
 
-Actual deposit interest is counted once from its canonical snapshot source; generic ICF interest cannot silently become a second deposit-interest bucket. Deposit forecast is an explicitly approximate annualisation of the selected-month snapshot plus additive manual interest with component breakdown; maturity/rate changes are not modeled. Planned IIS benefits stay separate from received actual benefits; eligible_close_at is an Owner-entered control date and is not a legal eligibility determination.
+Actual deposit interest is counted once from its canonical snapshot source; generic ICF interest cannot silently become a second deposit-interest bucket. The C04 deposit forecast uses the term limits in §9.9 and adds manual interest. It assumes the observed rate stays constant. When a dated payment and an estimate cover the same account and month, both archives flag the potential overlap with deposit_interest_overlap. The calendar substitutes the dated interest for that month's estimate. Planned IIS benefits stay separate from received actual benefits; eligible_close_at is an Owner-entered control date and is not a legal eligibility determination.
 
 ## 8. Tax, IIS, actual income, goals, risk and scenarios
 
@@ -13415,7 +13516,15 @@ Shock применяется только к deposits, для которых can
 <a id="c8-r07-09-scenario-lab-contract-13-83-formula"></a>
 #### 8.3 Formula
 
-Используется существующая canonical simplified deposit forecast semantics:
+В сценарии ставки сравниваются 12 одинаковых месячных оценок при исходной и заданной ставке.
+Основной календарь отдельно учитывает срок договора и дни в первом и последнем месяцах.
+Последние дни договора не добавляют тринадцатую месячную оценку в сценарий.
+Если на месяц есть выплата процентов с датой, в сценарии она показана отдельно в
+dated_interest и dated_interest_kopecks. В сумме пассивного дохода она уже учтена.
+Изменение ставки затрагивает только оценку deposit_interest.
+Счета вне охвата выплат не участвуют в изменении ставки. История дивидендов ограничена датой снимка.
+
+Для базового варианта используется формула
 
 `expected_monthly_interest = balance * annual_rate / 12`
 
@@ -15849,12 +15958,8 @@ API, persist an AI interpretation, or change financial data while generating it.
 
 This contract does not introduce a financial model. The exporter calls existing
 backend services and maps their results; it does not reproduce formulas.
-The two UI buttons use `POST /api/export/ai-analysis-bundle` (JSON) and
-`POST /api/export/ai-analysis-bundle/markdown` (Markdown), both format `1.5.0`.
-The `/api/export/ai-analysis-bundle/json` alias is removed. The `media` query
-selector is removed and returns `422` on either retained endpoint, with guidance
-to choose the endpoint instead; it never silently selects a different format.
-`forecast_version` and `generated_at` retain their existing validation.
+The standalone bundle JSON and Markdown routes are retired. The internal
+projection supplies the financial report, including income_summary.
 By the Owner decision of 2026-11-08, Finance UI is the sole AI-export API consumer;
 there are no external clients or scripts requiring these compatibility routes.
 
@@ -15913,7 +16018,7 @@ shape, including NULL value and unknown precision when no effective amount exist
 | Total income | `services.total_income.total_income` (C8) | `income_summary` projects the three CLOSED-history windows without recalculating sums or averages. Salary estimates are analytical only; paid bonuses stay in their payment months; `other_sum` is separate from total income. |
 | Actual passive income | `passive_income_for_month` | Deposit actual interest + coupon net + dividend net + other capital income net. Cashback, active income, deposits, withdrawals, redemption, and price growth are excluded. Persisted net amounts are not taxed or commissioned twice. |
 | Rolling actual average | `passive_income_average` / ADR 0008 | Last at most 12 eligible CLOSED records on/after the configured history boundary. Missing or draft months do not enter the denominator. |
-| Passive-income forecast | `forecast_passive_income` | Expected interest/coupons/other plus the actual CLOSED-month dividend component. Expected dividends are not added again. Redemption remains principal and is excluded. Persisted deposit monthly estimates are annualized by the current approximate method and labelled accordingly. |
+| Passive-income forecast | `forecast_passive_income` | Expected interest/coupons/other plus the actual CLOSED-month dividend component. Expected dividends are not added again. Redemption remains principal and is excluded. Deposit estimates use known maturity dates and disclose the constant-rate assumption. |
 | Main passive-income goal | persisted `goals` plus `build_goal_achievement_summary` | Current value is the rolling actual average after R02-27, not the C04 forecast. A below-target future date remains `not_projectable` when no trajectory exists. |
 | Monthly cash context | `cash_balance_for_month`, `actual_net_for_month`, expense and saving services | `cash_flow_after_allocations` is the derived surplus. `monthly_cash_balance` remains a backward-compatible alias and is never physical cash. Persisted cash is only `current_portfolio.cash_balances`. |
 | Market value change / return | no accepted aggregate service currently exists | Both fields stay unavailable in v1. A consumer may inspect point-in-time valuations, but must not relabel liquid-capital delta as market value change or market value change as investment return. |
@@ -16137,7 +16242,7 @@ Read-only `GET /api/export/ai-spending-review/period` returns `first`, `last`
 and the distinct count `months` across uploads and report expenses. An empty
 history has null endpoints and zero months.
 
-[Spending schema 1.4.0](schemas/ai_spending_review.v1_4.schema.json) uses RUB decimal
+The standalone [spending schema 1.4.0](schemas/ai_spending_review.v1_4.schema.json) uses RUB decimal
 strings and an offset-aware `generated_at`. Each `statement_coverage` item describes
 one uploaded bank account with its own date intervals and completeness. Sber PDF
 credits are grouped by kind in `statement_income`. Compare them with monthly
@@ -16161,15 +16266,14 @@ An empty history returns 404 with `no_spending_history`.
   already reduce these amounts. Confirmed links count once. Adding the
   financial review’s budget to these amounts would double-count expenses.
 - Standard category labels are retained. Personal categories receive file-local aliases.
-  The separate download includes large purchases. Only a standard or full pair contains the contribution ledger. Both modes omit
+  The separate download includes large purchases. Only a full pair contains the contribution ledger. Both modes omit
   counterparties, notes, account details, source files and internal identifiers.
 
 ### Paired financial and spending reviews
 
-For `GET /api/export/ai-reviews/zip`, the default pair (`mode=standard`)
-keeps spending lines with no purchase lots. `include_purchases=true` selects
-`full`. The explicit `overview=true` option takes precedence over purchase
-and reference options. It selects `overview`, reducing the same validated
+Both GET and POST on /api/export/ai-reviews/zip require a single mode.
+Full includes purchase lots, ledger and dated reference evidence. Overview
+reduces the same validated
 snapshot to headline sections, amounts, coverage, limits and large purchases.
 It omits free-form snapshot notes, the expense ledger, trade and lot details,
 full return records and the detailed catalogue. In the overview,
@@ -16177,7 +16281,7 @@ full return records and the detailed catalogue. In the overview,
 field states describe the source report. `coverage.omitted_sections` names the
 sections removed by selection. Omission alone implies no zero or data gap.
 
-The overview keeps four projections in `sections.clean_returns.data`.
+The overview keeps three projections in `sections.clean_returns.data`.
 `monthly_activity` summarizes executions, deliveries and proven closures by account and instrument.
 `position_results` retains the source account, exact ISIN, dates, whether
 the position remained open at `closing_date`, valuation, P&L and its limits.
@@ -16190,18 +16294,40 @@ cutoff (`delivered_later`). Quantities on these
 rows do not increase or reduce the settled inventory at `as_of`. An empty
 list retains the trade coverage limits.
 
-`purchase_results` uses a single ordered `columns` array for all `rows`.
-Each row represents one observed purchase in full-report order. Join to
-`position_results` by the same file's `account_ref` and `isin`. Keep equal
-purchases separate. `date` is the execution date, `closing_date` the end of
-the account observation period. Quantities are units bought and still held.
-The table's own `purchase_results.units` overrides the section's kopeck unit.
-`money=decimal_rubles` applies to `*_rub` strings with two decimal places.
-`rate=percentage_points` and `annualized=false` describe `return_percent`
-over the holding period (at most four places, half-up). `reason` carries
-the same missing input as the lot total, or `zero_basis` when only the
-percentage is undefined because its denominator is zero. Missing rows do
-not establish zero purchases.
+Financial 3.32 and 3.33 share the local ai_financial_review.v3_32_33.common
+schema, with a mandatory comparison only in 3.33. Bind the common resource
+by its $id for offline validation. The service expands the local resource
+without network access. Earlier formats keep their original schemas.
+The full archive retains individual purchases in accounts[].instruments[].purchases.
+Use portfolio_evidence for monthly execution, settlement and delivery totals
+and account-specific price results, payouts and known fees. Do not aggregate
+rates across accounts. Missing positions or partial coverage cannot prove no activity.
+
+For the same export_pair_id, resolve analysis.spending_month against the
+spending file's months[].month. Only identical shared fields may be omitted.
+Mortgage and financial evidence stay with the financial report. Spending
+[1.5](schemas/ai_spending_review.v1_5.schema.json) uses analysis.accounts for periods and gaps. It also retains separate
+statement_coverage bounds when the bank's dates cannot be recovered there.
+The presence of a manual file, accepted contributions and reporting rows
+are separate facts. Use category_ref within this pair only. Counts and
+evidence indexes are integers. *_kopecks, report_sources and diary_sources
+use decimal strings of integer kopecks. Ruble strings use two decimal places.
+A fraction of 0.01 equals one percent or 100 basis points.
+
+forecast_evidence contains plan and, for the latest closed month, current.
+A partial horizon qualifies the forecast and calendar. Principal is not income.
+On account settings changes, preserve the prior capital and return flags for
+already closed months on first change. Explicit dated return membership takes
+precedence for its own period. An account leaves the payout scope only when
+both flags exclude it. Migration 0094 does not infer earlier changes.
+A gold quantity conflict belongs to the actual valuation snapshot within the
+confirmed history. It does not move to a later month merely because a more
+recent price was saved.
+budget_evidence separates observed receipts, destinations, consumption,
+coverage and adjacent-month comparability. income_summary reuses T1 windows.
+mortgage_coverage_gap.amount is liquid capital net of the confirmed mortgage.
+property_equity is the recorded property value less that mortgage. Net worth
+adds equity to liquid capital. Neither scenario certifies a market price.
 
 POST adds the same reviewed comparison selection and revision.
 One read transaction builds both JSON files. Only the complete archive is
@@ -16352,9 +16478,9 @@ Existing 3.20 and 3.21 files retain their original price-source enum.
 ### Financial review composition and consumer constraints
 
 **Current generation** uses `GET /api/export/ai-financial-review/json` for
-the ordinary read-only `3.28.0` download. With a selected [index comparison](#c7-single-account-comparison),
+the read-only `3.32.0` financial download. With a selected [index comparison](#c7-single-account-comparison),
 POST to the same route with the same input and `revision`. This emits
-[`3.29.0`](schemas/ai_financial_review.v3_29.schema.json) with
+[`3.33.0`](schemas/ai_financial_review.v3_33.schema.json) with
 `sections.returns_summary.data.benchmark` containing the same backend comparison
 and a file-local `account_ref`. The report excludes raw CSV, revision, database
 and source account IDs. Recompute in the report snapshot and return 409 when
@@ -16404,7 +16530,10 @@ No migration, provider refresh, cloud upload, LLM call or persisted export is ad
 
 **Schema name:** `hermes.finance.ai_financial_review`
 
-**Ordinary download schema** [`3.28.0`](schemas/ai_financial_review.v3_28.schema.json).
+**Current financial schema** [3.32.0](schemas/ai_financial_review.v3_32.schema.json)
+uses [the shared contract](schemas/ai_financial_review.v3_32_33.common.schema.json).
+Saved [3.30.0](schemas/ai_financial_review.v3_30.schema.json) and
+[3.31.0](schemas/ai_financial_review.v3_31.schema.json) keep the previous contract.
 Saved [3.26.0](schemas/ai_financial_review.v3_26.schema.json) and
 [3.27.0](schemas/ai_financial_review.v3_27.schema.json) predate the annual document checks.
 Saved [3.24.0](schemas/ai_financial_review.v3_24.schema.json) and
@@ -16473,11 +16602,13 @@ Saved [3.18.0](schemas/ai_financial_review.v3_18.schema.json),
   Opening and closing amounts, net funding excluding gifts, broker gifts and
   P&L are nullable integer kopeck strings. TWRR, period XIRR and Modified
   Dietz are period fractions rounded half-up to at most six decimal places.
-  Each row keeps `exact_twrr` separate from `daily_twrr`. For a single account,
+  Each row keeps `exact_twrr` separate from `daily_twrr`. For a single account
+  or a fully verified group in 3.30/3.31,
   `exact_twrr.value` copies the nonannualized result supplied by the calendar
   with `basis=statement_no_external_flows` for verified endpoints and holdings
-  without external movements. A null object means the exact rate is unavailable,
-  including for the combined scope. Never substitute an estimate. The status and
+  without external movements. A reviewed XML basis uses
+  `statement_no_external_flows_xml`. Earlier 3.26–3.29 formats retain the
+  null-only combined field. Never substitute an estimate. The status and
   reason under `daily_twrr` apply only to that estimate. Period warnings retain
   direct Dietz and period XIRR reason codes from the domain. Keep available
   endpoint results when intermediate prices are missing. Preserve the exact portfolio
@@ -16536,6 +16667,16 @@ Saved [3.18.0](schemas/ai_financial_review.v3_18.schema.json),
   choices. Recover closed instrument amounts only with complete independent
   event and inventory reconciliation. A provisional subtotal cannot certify
   the instrument rate or allocate an account-level expense.
+- `GET /api/returns/statement-periods/review` previews a range of up to twelve
+  months by previous closing `start`, closing `end` and optional `account_id`.
+  Omission selects the complete group. Inspect each statement, known movements,
+  linked account and boundary differences. `POST` on the same path revalidates
+  the preview token, range, selection and current file. Confirmation requires
+  an explicit continuous participation and no-crossings assertion with separate
+  approval of any new XML priority. Revocation removes only selected current
+  keys. Exclusive adjacent staging plus replacement preserves other decisions.
+  Invalid files, stale previews and failed checks prevent writes. The API never
+  takes a rate or a path. This local decision does not change the SQL ledger.
 - Explicit `POST /api/returns/statement-periods/quotes` accepts only `end`.
   Derive the missing ISIN and date pairs locally. The T-Invest reference,
   candle and bond accrual requests omit quantities, balances, statement

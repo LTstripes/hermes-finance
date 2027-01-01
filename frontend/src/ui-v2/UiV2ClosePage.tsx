@@ -29,16 +29,17 @@ import { OverflowMenu, OverflowMenuItem } from "../components/ui/OverflowMenu";
 import { formatDate, formatMonth } from "../lib/format";
 import { MONTH_STATUS_LABELS } from "../lib/labels";
 import { queryKeys } from "../queryClient";
-import { MonthDraftPayouts } from "./MonthDraftPayouts";
 import { DiaryClose } from "./DiaryClose";
+import { MonthDraftPayouts } from "./MonthDraftPayouts";
+import { MonthIntake } from "./MonthIntake";
 import { MonthNavigationGuard } from "./MonthNavigationGuard";
-import { PositionPriceNotice } from "./PositionPriceNotice";
 import {
   monthWorkspacePath,
   resolveMonthSelection,
   selectNewestDraftAfterLatestClosed,
   sortReportingMonths,
 } from "./monthSelection";
+import { PositionPriceNotice } from "./PositionPriceNotice";
 import UiV2MonthEditorPage, { type EditorSection } from "./UiV2MonthEditorPage";
 import {
   figureText,
@@ -398,6 +399,17 @@ export default function UiV2ClosePage() {
     const panelStep = workflow.checklist?.steps.find((step) => step.id === panel);
     content = !panel ? (
       <>
+        <MonthIntake
+          key={[
+            workflow.month.id,
+            workflow.month.year,
+            workflow.month.month,
+            workflow.month.status,
+          ].join("-")}
+          id={workflow.month.id}
+          month={String(workflow.month.year) + "-" + String(workflow.month.month).padStart(2, "0")}
+          closed={closed}
+        />
         <MonthOverview pathFor={panelPath} workflow={workflow} />
         {closed ? (
           <p>

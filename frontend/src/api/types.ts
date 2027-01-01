@@ -375,8 +375,8 @@ export type IncomeEntry = {
   reporting_month_id: number;
   income_type: IncomeType;
   name: string;
-  gross_amount: MoneyValue;
-  tax_amount: MoneyValue;
+  gross_amount: MoneyValue | null;
+  tax_amount: MoneyValue | null;
   net_amount: MoneyValue;
   received_at: string | null;
   is_recurring: boolean;
@@ -389,8 +389,8 @@ export type IncomeCreate = {
   reporting_month_id: number;
   income_type: string;
   name: string;
-  gross_amount: MoneyValue;
-  tax_amount: MoneyValue;
+  gross_amount: MoneyValue | null;
+  tax_amount: MoneyValue | null;
   net_amount: MoneyValue;
   received_at?: string | null;
   is_recurring?: boolean;
@@ -414,8 +414,8 @@ export type IncomeUpdate = {
 
 /** Minimal summary slice used by E04 salary editor. */
 export type SalaryTaxSummary = {
-  tax: MoneyValue;
-  calculated_net: MoneyValue;
+  tax: MoneyValue | null;
+  calculated_net: MoneyValue | null;
   parts?: Array<{ rate_bps: number; taxable: MoneyValue; tax: MoneyValue }>;
 };
 
@@ -438,6 +438,20 @@ export type MonthSummary = {
     forecast_goal_progress_pct?: string | null;
     warnings?: string[];
   };
+};
+
+export type HousingScenarios = {
+  as_of: string;
+  unit: "RUB";
+  status: "available" | "partial" | "unavailable";
+  reason_codes: string[];
+  liquid_capital_net: string | null;
+  mortgage_balance: string | null;
+  coverage_pct: string | null;
+  amount: string | null;
+  estimated_value: string | null;
+  property_equity: string | null;
+  total_net_worth: string | null;
 };
 
 export type DashboardMortgage = {
@@ -613,7 +627,52 @@ export type UpcomingEventsWindow = {
   items: CashFlowLadderEvent[];
 };
 
+export type ForecastStatus =
+  | "confirmed_empty"
+  | "complete"
+  | "partial"
+  | "unavailable"
+  | "unknown_rate";
+type ForecastTotals = {
+  dated_income: string | null;
+  confirmed_income: string | null;
+  estimated_income: string | null;
+  deposit_estimate: string | null;
+  principal: string | null;
+  income: string | null;
+};
+export type AnnualForecast = {
+  status: ForecastStatus;
+  from_date: string;
+  to_date_exclusive: string;
+  last_known_payment: string | null;
+  totals: ForecastTotals;
+  months: Array<ForecastTotals & { month: string }>;
+  positions: Array<{
+    account_id: number;
+    instrument_id: number;
+    account_name: string;
+    instrument_name: string;
+    status: ForecastStatus;
+    last_known_payment: string | null;
+  }>;
+  deposits: Array<{
+    account_id: number;
+    deposit_id: number;
+    account_name: string;
+    name: string;
+    kind: "deposit" | "savings";
+    end_date: string | null;
+    rate_bps: number;
+    state: string;
+    included: boolean;
+    amount: string | null;
+    assumed_constant_rate: boolean;
+  }>;
+};
+
 export type CashFlowLadder = {
+  forecast?: AnnualForecast | null;
   period?: {
     from_date: string;
     to_date: string;
@@ -947,6 +1006,7 @@ export type DashboardSlice = {
     capital_change?: MonthlyCapitalChange | null;
   };
   mortgage: DashboardMortgage;
+  housing?: HousingScenarios;
   historical_series?: CapitalHistoryPoint[];
   asset_allocation?: AssetAllocationPoint[];
   asset_allocation_delta?: AssetAllocationPoint[];

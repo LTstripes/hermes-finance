@@ -245,14 +245,29 @@ class PreviewLink(StrictRequest):
     remember: bool = False
 
 
+class PendingDecision(StrictRequest):
+    fingerprint: str = Field(min_length=64, max_length=64)
+    ordinal: int = Field(ge=1)
+    action: Literal["accept", "exclude", "defer"]
+
+
+class PendingDecisions(StrictRequest):
+    token: str = Field(min_length=64, max_length=64)
+    pending: list[PendingDecision] = Field(min_length=1)
+
+
 class PreviewDecisions(StrictRequest):
     choices: list[Choice] = Field(default_factory=list)
+    pending: list[PendingDecision] = Field(default_factory=list)
+    revision: str | None = None
     entry_links: list[PreviewLink] = Field(default_factory=list)
     skip_error_lines: list[int] | None = None
 
 
 class ApplyPreview(StrictRequest):
     confirm_removal: bool = False
+    confirm_partial: bool = False
+    revision: str | None = None
     skip_unreadable_manual: bool = False
 
 
@@ -331,6 +346,13 @@ def _options(choices: str, skip_error_lines: str) -> tuple[list[dict], list[int]
     return [c.model_dump() for c in parsed], skipped
 
 
+def _pending(value: str) -> list[dict]:
+    try:
+        return [c.model_dump() for c in TypeAdapter(list[PendingDecision]).validate_json(value)]
+    except ValidationError as error:
+        raise ValueError("Проверь решения по платежам в обработке") from error
+
+
 @router.post("/uploads/preview")
 async def preview(
     session: SessionDep,
@@ -338,6 +360,7 @@ async def preview(
     source: Annotated[Literal["alfa_csv", "sber_pdf", "manual_md"], Form()],
     month: Annotated[str, Form()],
     choices: Annotated[str, Form()] = "[]",
+    pending: Annotated[str, Form()] = "[]",
     skip_error_lines: Annotated[str, Form()] = "[]",
 ):
     content = await file.read()
@@ -351,6 +374,7 @@ async def preview(
             filename=file.filename or "",
             content=content,
             choices=decisions,
+            pending_decisions=_pending(pending),
             skip_error_lines=skipped,
         )
 
@@ -365,7 +389,9 @@ async def apply(
     month: Annotated[str, Form()],
     preview_token: Annotated[str, Form()],
     confirm_disappearance: Annotated[bool, Form()] = False,
+    confirm_partial: Annotated[bool, Form()] = False,
     choices: Annotated[str, Form()] = "[]",
+    pending: Annotated[str, Form()] = "[]",
     skip_error_lines: Annotated[str, Form()] = "[]",
 ):
     content = await file.read()
@@ -380,7 +406,9 @@ async def apply(
             content=content,
             preview_token=preview_token,
             confirm_disappearance=confirm_disappearance,
+            confirm_partial=confirm_partial,
             choices=decisions,
+            pending_decisions=_pending(pending),
             skip_error_lines=skipped,
         )
 
@@ -447,6 +475,17 @@ def category_history(
 @router.get("/exceptions")
 def exceptions(month: str, session: SessionDep):
     return _call(session, lambda: insights.exceptions(session, month))
+
+
+@router.post("/exceptions/pending")
+def choose_pending(month: str, body: PendingDecisions, session: SessionDep):
+    return _call(
+        session,
+        lambda: diary.decide_pending(
+            session, month, [row.model_dump() for row in body.pending], body.token
+        ),
+        write=True,
+    )
 
 
 @router.post("/exceptions/decisions")
@@ -540,6 +579,8 @@ def preview_decisions(
             [choice.model_dump() for choice in body.choices],
             [link.model_dump() for link in body.entry_links],
             body.skip_error_lines,
+            [row.model_dump() for row in body.pending],
+            body.revision,
         ),
     )
 

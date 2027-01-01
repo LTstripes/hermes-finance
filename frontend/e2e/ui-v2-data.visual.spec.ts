@@ -558,7 +558,9 @@ test("ui-v2 Files desktop: exports and irreversible restore remain separated", a
   await expect(page.locator("#files-backups-title")).toBeFocused();
   await expect(page.getByText("Необратимо")).toHaveCount(0);
   await expect(page.getByText(evidence.backup.name)).toBeVisible();
-  await expect(page.getByText("Технические выгрузки").locator("..")).not.toHaveAttribute("open");
+  await expect(
+    page.getByText("Импорт MyBroker и справочник облигаций").locator(".."),
+  ).not.toHaveAttribute("open");
 
   await expect(page.getByRole("menuitem")).toHaveCount(0);
   await page.getByRole("button", { name: `Действия с копией ${evidence.backup.name}` }).click();

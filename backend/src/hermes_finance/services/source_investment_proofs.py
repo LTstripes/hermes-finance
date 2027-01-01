@@ -50,7 +50,15 @@ _PDF_PRICE_REVISION = "source_investment_semantics_v39"
 _REVIEWED_GIFT_REVISION = "source_investment_semantics_v40"
 _AO_TRANSFER_REVISION = "source_investment_semantics_v41"
 _NINE_MONTH_REVISION = "source_investment_semantics_v42"
-SEMANTICS_REVISION = _NINE_MONTH_REVISION
+_XIRR_CERTIFICATION_REVISION = "source_investment_semantics_v43"
+_FORECAST_SCOPE_REVISION = "source_investment_semantics_v44"
+SEMANTICS_REVISION = _FORECAST_SCOPE_REVISION
+_CASEFOLDED_AO_REVISIONS = (
+    _AO_TRANSFER_REVISION,
+    _NINE_MONTH_REVISION,
+    _XIRR_CERTIFICATION_REVISION,
+    _FORECAST_SCOPE_REVISION,
+)
 _V29_COMPAT_CODE = _ACCOUNT_ADJUSTMENTS_REVISION
 _V30_COMPAT_CODE = _PAYOUT_RECONCILIATION_REVISION
 _V28_COMPAT_CODE = "source_investment_semantics_v28"
@@ -65,7 +73,7 @@ _GIFT_COMPAT_CODES = (
 
 
 def uses_casefolded_ao() -> bool:
-    return SEMANTICS_REVISION in {_AO_TRANSFER_REVISION, _NINE_MONTH_REVISION}
+    return SEMANTICS_REVISION in _CASEFOLDED_AO_REVISIONS
 
 
 def uses_statement_account_adjustments(*, preview: bool) -> bool:
@@ -84,8 +92,7 @@ def uses_statement_account_adjustments(*, preview: bool) -> bool:
         _PDF_BOUNDARY_REVISION,
         _PDF_PRICE_REVISION,
         _REVIEWED_GIFT_REVISION,
-        _AO_TRANSFER_REVISION,
-        _NINE_MONTH_REVISION,
+        *_CASEFOLDED_AO_REVISIONS,
     }
 
 
@@ -493,8 +500,7 @@ def _snapshot(
             _PDF_BOUNDARY_REVISION,
             _PDF_PRICE_REVISION,
             _REVIEWED_GIFT_REVISION,
-            _AO_TRANSFER_REVISION,
-            _NINE_MONTH_REVISION,
+            *_CASEFOLDED_AO_REVISIONS,
         }
     ):
         # V9 retains additional uncounted native Money observations and marks
@@ -613,19 +619,20 @@ def _snapshot(
         if SEMANTICS_REVISION in {
             _PDF_PRICE_REVISION,
             _REVIEWED_GIFT_REVISION,
-            _AO_TRANSFER_REVISION,
-            _NINE_MONTH_REVISION,
+            *_CASEFOLDED_AO_REVISIONS,
         }:
             compatible_codes += (_PDF_BOUNDARY_REVISION,)
         if unchanged_money_security_scope and legacy_id_scope:
             compatible_codes += codes + (older_codes if unchanged_scope else ())
+        nine_month_links = SEMANTICS_REVISION in {
+            _NINE_MONTH_REVISION,
+            _XIRR_CERTIFICATION_REVISION,
+            _FORECAST_SCOPE_REVISION,
+        }
         if read_casefolded_ao:
-            # Only V41 already sealed this rule. Never try an older digest
-            # for a receipt with the new transfer grammar.
-            compatible_codes = (
-                (_AO_TRANSFER_REVISION,) if SEMANTICS_REVISION == _NINE_MONTH_REVISION else ()
-            )
-        if SEMANTICS_REVISION == _NINE_MONTH_REVISION:
+            # Only V41 and later receipts seal this transfer grammar.
+            compatible_codes = (_AO_TRANSFER_REVISION,) if nine_month_links else ()
+        if nine_month_links:
             from hermes_finance.statement_import.investment_money import newly_linked_dividend
 
             # Do not silently add a PDF link to an old proof, or stale another
@@ -638,6 +645,16 @@ def _snapshot(
                 if isinstance((text := row.get("narrative")), str)
             ):
                 compatible_codes = ()
+        # V42 already reviewed the nine-month links. V43 can certify more
+        # XIRR roots on read, using the same sealed evidence and live inputs.
+        if read_casefolded_ao and SEMANTICS_REVISION in {
+            _XIRR_CERTIFICATION_REVISION,
+            _FORECAST_SCOPE_REVISION,
+        }:
+            compatible_codes = (_NINE_MONTH_REVISION, *compatible_codes)
+        # V44 revises projections and presentation, preserving sealed V43 inputs.
+        if read_casefolded_ao and SEMANTICS_REVISION == _FORECAST_SCOPE_REVISION:
+            compatible_codes = (_XIRR_CERTIFICATION_REVISION, *compatible_codes)
         for code in compatible_codes:
             previous = mybroker.digest({**operands, "code": code})
             if read_dependency == previous:

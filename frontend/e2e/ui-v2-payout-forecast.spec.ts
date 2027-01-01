@@ -1,8 +1,8 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import type { DraftPayoutContext, DraftPayoutResult } from "../src/api/payouts";
 import { toKopecks } from "../src/lib/money";
-import { totalIncomeFixture } from "../src/test/totalIncomeFixture";
 import { payrollFixture } from "../src/test/monthSalaryTaxFixtures";
+import { totalIncomeFixture } from "../src/test/totalIncomeFixture";
 
 import {
   makeUiV2PassiveHistory,
@@ -1124,7 +1124,12 @@ test("annual payout calendar keeps the last partial month and never invents a th
   await page.reload();
   await forecast.getByRole("button", { name: "12 месяцев" }).click();
   await expect(sums).toHaveText(["≈ 600 ₽", "≈ 8 400 ₽", "0 ₽"]);
-  await expect(forecast).toContainText("Оценка по вкладам может включать те же проценты");
+  await expect(forecast).toContainText(
+    "Проценты с датой заменяют оценку по тому же счёту за соответствующий месяц.",
+  );
+  await expect(forecast).toContainText(
+    "За пределами оценки по вкладам показаны только выплаты с датой.",
+  );
   await chart.getByRole("button", { name: /Август.*2032/ }).click();
   await expect(periods).toHaveValue("2032-08");
   await expect(chart.getByRole("tooltip")).not.toContainText("Вклады без даты");

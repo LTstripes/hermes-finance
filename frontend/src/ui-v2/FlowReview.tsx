@@ -1,13 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router";
 import {
   type BankLeg,
   type Crossing,
   type FlowGroup,
   type FundingMonth,
-  type Participation,
   getFlowReview,
+  type Participation,
 } from "../api/flowReview";
 import { formatDate } from "../lib/format";
 import { formatPerformancePercent } from "./CapitalPerformanceSummary";
@@ -578,8 +578,13 @@ export function FlowReview(props: {
 }) {
   const location = useLocation();
   const [open, setOpen] = useState(location.hash === "#funding-review");
+  const summary = useRef<HTMLElement>(null);
   useEffect(() => {
-    if (location.hash === "#funding-review") setOpen(true);
+    if (location.hash === "#funding-review") {
+      setOpen(true);
+      summary.current?.focus();
+      summary.current?.scrollIntoView?.({ block: "center" });
+    }
   }, [location.hash]);
   return (
     <details
@@ -588,7 +593,7 @@ export function FlowReview(props: {
       open={open}
       onToggle={(e) => setOpen(e.currentTarget.open)}
     >
-      <summary>Сверить пополнения, выводы и период TWRR</summary>
+      <summary ref={summary}>Сверить пополнения, выводы и период TWRR</summary>
       {open && <ReviewContents {...props} />}
     </details>
   );

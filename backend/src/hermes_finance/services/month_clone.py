@@ -266,6 +266,9 @@ def _copy_salary_settings(session: Session, *, source_id: int, target_id: int) -
     if not rows:
         return
 
+    if any(row.gross_amount_kopecks is None for row in rows):
+        # Last month's net-only receipt supplies no recurring salary setting.
+        return
     first = rows[0]
     session.add(
         IncomeEntry(

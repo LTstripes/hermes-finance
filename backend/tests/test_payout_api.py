@@ -140,6 +140,45 @@ def context_payload(account_id: int, instrument_id: int, snapshot_id: int) -> di
     }
 
 
+def test_excluded_position_sharing_isin_never_enters_provider_queue(tmp_path):
+    database = database_for(tmp_path)
+    provider = RecordingPayoutProvider()
+    try:
+        with database.session_factory() as session:
+            month, active, instrument, _ = build_environment(session)
+            excluded = create_account(
+                session,
+                name="Frozen",
+                account_type="brokerage",
+                include_in_capital=False,
+                include_in_returns=False,
+            )
+            hidden = create_position_snapshot(
+                session,
+                reporting_month_id=month,
+                account_id=excluded.id,
+                instrument_id=instrument,
+                quantity="2",
+                average_cost_per_unit="1.00",
+                market_price_per_unit="1.00",
+                price_date=date(2030, 5, 12),
+            )
+            data = context_payload(excluded.id, instrument, hidden.id)
+        with TestClient(create_app(database, payout_provider=provider)) as client:
+            route = f"/api/months/{month}"
+            assert client.post(route + "/payout-preview", json=data).status_code == 422
+            assert not provider.requests
+            result = client.post(
+                route + "/payout-batch-preview", json={"forecast_version": "v1"}
+            ).json()
+            assert [row["account_id"] for row in result["items"]] == [active]
+            assert len(provider.requests) == 1
+            coverage = client.get(route + "/cash-flow-ladder").json()["forecast"]
+            assert [row["account_id"] for row in coverage["positions"]] == [active]
+    finally:
+        database.engine.dispose()
+
+
 def test_preview_uses_local_mapping_exact_horizon_and_reads_closed_month(tmp_path: Path) -> None:
     database = database_for(tmp_path)
     provider = RecordingPayoutProvider()

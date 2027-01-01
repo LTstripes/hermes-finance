@@ -1,6 +1,6 @@
-import type { IncomeCreate, IncomeEntry, IncomeType, MoneyValue } from "../api/types";
 import { createIncome, deleteIncome, replaceSalaryIncome, updateIncome } from "../api/incomes";
-import { isBlankMoney, rub, sumMoneyAmounts } from "../lib/money";
+import type { IncomeCreate, IncomeEntry, IncomeType, MoneyValue } from "../api/types";
+import { isBlankMoney, normalizeMoneyInput, rub, sumMoneyAmounts } from "../lib/money";
 
 export function findIncome(entries: IncomeEntry[], type: IncomeType): IncomeEntry | undefined {
   const matches = entries.filter((entry) => entry.income_type === type);
@@ -11,14 +11,18 @@ export function findIncome(entries: IncomeEntry[], type: IncomeType): IncomeEntr
   return {
     ...first,
     name: "Зарплата",
-    gross_amount: {
-      amount: sumMoneyAmounts(matches.map((entry) => entry.gross_amount.amount)),
-      currency: "RUB",
-    },
-    tax_amount: {
-      amount: sumMoneyAmounts(matches.map((entry) => entry.tax_amount.amount)),
-      currency: "RUB",
-    },
+    gross_amount: matches.some((e) => e.gross_amount === null)
+      ? null
+      : {
+          amount: sumMoneyAmounts(matches.map((entry) => entry.gross_amount?.amount ?? "")),
+          currency: "RUB",
+        },
+    tax_amount: matches.some((e) => e.tax_amount === null)
+      ? null
+      : {
+          amount: sumMoneyAmounts(matches.map((entry) => entry.tax_amount?.amount ?? "")),
+          currency: "RUB",
+        },
     net_amount: {
       amount: sumMoneyAmounts(matches.map((entry) => entry.net_amount.amount)),
       currency: "RUB",
@@ -33,7 +37,7 @@ type SimpleLine = {
   existing?: IncomeEntry;
 };
 
-/** Upsert a simple income line where gross = net and tax = 0 (bonus/side/cashback). */
+/** A new bonus records the receipt only. Payroll is a separate source. */
 export async function upsertSimpleIncomeLine(monthId: number, line: SimpleLine): Promise<void> {
   const existing = line.existing;
   if (isBlankMoney(line.amount)) {
@@ -44,6 +48,10 @@ export async function upsertSimpleIncomeLine(monthId: number, line: SimpleLine):
   }
   const money = rub(line.amount);
   const zero: MoneyValue = { amount: "0.00", currency: "RUB" };
+  if (existing && line.type === "bonus") {
+    await updateIncome(existing.id, { net_amount: money });
+    return;
+  }
   if (existing) {
     await updateIncome(existing.id, {
       name: line.name,
@@ -59,8 +67,8 @@ export async function upsertSimpleIncomeLine(monthId: number, line: SimpleLine):
     reporting_month_id: monthId,
     income_type: line.type,
     name: line.name,
-    gross_amount: money,
-    tax_amount: zero,
+    gross_amount: line.type === "bonus" ? null : money,
+    tax_amount: line.type === "bonus" ? null : zero,
     net_amount: money,
     is_recurring: false,
     include_in_cash_flow: true,
@@ -86,6 +94,18 @@ export async function upsertSalaryLine(monthId: number, line: SalaryLine): Promi
     return;
   }
 
+  if (
+    isBlankMoney(line.gross) &&
+    !isBlankMoney(line.actualNet) &&
+    normalizeMoneyInput(line.actualNet) !== "0.00"
+  ) {
+    await replaceSalaryIncome(monthId, {
+      gross_amount: null,
+      tax_amount: null,
+      net_amount: rub(line.actualNet),
+    });
+    return;
+  }
   const gross = rub(isBlankMoney(line.gross) ? "0" : line.gross);
   const net = rub(isBlankMoney(line.actualNet) ? "0" : line.actualNet);
   await replaceSalaryIncome(monthId, {

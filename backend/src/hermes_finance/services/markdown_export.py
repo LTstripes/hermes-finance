@@ -22,8 +22,8 @@ if TYPE_CHECKING:
 class IncomeReportRow:
     name: str
     income_type: str
-    gross: RubleAmount
-    tax: RubleAmount
+    gross: RubleAmount | None
+    tax: RubleAmount | None
     net: RubleAmount
 
 
@@ -249,7 +249,9 @@ def _render_kpis(lines: list[str], dashboard: DashboardResult) -> None:
             ("Денежный остаток месяца", _format_money(summary.cash_balance.total)),
             (
                 "Налог с зарплаты (расчётный)",
-                _format_money(RubleAmount(summary.salary_tax.tax_kopecks)),
+                _format_money(
+                    RubleAmount(summary.salary_tax.tax_kopecks) if summary.salary_tax else None
+                ),
             ),
             ("Фактический net зарплаты", _format_money(summary.salary_actual_net)),
             (

@@ -44,6 +44,7 @@ import { AlfaDepositImport } from "./AlfaDepositImport";
 import { MonthMoneyInput } from "./MonthMoneyInput";
 import { MonthSaveBar } from "./MonthSaveBar";
 import { SavingContract, SavingTotals, useTerms } from "./SavingContract";
+import { SavingRenewals } from "./SavingRenewals";
 import styles from "./UiV2MonthAssets.module.css";
 import type { MonthEditorContext } from "./UiV2MonthEditorPage";
 
@@ -1203,6 +1204,17 @@ function MonthAssetsBody({ context }: { context: MonthEditorContext }) {
                   termsQuery.isSuccess && !termsQuery.isFetching && !depositTotalsUnconfirmed
                     ? termsQuery.data
                     : undefined
+                }
+              />
+              <SavingRenewals
+                key={monthId}
+                context={context}
+                disabled={
+                  busy ||
+                  localDirty ||
+                  depositsForeign ||
+                  depositTotalsUnconfirmed ||
+                  pendingCreated !== null
                 }
               />
               {!readOnly && !closed && !depositsForeign && (

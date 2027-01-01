@@ -312,6 +312,20 @@ function show(query: string) {
   );
 }
 
+it("does not ask for provider mapping for accounts excluded in this period", async () => {
+  vi.mocked(getPayoutRefreshStatus).mockResolvedValue({
+    reporting_month_id: 7,
+    excluded_account_ids: [1],
+    positions_changed: 0,
+    items: [],
+  });
+  vi.mocked(listPayoutCalendar).mockResolvedValue([]);
+  show("?month=7");
+  await waitFor(() => expect(getCloseReadiness).toHaveBeenCalled());
+  expect(getInstrumentMapping).not.toHaveBeenCalled();
+  expect(screen.queryByText(/нет сопоставления с T-Invest/)).not.toBeInTheDocument();
+});
+
 it("uses the exact month and preserves the selected month in income navigation", async () => {
   show("?month=7&from=monthly-close-v2&monthId=7&step=future_payouts&scope=synthetic#target");
   await openDetails();

@@ -177,8 +177,8 @@ class TaxPartOut(BaseModel):
 class SalaryTaxOut(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    tax: MoneyValue
-    calculated_net: MoneyValue
+    tax: MoneyValue | None
+    calculated_net: MoneyValue | None
     parts: list[TaxPartOut]
 
 
@@ -505,8 +505,8 @@ def _summary_out(month: object, summary: MonthlySummaryResult) -> MonthlySummary
             ),
         ),
         salary_tax=SalaryTaxOut(
-            tax=_money(tax.tax_kopecks),
-            calculated_net=_money(tax.calculated_net_kopecks),
+            tax=_money(tax.tax_kopecks) if tax is not None else None,
+            calculated_net=_money(tax.calculated_net_kopecks) if tax is not None else None,
             parts=[
                 TaxPartOut(
                     from_kopecks=_money(part.from_kopecks),
@@ -517,7 +517,7 @@ def _summary_out(month: object, summary: MonthlySummaryResult) -> MonthlySummary
                     taxable=_money(part.taxable_kopecks),
                     tax=_money(part.tax_kopecks),
                 )
-                for part in tax.parts
+                for part in (tax.parts if tax is not None else ())
             ],
         ),
         salary_actual_net=_money(summary.salary_actual_net),
@@ -794,22 +794,53 @@ def dashboard_to_out(dashboard: DashboardResult) -> DashboardOut:
     )
 
 
-@router.get("/{month_id}/dashboard", response_model=DashboardOut)
+class HousingScenarios(BaseModel):
+    as_of: str
+    unit: str
+    status: str
+    reason_codes: list[str]
+    liquid_capital_net: str | None
+    mortgage_balance: str | None
+    coverage_pct: str | None
+    amount: str | None
+    estimated_value: str | None
+    property_equity: str | None
+    total_net_worth: str | None
+
+
+class DashboardDetailOut(DashboardOut):
+    housing: HousingScenarios
+
+
+@router.get("/{month_id}/dashboard", response_model=DashboardDetailOut)
 @cached_read_endpoint
 def get_month_dashboard(
     month_id: int,
     forecast_version: str = Query(default=DEFAULT_FORECAST_VERSION, min_length=1, max_length=32),
     include_capital_change: bool = True,
     session: Session = Depends(session_for_request),
-) -> DashboardOut:
-    return with_event_short_names(
+) -> DashboardDetailOut:
+    from hermes_finance.services.properties import housing_scenarios
+
+    dashboard = build_dashboard(
         session,
-        dashboard_to_out(
-            build_dashboard(
-                session,
-                month_id,
-                forecast_version=forecast_version,
-                include_capital_change=include_capital_change,
-            )
-        ),
+        month_id,
+        forecast_version=forecast_version,
+        include_capital_change=include_capital_change,
     )
+    source = dashboard.summary.portfolio_source_coverage
+    housing = housing_scenarios(
+        session,
+        dashboard.month,
+        dashboard.summary.liquid_capital.liquid_capital_net
+        if source and source.capital_status != "unavailable"
+        else None,
+        partial=bool(source and source.capital_status == "partial"),
+        coverage=(dashboard.mortgage.coverage_pct, dashboard.mortgage.gap),
+    )
+    data = dashboard_to_out(dashboard)
+    if housing["status"] == "unavailable":
+        data.mortgage.gap = None
+        data.mortgage.coverage_pct = None
+        data.kpis.mortgage_coverage_pct = None
+    return with_event_short_names(session, DashboardDetailOut(**data.model_dump(), housing=housing))

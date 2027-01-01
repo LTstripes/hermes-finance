@@ -82,7 +82,7 @@ describe("saved-data write notifications", () => {
     "/api/statement-import/prepare",
     "/api/months/1/scenario-lab",
     "/api/broker-statement-what-if/context",
-    "/api/months/1/ai-analysis-bundle",
+    "/api/export/ai-reviews/zip?mode=full",
   ])("keeps evidence during read-only POST %s", async (path) => {
     const listener = vi.fn();
     const stop = subscribeApiWrites(listener);

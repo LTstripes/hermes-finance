@@ -4,6 +4,7 @@ from calendar import monthrange
 from collections import defaultdict
 from datetime import timedelta
 
+from hermes_finance.database import snapshot_read_result
 from hermes_finance.domain.values import RubleAmount
 from hermes_finance.services.ai_review_presentation import display_fraction
 from hermes_finance.services.investment_results import read_investment_results
@@ -142,6 +143,15 @@ def _class_prices(window, market, refs):
     }
 
 
+def monthly_result(session, month):
+    def build():
+        return read_investment_results(session, reporting_month_id=month.id, months=(1,))
+
+    if session is None:
+        return build()
+    return snapshot_read_result(session, "ai_monthly_investment_result", month.id, build)
+
+
 def _monthly_prices(session, month, refs, bridge):
     flow = (bridge or {}).get("flow_breakdown")
     if not flow:
@@ -152,7 +162,7 @@ def _monthly_prices(session, month, refs, bridge):
     start = first - timedelta(days=1)
     if bridge["period_start"] != first.isoformat() or bridge["period_end"] != end.isoformat():
         return _unavailable("period_mismatch")
-    result = read_investment_results(session, reporting_month_id=month.id, months=(1,))
+    result = monthly_result(session, month)
     (window,) = result["windows"]
     if result["snapshot_date"] != end or window["period"] != {"start": start, "end": end}:
         return _unavailable("period_mismatch")

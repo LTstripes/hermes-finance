@@ -140,6 +140,9 @@ def update_account(
         if duplicate is not None:
             raise ValueError("external_code must be unique when provided")
 
+    from hermes_finance.services.payout_scope import preserve_closed_scope
+
+    preserve_closed_scope(session, account, include_in_capital, include_in_returns)
     if normalized_name is not None:
         account.name = normalized_name
     if (

@@ -1,0 +1,68 @@
+.wrap {
+  margin: 8px 0;
+  scroll-margin-top: 90px;
+  min-width: 0;
+}
+.sheet,
+.entry,
+.check {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: var(--r);
+  font-size: var(--t-sm);
+  line-height: 1.5;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.sheet {
+  margin-top: 12px;
+}
+.sheet p {
+  margin: 0;
+}
+.entry {
+  margin: 0;
+  background: var(--surface);
+}
+.entry input:read-only:not([type="checkbox"]) {
+  background: var(--surface-2);
+}
+.entry legend {
+  padding-inline: 6px;
+  font-weight: 600;
+}
+.history {
+  padding-block: 4px;
+  border-block-end: 1px solid var(--line);
+}
+.history summary {
+  padding-block: 6px;
+  cursor: pointer;
+  font-weight: 600;
+}
+.tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.figures {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr));
+  gap: 10px;
+}
+.entry .parts {
+  grid-template-columns: repeat(auto-fit, minmax(min(156px, 100%), 1fr));
+  gap: 10px;
+}
+.figures strong {
+  display: block;
+  font-size: 1rem;
+  font-variant-numeric: tabular-nums;
+}
+.check button {
+  justify-self: start;
+}

@@ -223,6 +223,7 @@ def review_clean_returns(
     instrument_names,
     include_purchases=True,
     history_month_ids=None,
+    portfolio_refs=None,
 ):
     """Project names, dated receipts and existing guarded exact-ISIN summaries.
 
@@ -458,6 +459,9 @@ def review_clean_returns(
     )
     for row, original in zip(data["gold"], overall["gold"]["histories"], strict=True):
         key = original["account_id"], original["instrument_id"]
+        if portfolio_refs is not None:
+            row["portfolio_account_ref"] = portfolio_refs[0].get(key[0])
+            row["portfolio_instrument_ref"] = portfolio_refs[1].get(key[1])
         snapshot = latest.get(key)
         row["valuation_coverage"] = gold_coverage(original, snapshot)
         if snapshot:
@@ -478,6 +482,14 @@ def review_clean_returns(
         }
     data["gold_snapshots"] = [
         {
+            **(
+                {
+                    "portfolio_account_ref": portfolio_refs[0].get(row["account_id"]),
+                    "portfolio_instrument_ref": portfolio_refs[1].get(row["instrument_id"]),
+                }
+                if portfolio_refs is not None
+                else {}
+            ),
             "name": instrument_names.get(row["instrument_id"], "Золото"),
             "account_name": account_names.get(row["account_id"], "Счёт золота"),
             "valuation_date": row["date"],

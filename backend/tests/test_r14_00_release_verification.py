@@ -49,6 +49,10 @@ TRANSITION = (
     "0088_diary_analysis",
     "0089_owner_reference",
     "0090_diary_labels",
+    "0091_saving_renewals",
+    "0092_statement_partial",
+    "0093_net_receipts",
+    "0094_payout_account_scope",
 )
 
 
@@ -82,7 +86,7 @@ def test_recovery_graph_accepts_published_0058_to_selected_head():
     )
     assert proof.relationship == "forward_upgrade"
     assert proof.source_revisions == (PUBLISHED_HEAD,)
-    assert proof.selected_heads == ("0090_diary_labels",)
+    assert proof.selected_heads == ("0094_payout_account_scope",)
 
 
 @pytest.mark.parametrize("route", ["direct", "each_revision"])

@@ -10,11 +10,11 @@ import {
   spendingApi,
 } from "../../api/spending";
 import type { MoneyValue } from "../../api/types";
-import { ReportMonthSelect } from "../ReportMonthSelect";
 import { Button, Select } from "../../components/ui";
 import { triggerDownload } from "../../lib/download";
 import { formatMonthKey, formatPercent, pluralRu } from "../../lib/format";
 import { queryKeys } from "../../queryClient";
+import { ReportMonthSelect } from "../ReportMonthSelect";
 import sheet from "../ReportSheet.module.css";
 import { moneyText } from "../valueFormat";
 import { wholeMoneyText } from "../wholeMoney";
@@ -99,7 +99,11 @@ export function BankCoverage({ accounts }: { accounts?: StatementCoverage[] }) {
             account.periods.length
               ? account.periods.map(rangeText).join(", ")
               : "период не подтверждён",
-            account.full ? "весь месяц" : "частично",
+            account.full
+              ? "весь месяц"
+              : account.closing_unverified
+                ? "частично, расхождение с шапкой"
+                : "частично",
           ].join(" · "),
         )
         .join(" / ")}
@@ -157,13 +161,21 @@ export function ChartAmount({
     </div>
   );
 }
-export function Money({ value, empty = "—" }: { value?: MoneyValue | null; empty?: string }) {
+export function Money({
+  value,
+  empty = "—",
+  exact = false,
+}: {
+  value?: MoneyValue | null;
+  empty?: string;
+  exact?: boolean;
+}) {
   return (
     <span
       className={value?.amount.startsWith("-") ? `num ${styles.negative}` : "num"}
       title={value ? moneyText(value) : undefined}
     >
-      {wholeMoneyText(value, empty)}
+      {exact ? moneyText(value, empty) : wholeMoneyText(value, empty)}
     </span>
   );
 }

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createIncome, deleteIncome, replaceSalaryIncome, updateIncome } from "../api/incomes";
 import type { IncomeEntry } from "../api/types";
-import { findIncome, upsertSalaryLine } from "./incomeLines";
+import { findIncome, upsertSalaryLine, upsertSimpleIncomeLine } from "./incomeLines";
 
 vi.mock("../api/incomes", () => ({
   createIncome: vi.fn(),
@@ -40,6 +40,14 @@ const duplicateSalary: IncomeEntry = {
 };
 
 describe("salary income helpers", () => {
+  it("keeps payroll components when editing the received bonus", async () => {
+    const existing = { ...existingSalary, income_type: "bonus" as const };
+    await upsertSimpleIncomeLine(7, { type: "bonus", name: "Премия", amount: "173000", existing });
+    expect(updateIncomeMock).toHaveBeenCalledWith(11, {
+      net_amount: { amount: "173000.00", currency: "RUB" },
+    });
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     createIncomeMock.mockResolvedValue(existingSalary);

@@ -131,7 +131,7 @@ def capital_spending_context(
     delta = adjusted = None
     if diary["unresolved"] or total is None:
         status = "needs_review"
-    elif any(item["pending"] for item in diary["contributions"]):
+    elif diary["processing_count"] > diary["accepted_pending_count"]:
         status = "pending"
     else:
         status = "available"

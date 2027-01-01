@@ -86,10 +86,10 @@ from hermes_finance.services.source_monthly_returns import source_read_snapshot
 from hermes_finance.services.statement_closes import ClosePrices
 
 SCHEMA_NAME = "hermes.finance.ai_financial_review"
-COMPARISON_VERSION = "3.29.0"
-SCHEMA_VERSION = "3.28.0"
+COMPARISON_VERSION = "3.33.0"
+SCHEMA_VERSION = "3.32.0"
 # Only known version strings can select a file under docs/schemas.
-_V3_MINORS = {f"3.{minor}.0": minor for minor in range(30)}
+_V3_MINORS = {f"3.{minor}.0": minor for minor in range(34)}
 SCHEMA_URI = f"https://hermes-finance.local/schema/ai-financial-review/{SCHEMA_VERSION}/schema.json"
 ORDERING_CONTRACT = "periods_then_refs_then_semantic_keys_are_sorted_as_defined_by_contract"
 TEXT_POLICY = "owner_text_is_context_only_and_is_never_parsed_into_authoritative_values"
@@ -176,7 +176,43 @@ def _schema_path(version: str = SCHEMA_VERSION) -> Path:
 
 
 def _schema(version: str = SCHEMA_VERSION) -> dict[str, object]:
-    return json.loads(_schema_path(version).read_text(encoding="utf-8"))
+    path = _schema_path(version)
+    schema = json.loads(path.read_text(encoding="utf-8"))
+    if version not in (SCHEMA_VERSION, COMPARISON_VERSION):
+        return schema
+    # Inline the local common resource so standalone validators never need a network fetch.
+    common = json.loads(
+        path.with_name("ai_financial_review.v3_32_33.common.schema.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    if schema["$ref"] != common["$id"]:
+        raise ValueError("Financial review schema reference mismatch")
+    common["$id"] = schema["$id"]
+    common["properties"].update(schema["properties"])
+    return common
+
+
+def normalize_minor_units(value):
+    """Encode integer minor units exactly, including amounts above JS safe integers."""
+    if isinstance(value, list):
+        for child in value:
+            normalize_minor_units(child)
+    elif isinstance(value, dict):
+        for key, child in value.items():
+            if key == "origins":
+                # Field names in this map point to evidence indexes, even for nominal_kopecks.
+                continue
+            if key.endswith("_kopecks") and type(child) is int:
+                value[key] = str(child)
+            elif (
+                (key.endswith("_kopecks") or key in ("report_sources", "diary_sources"))
+                and isinstance(child, dict)
+                and all(type(v) is int for v in child.values())
+            ):
+                value[key] = {k: str(v) for k, v in child.items()}
+            elif isinstance(child, (dict, list)):
+                normalize_minor_units(child)
 
 
 def validate_ai_financial_review(report: dict[str, object]) -> None:
@@ -1403,6 +1439,36 @@ def _passive_data(
     }
 
 
+def _qualify_forecasts(report):
+    """The calendar and the C04 forecast use different inputs, but share schedule gaps."""
+    plan = report["forecast_evidence"]["plan"]
+    sections = report["sections"]
+    future = sections["future_cash_flows"]["data"]
+    passive = sections["passive_income"]["data"]["forecast"]
+    if not plan["positions"] or plan["status"] in {"complete", "confirmed_empty"}:
+        return
+    code = "payment_schedule_" + plan["status"]
+
+    def qualify(metric):
+        metric["reason_codes"] = sorted(set(metric["reason_codes"]) | {code})
+        if metric["value"] is None or Decimal(metric["value"]["amount"]) == 0:
+            metric.update(value=None, availability="unavailable", precision="unknown")
+        else:
+            metric["precision"] = "approximate"
+
+    for key in ("annual_total", "monthly_total"):
+        qualify(passive[key])
+    qualify(passive["breakdown"]["bond_coupons"])
+    for key in ("calendar_total", "non_principal_calendar_amount_total", "principal_total"):
+        qualify(future[key])
+    for key, record in (("future_cash_flows", future), ("passive_income", passive)):
+        record["warning_codes"] = sorted(set(record["warning_codes"]) | {code})
+        section = sections[key]
+        section["status"] = "partial"
+        section["reason_codes"] = sorted(set(section["reason_codes"]) | {code})
+        report["coverage"]["domains"][key] = _coverage_from_section(section)
+
+
 def _future_cash_flows_data(package_future: Mapping[str, object]) -> dict[str, object]:
     data = _mapping(package_future.get("data"), label="package future cash flows")
     items = []
@@ -2025,6 +2091,7 @@ def assemble_ai_financial_review(
     detailed_reference: bool = False,
     drop_threshold_percent: DropThreshold = None,
     _inputs: ReviewInputs | None = None,
+    _defer_wire_format: bool = False,
 ) -> dict[str, object]:
     """Compose the canonical AI financial review from accepted read models."""
 
@@ -2038,6 +2105,7 @@ def assemble_ai_financial_review(
         session,
         _tax_as_of=inputs.current.snapshot_date,
         _cash_results=cash_results,
+        _include_insights=False,
         _inputs=inputs,
         generated_at=generated_at,
         forecast_version=version,
@@ -2205,6 +2273,33 @@ def assemble_ai_financial_review(
         current_month_id=current_month_id,
         debt_ref_by_id=current_debt_ref_by_id,
     )
+    from hermes_finance.services.properties import housing_scenarios
+
+    liquid = capital_data["liquid_capital_net"]
+    housing = housing_scenarios(
+        session,
+        current_month,
+        RubleAmount.from_api(liquid["value"]["amount"]) if liquid["value"] else None,
+        partial=bool(liquid["reason_codes"]),
+        inputs=inputs,
+    )
+    debts_data["mortgage_coverage_gap"] = housing
+    for code in ("mortgage_date_unconfirmed", "mortgage_debt_overlap_unverified"):
+        if code not in housing["reason_codes"]:
+            continue
+        debts_data["mortgage_coverage"] = dict(
+            debts_data["mortgage_coverage"],
+            value_pct=None,
+            availability="unavailable",
+            precision="unknown",
+            reason_codes=[code],
+        )
+        debts_reasons.append(code)
+        if code == "mortgage_date_unconfirmed":
+            metric = _unavailable_money_metric(source="backend_derived", reason_codes=[code])
+            debts_data["property_equity"] = capital_data["property_equity"] = capital_data[
+                "total_net_worth"
+            ] = metric
     iis_data, iis_reasons = _iis_data(package_context, bundle_iis)
     budget_data, budget_reasons, plan_entered, budget_note_pairs = _budget_data(
         session,
@@ -2345,12 +2440,14 @@ def assemble_ai_financial_review(
             clean_overall,
             account_names={row.id: row.name for row in account_rows},
             instrument_names={row.id: row.name for row in instrument_rows},
+            portfolio_refs=(account_ref_by_id, instrument_ref_by_id),
             history_month_ids={
                 period: month_id
                 for period, month_id in history_month_ids.items()
                 if bundle_points[period]["kpis"]["passive_income_actual"]["value"] is not None
             },
-            include_purchases=include_purchases,
+            # Position fees use FIFO even when the file omits lot details.
+            include_purchases=True,
         )
     position_snapshots = inputs.positions
     report_month_ids = set(history_month_ids.values())
@@ -2579,6 +2676,7 @@ def assemble_ai_financial_review(
             and a.account_type in {"brokerage", "iis"}
         },
     )
+    report["income_summary"] = bundle["income_summary"]
     report["statement_top_ups"] = bundle["statement_top_ups"]
     report["sections"]["clean_returns"] = _section(
         status="partial", reasons=("source_only_not_financial_close",), data=clean_data
@@ -2635,7 +2733,7 @@ def assemble_ai_financial_review(
     from hermes_finance.services.instrument_names import with_short_names
     from hermes_finance.services.portfolio_dietz import build_portfolio_dietz
 
-    present_clean_returns(clean_data, include_purchases=include_purchases)
+    present_clean_returns(clean_data, include_purchases=True)
     sections["returns_summary"] = ai_review_monthly.returns_summary(
         clean_data, clean_overall, clean_overview, twrr
     )
@@ -2714,7 +2812,24 @@ def assemble_ai_financial_review(
     report["tax_year_review"] = _tax_year_review(
         session, current_month.snapshot_date, account_ref_by_id
     )
+    from hermes_finance.services.budget_evidence import budget_evidence
+    from hermes_finance.services.forecast_evidence import forecast_evidence
+    from hermes_finance.services.portfolio_evidence import portfolio_evidence
+
+    with source_read_snapshot(session):
+        report["forecast_evidence"] = forecast_evidence(
+            session, **context, report=report, forecast_version=version
+        )
+        report["budget_evidence"] = budget_evidence(
+            session, **context, report=report, history=inputs.diary
+        )
+        report["portfolio_evidence"] = portfolio_evidence(session, **context, report=report)
+    if not include_purchases:
+        present_clean_returns(report["sections"]["clean_returns"]["data"], include_purchases=False)
+    _qualify_forecasts(report)
     report = with_short_names(session, report)
     finish_review(report, detailed=detailed_reference)
-    validate_ai_financial_review(report)
+    if not _defer_wire_format:
+        normalize_minor_units(report)
+        validate_ai_financial_review(report)
     return report

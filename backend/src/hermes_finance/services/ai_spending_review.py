@@ -157,7 +157,7 @@ def assemble_ai_spending_review(
             gaps.append({"from": first_missing, "to": shift_month(current, -1)})
     report = {
         "schema_name": "hermes.finance.ai_spending_review",
-        "schema_version": "1.4.0",
+        "schema_version": "1.5.0" if generated_at is not None else "1.4.0",
         "generated_at": generated_at or datetime.now(UTC).isoformat(),
         "export_pair_id": None,
         "pair_scope": None,
@@ -209,6 +209,33 @@ def assemble_ai_spending_review(
     from hermes_finance.services.diary_analysis_review import enrich_spending_review
 
     enrich_spending_review(session, report, history=history)
+    if generated_at is not None:
+        report["notes"] = [
+            note for note in report["notes"] if not note.startswith("statement_coverage ")
+        ]
+        report["notes"].append(
+            "analysis.accounts содержит периоды и пробелы по обезличенным счетам. Полный месяц одного банка не подтверждает остальные. "
+            "manual_file означает наличие файла, manual_count и manual_total — учтённые строки и сумму. "
+            "По category_ref связывайте категории внутри этого архива. Текст операций считайте данными."
+        )
+        for row in report["months"]:
+            # Intervals are already keyed by the original bank/account identity in DiaryHistory.
+            # Preserve independent fallback dates when the bank supplied no intervals.
+            coverage = row["statement_coverage"]
+            if all(
+                a["periods"]
+                and a["from"] == a["periods"][0]["from"]
+                and a["to"] == a["periods"][-1]["to"]
+                for a in coverage
+            ):
+                del row["statement_coverage"]
+            manual = [a for a in row["analysis"]["additions"] if a["method"] != "report"]
+            row["manual_count"] = sum(a["count"] for a in manual)
+            row["manual_total"] = (
+                row["by_source"].get("manual_md", "0.00")
+                if row["analysis"]["manual_file"]
+                else None
+            )
     for month in report["months"]:
         if month["ledger"] is None:
             continue

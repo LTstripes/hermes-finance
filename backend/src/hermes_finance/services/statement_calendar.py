@@ -69,27 +69,63 @@ def _selections(session):
         yield labels[aid], {native: aid}
 
 
+def _longest_confirmed(months, rows):
+    """Consecutive verified statement months. Prefer the latest equal-length run."""
+    start = last = best = None
+    for row in rows:
+        if row["kind"] != "month":
+            continue
+        a, b = row["start"], row["end"]
+        if not row["exact_twrr"]:
+            start = last = None
+            continue
+        opening, last_close, _ = months[a, b]
+        if last != opening:
+            start = a
+        last = last_close
+        if best is None or (b - start) >= (best["end"] - best["start"]):
+            best = dict(start=start, end=b, exact_twrr=exact_return(months, start, b, {}))
+    return best
+
+
 def read_calendar(session, end, prices, *, coverage=None):
     if coverage is None:
         coverage = confirmations(session.get_bind().url.database)
     periods = list(windows(end))
     groups = []
+    verified = {}
     with source_read_snapshot(session):
-        for label, accounts in _selections(session):
+        selections = list(_selections(session))
+        singles = {}
+        for label, accounts in sorted(selections, key=lambda pair: len(pair[1])):
             rows = []
-            months = verified_months(session, accounts, periods, coverage)
+            months = verified_months(session, accounts, periods, coverage, cache=verified)
+            ids = sorted(accounts.values())
             for kind, a, b in periods:
                 estimate = statement_daily_twrr(session, accounts, a, b, prices, calendar=True)
+                exact = exact_return(months, a, b, estimate)
+                if len(ids) == 1:
+                    singles[ids[0], a, b] = exact
+                elif not all(singles.get((aid, a, b)) for aid in ids):
+                    exact = None
                 rows.append(
                     dict(
                         kind=kind,
                         start=a,
                         end=b,
                         estimate=estimate,
-                        exact_twrr=exact_return(months, a, b, estimate),
+                        exact_twrr=exact,
                     )
                 )
-            groups.append(dict(label=label, account_ids=sorted(accounts.values()), rows=rows))
+            groups.append(
+                dict(
+                    label=label,
+                    account_ids=ids,
+                    rows=rows,
+                    longest_confirmed=_longest_confirmed(months, rows),
+                )
+            )
+        groups.sort(key=lambda g: -len(g["account_ids"]))
     return dict(end=end, groups=groups)
 
 

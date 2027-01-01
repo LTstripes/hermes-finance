@@ -1,41 +1,29 @@
-import { Segmented } from "./SelectionIndicator";
-import { CapitalMetrics } from "./portfolio/CapitalMetrics";
-import { HoldingsTable } from "./portfolio/HoldingsTable";
-import { SnapshotAllocation } from "./portfolio/SnapshotAllocation";
-import { PortfolioChange } from "./portfolio/PortfolioChange";
-import { PortfolioTitle, selectedReport } from "./portfolio/PortfolioTitle";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-
 import { Link, useLocation, useSearchParams } from "react-router";
-
 import { listAccounts } from "../api/accounts";
-import { investmentResultsQuery } from "../api/investmentResults";
-import { capitalClassPrices } from "./portfolio/capitalClassPrices";
-import { CapitalPriceBars } from "./portfolio/CapitalPriceBars";
-import priceStyles from "./portfolio/CapitalPriceBars.module.css";
-
 import { getCapitalComposition, getClosedReportComparison } from "../api/analytics";
 import { listCashBalances } from "../api/cash";
 import { getDashboard } from "../api/dashboard";
 import { listDeposits } from "../api/deposits";
 import { listInstruments } from "../api/instruments";
+import { investmentResultsQuery } from "../api/investmentResults";
 import { listMonths } from "../api/months";
 import { listPositions } from "../api/positions";
 import { listProperties } from "../api/properties";
-
 import { getRiskAllocation } from "../api/riskAllocation";
 import type {
   CapitalChangeComponent,
   CapitalChangeHint,
   CapitalCompositionPoint,
   CapitalFlowBreakdown,
-  MonthlyCapitalChange,
-  ReportingMonth,
   ClosedReportComparison,
   DashboardMortgage,
+  HousingScenarios,
+  MonthlyCapitalChange,
   PortfolioSourceCoverage,
   PropertySnapshot,
+  ReportingMonth,
 } from "../api/types";
 import {
   CapitalCompositionChart,
@@ -47,32 +35,39 @@ import { formatMonth, formatPercent } from "../lib/format";
 import { ASSET_CLASS_LABELS } from "../lib/riskSupportCopy";
 import { queryKeys } from "../queryClient";
 import { CLASS_COLORS } from "./assetClasses";
-
 import { type BridgeStep, CapitalBridgeChart } from "./CapitalBridgeChart";
-import { CapitalFlowCheck } from "./CapitalFlowCheck";
 import { CapitalDraftValuation } from "./CapitalDraftValuation";
-
-import type { useDiaryBasis } from "./DiaryBasis";
-import { goldGaps } from "./capitalPerformanceCopy";
+import { CapitalFlowCheck } from "./CapitalFlowCheck";
 import {
   buildHoldingRows,
   type HoldingFilter,
   isRiskAssetClass,
   UNASSIGNED_CASH_KEY,
 } from "./capitalHoldings";
+import { goldGaps } from "./capitalPerformanceCopy";
+import type { useDiaryBasis } from "./DiaryBasis";
 import {
   closedMonthStatus,
   latestClosedMonth,
   reportIndex,
   sortReportingMonths,
 } from "./monthSelection";
-import { monthPath, validMonth } from "./spending/common";
+import { CapitalMetrics } from "./portfolio/CapitalMetrics";
+import { CapitalPriceBars } from "./portfolio/CapitalPriceBars";
+import priceStyles from "./portfolio/CapitalPriceBars.module.css";
+import { capitalClassPrices } from "./portfolio/capitalClassPrices";
+import { HoldingsTable } from "./portfolio/HoldingsTable";
+import { PortfolioChange } from "./portfolio/PortfolioChange";
+import { PortfolioTitle, selectedReport } from "./portfolio/PortfolioTitle";
+import { SnapshotAllocation } from "./portfolio/SnapshotAllocation";
 import sheet from "./ReportSheet.module.css";
+import { Segmented } from "./SelectionIndicator";
+import { isSectionEntry } from "./sectionEntry";
+import { monthPath, validMonth } from "./spending/common";
 import capitalStyles from "./UiV2Capital.module.css";
 import { UiV2Shell } from "./UiV2Shell";
-import { isSectionEntry } from "./sectionEntry";
 import { isQueryReady, UiV2Loading, UiV2Notice, UiV2WidgetState } from "./UiV2StateBlocks";
-import { moneyDeltaText, moneyText as money, moneyTone } from "./valueFormat";
+import { moneyText as money, moneyDeltaText, moneyTone } from "./valueFormat";
 import { wholeMoneyText as whole, wholeMoneyDeltaText as wholeDelta } from "./wholeMoney";
 
 type HistoryWindow = 3 | 12 | "all";
@@ -516,7 +511,87 @@ function CapitalFlowChange({
   );
 }
 
+function housingMoney(amount: string | null) {
+  return amount === null ? "Нет данных" : money({ amount, currency: "RUB" });
+}
+
+function HousingDetails({ data }: { data: HousingScenarios }) {
+  const short = data.amount?.startsWith("-");
+  const label = short
+    ? "Не хватает"
+    : data.amount && isZeroAmount(data.amount)
+      ? "Хватит ровно на погашение"
+      : "Останется после погашения";
+  return (
+    <div className={capitalStyles.propertyTiles}>
+      <div>
+        <span>Сохранить жильё · {data.as_of.split("-").reverse().join(".")}</span>
+        <p>
+          Ликвидный капитал <strong>{housingMoney(data.liquid_capital_net)}</strong>
+        </p>
+        <p>
+          Остаток ипотеки <strong>{housingMoney(data.mortgage_balance)}</strong>
+        </p>
+        <p>
+          Покрытие{" "}
+          <strong>
+            {data.mortgage_balance && isZeroAmount(data.mortgage_balance)
+              ? "ипотека закрыта"
+              : formatPercent(data.coverage_pct, { digits: 2 })}
+          </strong>
+        </p>
+        {data.amount !== null ? (
+          <>
+            <span>{label}</span>
+            <strong className={sheet.amount}>{housingMoney(data.amount.replace(/^-/, ""))}</strong>
+          </>
+        ) : (
+          <small>Остаток после погашения неизвестен.</small>
+        )}
+        {data.status === "partial" && <small>Расчёт по неполному снимку капитала.</small>}
+        {data.reason_codes.includes("mortgage_date_unconfirmed") && (
+          <small>Подтверди остаток ипотеки на дату этого снимка.</small>
+        )}
+        {data.reason_codes.includes("mortgage_debt_overlap_unverified") && (
+          <small>Проверь, не включена ли ипотека в прочие долги.</small>
+        )}
+        <small>
+          Часть капитала может потребовать продажи бумаг, золота или закрытия вкладов. Сумма
+          «Доступно сразу» учитывается отдельно.
+        </small>
+      </div>
+      <div>
+        <span>Продать по записанной оценке</span>
+        <p>Оценка жилья − остаток ипотеки</p>
+        <p>
+          {housingMoney(data.estimated_value)} − {housingMoney(data.mortgage_balance)}
+        </p>
+        <span>От продажи после расчёта с банком</span>
+        <strong className={sheet.amount}>{housingMoney(data.property_equity)}</strong>
+        <small>
+          До расходов по сделке и возможного налога. Точную сумму погашения уточни у банка.
+        </small>
+      </div>
+      <div>
+        <span>Общий чистый капитал</span>
+        <strong className={sheet.amount}>{housingMoney(data.total_net_worth)}</strong>
+        <small>
+          Ликвидный капитал плюс стоимость жилья за вычетом ипотеки. При той же цене без издержек
+          итог одинаков в обоих случаях.
+        </small>
+        {data.reason_codes.includes("duplicate_property_snapshot") && (
+          <small>Проверь одноимённые объекты недвижимости.</small>
+        )}
+        {data.reason_codes.includes("property_equity_suspicious_jump") && (
+          <small>Проверь резкое изменение оценки жилья.</small>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function PropertyBlock({
+  housing,
   capitalCoverage,
   mortgage,
   properties,
@@ -524,6 +599,7 @@ function PropertyBlock({
   retry,
 }: {
   mortgage: DashboardMortgage | null;
+  housing?: HousingScenarios;
   capitalCoverage?: PortfolioSourceCoverage;
   properties: PropertySnapshot[];
   ready: boolean;
@@ -543,6 +619,8 @@ function PropertyBlock({
     >
       {!ready ? (
         <UiV2WidgetState retry={retry} />
+      ) : housing ? (
+        <HousingDetails data={housing} />
       ) : (
         <div className={capitalStyles.propertyTiles}>
           <div>
@@ -912,6 +990,7 @@ export default function UiV2CapitalPage() {
             {propertiesQuery.isError ||
             (propertiesReady && (propertiesQuery.data?.length ?? 0) > 0) ? (
               <PropertyBlock
+                housing={dashboardReady ? dashboardQuery.data?.housing : undefined}
                 mortgage={mortgage}
                 capitalCoverage={
                   dashboardReady ? dashboardQuery.data?.kpis?.portfolio_source_coverage : undefined

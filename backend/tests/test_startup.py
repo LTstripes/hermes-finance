@@ -10,13 +10,11 @@ from pathlib import Path
 import pytest
 import uvicorn
 from alembic import command
-from alembic.config import Config
 from fastapi.testclient import TestClient
 from pytest import MonkeyPatch, raises
 
 from hermes_finance import cli
 from hermes_finance.database import create_database
-from hermes_finance.services.migrations import ALEMBIC_CONFIG_PATH
 
 
 @pytest.fixture(autouse=True)
@@ -133,8 +131,9 @@ def test_pinned_test_runtime_checks_settings_before_backend_launch(
 
 
 def _upgrade_to(database_path: Path, revision: str) -> None:
-    config = Config(str(ALEMBIC_CONFIG_PATH))
-    config.attributes["database_path"] = str(database_path)
+    from hermes_finance.services.migrations import _alembic_config
+
+    config = _alembic_config(database_path)
     command.upgrade(config, revision)
 
 
@@ -194,7 +193,7 @@ def test_standard_cli_startup_migrates_database_before_serving_db_endpoint(
         "host": "127.0.0.1",
         "port": 8000,
         "reload": False,
-        "revision": "0090_diary_labels",
+        "revision": "0094_payout_account_scope",
         "months_status": 200,
     }
 
@@ -224,7 +223,7 @@ def test_standard_cli_startup_upgrades_database_from_previous_revision(
     cli.main()
     cli.main()
 
-    assert observed == {"revision": "0090_diary_labels"}
+    assert observed == {"revision": "0094_payout_account_scope"}
     assert starts == 2
 
 

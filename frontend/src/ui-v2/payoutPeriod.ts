@@ -94,6 +94,8 @@ export function payoutEvidence(items: DatedItem[], incomplete: boolean) {
 }
 
 export function incompleteMonth(ladder: CashFlowLadder | null | undefined, key: string) {
+  if (ladder?.forecast && !["confirmed_empty", "complete"].includes(ladder.forecast.status))
+    return true;
   const period = ladder?.period;
   if (!period) return false;
   return (
@@ -116,8 +118,17 @@ export function periodInfo(ladder: CashFlowLadder, range: PayoutRange) {
         (month) => month >= from.slice(0, 7) && !!last && month <= last.slice(0, 7),
       );
   const items = window ? window.items : yearEvents(ladder);
-  const incomplete = outside || !!unresolved || from < ladder.as_of_date;
+  const annual = !window ? ladder.forecast : null;
+  const incomplete =
+    outside ||
+    !!unresolved ||
+    from < ladder.as_of_date ||
+    (!!annual && !["confirmed_empty", "complete"].includes(annual.status));
   const known = payoutEvidence(items, incomplete);
+  if (annual) {
+    known.income = annual.totals.dated_income !== null;
+    known.principal = annual.totals.principal !== null;
+  }
   const estimate = window?.deposit_estimates?.some((row) => row.included_in_forecast)
     ? window.deposit_interest_estimate
     : null;
@@ -127,6 +138,7 @@ export function periodInfo(ladder: CashFlowLadder, range: PayoutRange) {
     outside,
     unresolved,
     items,
+    annual,
     missingIncome: !known.income,
     incomplete,
     window,

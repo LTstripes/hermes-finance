@@ -105,6 +105,7 @@ class ExportLabels:
         self.choices = choices
         self.names = {}
         self.labels = {}
+        self.refs = {}
         self.counts = Counter()
         self.hidden = 0
         for name in names:
@@ -125,7 +126,12 @@ class ExportLabels:
                 self.hidden += 1
                 label = f"Категория {self.hidden}"
             self.labels[key] = label
+            self.refs[key] = f"c{len(self.refs) + 1}"
         return self.labels[key]
+
+    def category_ref(self, name):
+        self.category(name)
+        return self.refs[category_key(name)]
 
     def editor(self):
         return [

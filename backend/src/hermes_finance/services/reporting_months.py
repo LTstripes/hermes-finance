@@ -343,6 +343,11 @@ def reopen_reporting_month(session: Session, month_id: int) -> ReportingMonth:
     # Reopen retires header-bound pending commands, not accepted operation evidence.
     # Repeating it on an unchanged DRAFT is a lifecycle no-op.
     if inspect(reporting_month).attrs.status.history.has_changes():
+        from hermes_finance.persistence import PayoutAccountScope
+
+        session.execute(
+            delete(PayoutAccountScope).where(PayoutAccountScope.reporting_month_id == month_id)
+        )
         reporting_month.updated_at = datetime.now(UTC)
     session.commit()
     session.refresh(reporting_month)

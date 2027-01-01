@@ -20,6 +20,7 @@ from hermes_finance.services.actual_payouts import _distinct_current, event_key,
 from hermes_finance.services.applied_statement_events import get_applied_statement_event_by_identity
 from hermes_finance.services.instrument_names import instrument_names
 from hermes_finance.services.monthly_summary import DEFAULT_FORECAST_VERSION
+from hermes_finance.services.payout_scope import excluded_accounts
 from hermes_finance.services.statement_import_apply import _linked_flow_matches_accepted
 from hermes_finance.services.statement_import_preparation import StatementApplyPreparationRow
 from hermes_finance.statement_import.dto import DuplicateClass, ReportStatus, RowStatus
@@ -62,6 +63,11 @@ def forecast_view(kind, f, month):
 
 
 def month_forecasts(session, start, accounts):
+    month, forecasts = scoped_month_forecasts(session, start, accounts)
+    return month.snapshot_date if month else None, forecasts
+
+
+def scoped_month_forecasts(session, start, accounts):
     end = start.replace(day=monthrange(start.year, start.month)[1])
     # Compare against the latest available opening snapshot. A first month can
     # have only its own plan; explicitly identify that vintage in the response.
@@ -79,6 +85,7 @@ def month_forecasts(session, start, accounts):
         )
     if month is None:
         return None, []
+    accounts = set(accounts) - excluded_accounts(session, month.snapshot_date, month.id)
     forecasts = []
     for model, kind in ((ExpectedCashFlow, "ecf"), (AppliedProviderPayout, "app")):
         manual = kind == "ecf"
@@ -100,7 +107,7 @@ def month_forecasts(session, start, accounts):
         )
         for f in session.scalars(query):
             forecasts.append(forecast_view(kind, f, month))
-    return month.snapshot_date, forecasts
+    return month, forecasts
 
 
 def accepted_flow(session, provider, row):
@@ -284,7 +291,10 @@ def payout_review(session: Session, preparation, *, target_month: date | None, t
         accounts = {
             r.expected_hermes_account_id for r in rows if r.expected_hermes_account_id is not None
         }
-        stamp, pool = month_forecasts(session, start, accounts)
+        month, pool = scoped_month_forecasts(session, start, accounts)
+        stamp = month.snapshot_date if month else None
+        excluded = excluded_accounts(session, stamp or start, month.id if month else None)
+        scoped = [r for r in scoped if r.expected_hermes_account_id not in excluded]
         vintages.append({"month": start, "snapshot": stamp})
         settled = settled_forecast_keys(session, pool)
         seen.update(settled)

@@ -25,7 +25,14 @@ _BROKER_REASONS = {
 }
 
 FINANCIAL_GUIDE = (
-    "Суммы *_kopecks и pnl в копейках, *_bps в базисных пунктах. У annual_xirr единица fraction "
+    "mortgage_coverage_gap.amount — liquid_capital_net минус ипотека на as_of, в рублях. "
+    "Для погашения может понадобиться продажа активов. property_equity — оценка жилья минус ипотека, "
+    "total_net_worth — ликвидный капитал плюс property_equity. Запись цены не подтверждает рыночную "
+    "стоимость. Расходы на сделку, налог и уточнение остатка у банка не учтены. "
+    "forecast_evidence.plan — известный календарь на дату снимка, current — с последующими уточнениями. "
+    "Сверяйте статус и last_known_payment. principal — возврат капитала. Оценка вкладов предполагает сохранение ставки. "
+    "Прогноз passive_income использует историю дивидендов. Не складывайте его с календарём. "
+    "Целые *_kopecks переданы строками в копейках, pnl — в копейках. *_bps в базисных пунктах, 100 б.п. = 1%. *_pct — проценты, fraction — доля единицы. У annual_xirr единица fraction "
     "относится к rate. Не складывайте итоги с расшифровками. "
     "Строки tax_year_review нельзя складывать. Одна сумма может проверяться несколько раз. "
     "Сравнивайте document и record по tax_year и источникам source и target. Обе стороны могут быть документами. "
@@ -47,7 +54,7 @@ FINANCIAL_GUIDE = (
     "Для результата по выпискам берите returns_summary.data.statement_calendar. "
     "Выберите нужные счета и интервал от закрытия start до закрытия end. "
     "Год и последний квартал могут быть неполными. Ставки в долях за период. "
-    "exact_twrr.value — точная TWRR отдельного счёта по выпискам без внешних движений. "
+    "exact_twrr.value — точная TWRR счёта или группы по выпискам без внешних движений. "
     "При basis=statement_no_external_flows_xml владелец выбрал оценку XML после сверки разницы с PDF. "
     "Если exact_twrr равен null, точная ставка неизвестна. Отдельно показывайте daily_twrr как "
     "оценку по ценам закрытия. Даже при пропуске промежуточной цены точная TWRR может быть доступна. "
@@ -223,14 +230,21 @@ def group_broker_warnings(sections, trades, accounts):
             or not item["message"].endswith(" " + _BROKER_NOTE)
         ):
             continue
-        name, _, reason = item["message"].removesuffix(" " + _BROKER_NOTE).rpartition(": ")
-        if not reason or len(refs[name]) != 1:
+        name, separator, reason = item["message"].removesuffix(" " + _BROKER_NOTE).rpartition(": ")
+        # The broker heading can contain the owner's label even if its account
+        # was renamed or shares that label with another account.
+        safe = _BROKER_REASONS.get(item["code"])
+        if safe is None:
+            safe = (
+                reason[0].upper() + reason[1:]
+                if separator and reason and name in refs
+                else "Нужна проверка брокерской выписки."
+            )
+        if len(refs.get(name, ())) != 1 or not separator or not reason:
+            item["message"] = f"{safe} {_BROKER_NOTE}"
             continue
         ref = refs[name][0]
-        item.update(
-            account_ref=ref,
-            message=_BROKER_REASONS.get(item["code"], reason[0].upper() + reason[1:]),
-        )
+        item.update(account_ref=ref, message=safe)
         key = ref, item["as_of"]
         if key not in seen:
             item["instruction"] = _BROKER_NOTE

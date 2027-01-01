@@ -6,6 +6,7 @@ import { wholeMoneyText } from "./wholeMoney";
 import { eventLabel } from "./uiV2Copy";
 import { type PayoutSelection, lastDay, periodInfo, yearEvents } from "./payoutPeriod";
 import { Segmented } from "./SelectionIndicator";
+import { ForecastCoverage } from "./ForecastCoverage";
 import styles from "./UiV2Income.module.css";
 
 export function PayoutPeriodControls({
@@ -102,6 +103,7 @@ export function PayoutDates({
         </span>
       )}
       {unresolved && <span>Часть выплат требует сверки с поступлениями.</span>}
+      {selection.range === 12 && ladder.forecast && <ForecastCoverage data={ladder.forecast} />}
     </div>
   );
 }

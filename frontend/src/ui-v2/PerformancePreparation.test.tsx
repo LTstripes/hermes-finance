@@ -99,6 +99,30 @@ function setup(raw = "1") {
 }
 
 describe("Owner preparation", () => {
+  it("waits for the diagnostics above the monthly membership selector before focusing it", () => {
+    const client = createQueryClient();
+    const view = (gaps?: number[]) => (
+      <QueryClientProvider client={client}>
+        <MemoryRouter
+          initialEntries={[
+            "/v2/returns/account?prepare_reason=membership_history#performance-preparation",
+          ]}
+        >
+          <PerformancePreparation
+            accounts={[{ id: 1, name: "Synthetic" } as Account]}
+            context={{ ...context, scope: "portfolio", accountId: null }}
+            membershipGaps={gaps}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(view());
+    expect(screen.getByRole("heading", { name: "История участия счетов" })).toHaveFocus();
+    rerender(view([1]));
+    expect(screen.getByLabelText("Счёт для проверки")).toHaveFocus();
+    expect(getPreparation).not.toHaveBeenCalled();
+  });
+
   it("focuses the membership choice and returns only to the original portfolio filters", () => {
     const filters =
       "view=portfolio&mode=custom&asset_class=stock&asset_class=bond&start=2030-05-01&end=2030-05-31";

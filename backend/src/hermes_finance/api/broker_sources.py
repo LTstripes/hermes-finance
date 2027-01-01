@@ -2,6 +2,7 @@
 
 import hashlib
 import re
+from typing import Literal
 
 from fastapi import (
     APIRouter,
@@ -24,6 +25,7 @@ from hermes_finance.api.uploads import BoundedUploadRoute
 from hermes_finance.domain.money_security import normalize_registration_number
 from hermes_finance.persistence import Instrument
 from hermes_finance.services import (
+    broker_package,
     broker_sources,
     security_reg_isin_mappings,
     source_intake,
@@ -68,6 +70,64 @@ def read(month_id: int, session: Session = Depends(session_for_request)):
             return broker_sources.read_sources(session, month_id)
     except MyBrokerError as error:
         raise HTTPException(409, str(error)) from None
+
+
+def _review_error(error):
+    code = str(error)
+    if not isinstance(error, MyBrokerError) or not re.fullmatch(r"[a-z][a-z0-9_]{0,95}", code):
+        code = "package_source_review_required"
+    return JSONResponse(
+        status_code=409,
+        content={"error": {"code": code, "message": code, "details": []}},
+    )
+
+
+@router.post("/{month_id}/broker-sources/package-preview")
+async def preview_package(
+    month_id: int,
+    xml: list[UploadFile] = File(...),
+    pdf: list[UploadFile] = File(..., max_length=1),
+    session: Session = Depends(session_for_request),
+):
+    try:
+        return broker_package.preview(
+            session,
+            month_id,
+            [(f.filename or "", await _bytes(f)) for f in xml],
+            await _bytes(pdf[0]),
+        )
+    except (MyBrokerError, ValueError) as error:
+        return _review_error(error)
+
+
+@router.post("/{month_id}/broker-sources/package-apply")
+async def apply_package(
+    month_id: int,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    xml: list[UploadFile] = File(...),
+    pdf: list[UploadFile] = File(..., max_length=1),
+    phase: Literal["bases", "review"] = Form(...),
+    token: str = Form(..., pattern=r"^[a-f0-9]{64}$"),
+    confirmed: Literal["yes"] = Form(...),
+    links: Literal["yes", "no"] = Form(...),
+    session: Session = Depends(session_for_request),
+):
+    from hermes_finance.api.payouts import schedule_draft_payout_refresh
+
+    try:
+        return broker_package.confirm(
+            session,
+            month_id,
+            [(f.filename or "", await _bytes(f)) for f in xml],
+            await _bytes(pdf[0]),
+            phase=phase,
+            token=token,
+            approve_links=links == "yes",
+            on_source=lambda read: schedule_draft_payout_refresh(request, background_tasks, read),
+        )
+    except (MyBrokerError, ValueError) as error:
+        return _review_error(error)
 
 
 @router.post("/{month_id}/broker-sources/xml/{intake_id}/auto-process")
