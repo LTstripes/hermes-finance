@@ -888,10 +888,10 @@ test("Sber PDF to a reviewed draft, then download both reports", async ({ page }
   await layout();
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/v2/data/files");
-  await page.route("**/api/export/ai-reviews/zip?overview=true", (route) => route.abort(), {
+  await page.route("**/api/export/ai-reviews/zip?mode=overview*", (route) => route.abort(), {
     times: 1,
   });
-  const overview = page.getByRole("button", { name: "Краткая пара", exact: true });
+  const overview = page.getByRole("button", { name: "Ежемесячный анализ", exact: true });
   await overview.focus();
   await expect(overview).toBeFocused();
   await overview.press("Enter");
@@ -901,8 +901,8 @@ test("Sber PDF to a reviewed draft, then download both reports", async ({ page }
   await page.reload();
   await page.setViewportSize({ width: 1280, height: 820 });
   for (const [name, mode] of [
-    ["Краткая пара", "overview"],
-    ["Полная пара", "full"],
+    ["Ежемесячный анализ", "overview"],
+    ["Подробная сверка", "full"],
   ]) {
     const button = page.getByRole("button", { name, exact: true });
     await expect(button).toBeEnabled();

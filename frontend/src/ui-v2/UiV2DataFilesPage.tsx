@@ -5,8 +5,6 @@ import { createBackup, listBackups, restoreBackup } from "../api/backups";
 import { discardComparison, selectComparison, selectedComparison } from "../api/benchmark";
 import { ApiClientError, type ApiDownload, formatApiError } from "../api/client";
 import {
-  downloadAiAnalysisBundleJson,
-  downloadAiAnalysisBundleMarkdown,
   downloadAiFinancialReviewJson,
   downloadAiReviewsZip,
   downloadAiSpendingReviewJson,
@@ -27,10 +25,10 @@ import {
 } from "../components/ui";
 import { triggerDownload } from "../lib/download";
 import { formatDate, formatMonthKey } from "../lib/format";
-import { ReportMonthOptions, ReportMonthSelect } from "./ReportMonthSelect";
 import { queryKeys } from "../queryClient";
 import { BondReference } from "./BondReference";
 import { latestClosedMonth, sortReportingMonths } from "./monthSelection";
+import { ReportMonthOptions, ReportMonthSelect } from "./ReportMonthSelect";
 import styles from "./UiV2DataFiles.module.css";
 import {
   DataMonthContext,
@@ -49,9 +47,7 @@ type DownloadKind =
   | "ai-pair"
   | "ai-spending"
   | "month-markdown"
-  | "month-json"
-  | "bundle-markdown"
-  | "bundle-json";
+  | "month-json";
 type DownloadNotice = { kind: DownloadKind; tone: "success" | "error" | "muted"; text: string };
 type RestoreErrorKind = "confirmed" | "unknown";
 const CONFIRMED_RESTORE_FAILURE_CODES = new Set([
@@ -295,8 +291,6 @@ export default function UiV2DataFilesPage() {
     window.addEventListener("storage", changed);
     return () => window.removeEventListener("storage", changed);
   }, [comparison, includeComparison]);
-  const [includeAiPurchases, setIncludeAiPurchases] = useState(false);
-  const [detailedReference, setDetailedReference] = useState(false);
   const [downloadKind, setDownloadKind] = useState<DownloadKind | null>(null);
   const [notice, setNotice] = useState<DownloadNotice | null>(null);
   const pendingDownload = useRef<AbortController | null>(null);
@@ -414,14 +408,8 @@ export default function UiV2DataFilesPage() {
     const paired = mode !== "single";
     const requestReport = (selection?: Parameters<typeof downloadAiReviewsZip>[2]) =>
       paired
-        ? downloadAiReviewsZip(
-            mode === "full",
-            signal,
-            selection,
-            detailedReference,
-            mode === "overview",
-          )
-        : downloadAiFinancialReviewJson(includeAiPurchases, signal, selection, detailedReference);
+        ? downloadAiReviewsZip(mode, signal, selection)
+        : downloadAiFinancialReviewJson(false, signal, selection);
     if (comparison) setComparisonWarning("");
     const requested = includeComparison ? comparison : null;
     let file: ApiDownload | undefined;
@@ -750,143 +738,133 @@ export default function UiV2DataFilesPage() {
                   onProofPendingChange={setProofPending}
                 />
               )}
-              <div className={styles.warning} role="note">
-                Оба файла содержат финансовые данные. Приложение создаёт их локально и никуда не
-                отправляет.
-              </div>
-              <div className={styles.pairs}>
-                <div>
-                  <Button
-                    variant="primary"
-                    disabled={downloadsDisabled}
-                    onClick={() =>
-                      void download("ai-overview", (signal) => requestAiReview(signal, "overview"))
-                    }
-                  >
-                    {downloadKind === "ai-overview" ? "Готовим обзор…" : "Краткая пара"}
-                  </Button>
-                  <p>
-                    Итоги по месяцам, капитал, доходность отдельных покупок бумаг и крупные траты.
-                  </p>
-                </div>
-                <div>
+              <p className={styles.pairHint}>
+                Файлы создаются локально и содержат финансовые данные. Перед отправкой проверь их
+                состав.
+              </p>
+              {monthsQuery.isError || periodQuery.isError ? (
+                <div role="alert">
+                  {monthsQuery.isError
+                    ? "Не удалось прочитать отчётные месяцы."
+                    : "Не удалось уточнить период расходов."}
                   <Button
                     variant="secondary"
-                    disabled={downloadsDisabled}
-                    onClick={() =>
-                      void download("ai-pair", (signal) => requestAiReview(signal, "full"))
-                    }
+                    onClick={() => {
+                      if (monthsQuery.isError) void monthsQuery.refetch();
+                      if (periodQuery.isError) void periodQuery.refetch();
+                    }}
                   >
-                    {downloadKind === "ai-pair" ? "Готовим полную пару…" : "Полная пара"}
+                    Повторить чтение
                   </Button>
-                  <p>
-                    Для сверки до операций. Включает дневник расходов, сделки, выплаты и комиссии по
-                    каждой покупке бумаги.
-                  </p>
                 </div>
-              </div>
-              <p className={styles.pairHint}>
-                В каждом ZIP два JSON с общей датой, номером пары и инструкциями. Для анализа возьми
-                оба файла из одного архива.
-              </p>
-              {downloadNotice("ai-overview")}
-              {downloadNotice("ai-pair")}
-              <div className={styles.reviews}>
-                <section aria-labelledby="financial-review-title">
-                  <div>
-                    <h3 id="financial-review-title">Финансовый обзор</h3>
-                    {overviewMonth && (
-                      <p>
-                        <strong>На {formatDate(overviewMonth.snapshot_date)}</strong> ·{" "}
-                        {closedMonth ? "последний закрытый месяц" : "черновик"}
-                      </p>
-                    )}
+              ) : !isQueryReady(monthsQuery) || !period || monthsQuery.isFetching ? (
+                <p role="status">Проверяем периоды отчётов…</p>
+              ) : (
+                <>
+                  {overviewMonth && (
                     <p>
-                      Капитал и портфель в динамике, краткий бюджет, пассивный доход, цели, долги,
-                      недвижимость и будущие выплаты.
+                      Финансы на <strong>{formatDate(overviewMonth.snapshot_date)}</strong> ·{" "}
+                      {closedMonth ? "последний закрытый месяц" : "черновик"}
                     </p>
-                    {comparisonWarning && <p role="alert">{comparisonWarning}</p>}
-                    <div className={styles.reviewOptions}>
-                      <label>
-                        <input
-                          type="checkbox"
-                          checked={includeAiPurchases}
-                          disabled={downloadsDisabled}
-                          onChange={(event) => setIncludeAiPurchases(event.target.checked)}
-                        />
-                        <span>Включить историю покупок бумаг</span>
-                      </label>
-                      <label>
-                        <input
-                          type="checkbox"
-                          checked={detailedReference}
-                          disabled={downloadsDisabled}
-                          onChange={(e) => setDetailedReference(e.target.checked)}
-                        />{" "}
-                        <span>Подробный справочник и даты проверки каждого поля</span>
-                      </label>
-                      {comparison && (
-                        <label>
-                          <input
-                            type="checkbox"
-                            checked={includeComparison}
-                            disabled={downloadsDisabled}
-                            onChange={(e) => setIncludeComparison(e.target.checked)}
-                          />
-                          <span>Включить сравнение с индексом · {comparison.label}</span>
-                        </label>
+                  )}
+                  {period.last && period.first && (
+                    <p>
+                      Расходы за{" "}
+                      <strong>
+                        {formatMonthKey(period.first)}
+                        {period.last !== period.first && ` — ${formatMonthKey(period.last)}`}
+                      </strong>{" "}
+                      · {period.months} мес.
+                      {overviewMonth && overviewMonth.snapshot_date.slice(0, 7) !== period.last && (
+                        <strong> Отчёты заканчиваются в разные месяцы.</strong>
                       )}
-                    </div>
-                  </div>
-                  <div className={styles.buttonRow}>
-                    <Button
-                      variant="secondary"
-                      disabled={downloadsDisabled}
-                      onClick={() => void download("ai-review", requestAiReview)}
-                    >
-                      {downloadKind === "ai-review" ? "Готовим отчёт…" : "Выгрузить отчёт для AI"}
-                    </Button>
-                  </div>
-                  {downloadNotice("ai-review")}
-                </section>
-                <section aria-labelledby="spending-review-title">
-                  <div>
-                    <h3 id="spending-review-title">Расходы за все годы</h3>
-                    {period?.last && period.first ? (
-                      <p>
-                        <strong>
-                          {formatMonthKey(period.first)}
-                          {period.last !== period.first && ` — ${formatMonthKey(period.last)}`}
-                        </strong>{" "}
-                        · {period.months} мес.
-                        {overviewMonth &&
-                          overviewMonth.snapshot_date.slice(0, 7) !== period.last &&
-                          " Отчёты заканчиваются в разные месяцы."}
-                      </p>
-                    ) : period ? (
-                      <p>Пока нет истории расходов.</p>
-                    ) : periodQuery.isError ? (
-                      <p>Не удалось уточнить период расходов.</p>
-                    ) : null}
-                    <p>
-                      Суммы по месяцам, возвраты, пробелы и крупные покупки. Категории получают
-                      нейтральные названия или номера. Описания и реквизиты в файл не входят.
                     </p>
-                  </div>
-                  <div className={styles.buttonRow}>
-                    <Button
-                      variant="secondary"
-                      disabled={downloadsDisabled}
-                      onClick={() => void download("ai-spending", downloadAiSpendingReviewJson)}
-                    >
-                      {downloadKind === "ai-spending"
-                        ? "Готовим расходы…"
-                        : "Скачать расходы (JSON)"}
-                    </Button>
-                  </div>
-                  {downloadNotice("ai-spending")}
-                </section>
-              </div>
+                  )}
+                  {overviewMonth && comparison && (
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={includeComparison}
+                        disabled={downloadsDisabled}
+                        onChange={(e) => setIncludeComparison(e.target.checked)}
+                      />{" "}
+                      Включить сравнение с индексом · {comparison.label}
+                    </label>
+                  )}
+                  {comparisonWarning && <p role="alert">{comparisonWarning}</p>}
+                  {overviewMonth && period.months > 0 ? (
+                    <>
+                      <div className={styles.pairs}>
+                        <div>
+                          <Button
+                            variant="primary"
+                            disabled={downloadsDisabled}
+                            onClick={() =>
+                              void download("ai-overview", (signal) =>
+                                requestAiReview(signal, "overview"),
+                              )
+                            }
+                          >
+                            {downloadKind === "ai-overview"
+                              ? "Готовим обзор…"
+                              : "Ежемесячный анализ"}
+                          </Button>
+                          <p>Итоги месяца, бюджет, капитал, доходность и крупные траты.</p>
+                        </div>
+                        <div>
+                          <Button
+                            variant="secondary"
+                            disabled={downloadsDisabled}
+                            onClick={() =>
+                              void download("ai-pair", (signal) => requestAiReview(signal, "full"))
+                            }
+                          >
+                            {downloadKind === "ai-pair"
+                              ? "Готовим полную пару…"
+                              : "Подробная сверка"}
+                          </Button>
+                          <p>
+                            Для сверки до операций. Включает дневник расходов, сделки, партии
+                            покупок, выплаты, комиссии и подробный справочник с датами проверки.
+                          </p>
+                        </div>
+                      </div>
+                      <p className={styles.pairHint}>
+                        В каждом ZIP два JSON с общим временем формирования, номером пары и
+                        инструкциями. Для анализа возьми оба файла из одного архива.
+                      </p>
+                      {downloadNotice("ai-overview")}
+                      {downloadNotice("ai-pair")}
+                    </>
+                  ) : overviewMonth ? (
+                    <>
+                      <p>Пока нет истории расходов. Доступен только финансовый отчёт.</p>
+                      <Button
+                        variant="primary"
+                        disabled={downloadsDisabled}
+                        onClick={() => void download("ai-review", requestAiReview)}
+                      >
+                        Скачать финансы (JSON)
+                      </Button>
+                      {downloadNotice("ai-review")}
+                    </>
+                  ) : period.months > 0 ? (
+                    <>
+                      <p>Нет отчётного месяца. Доступны только расходы.</p>
+                      <Button
+                        variant="primary"
+                        disabled={downloadsDisabled}
+                        onClick={() => void download("ai-spending", downloadAiSpendingReviewJson)}
+                      >
+                        Скачать расходы (JSON)
+                      </Button>
+                      {downloadNotice("ai-spending")}
+                    </>
+                  ) : (
+                    <p>Пока нет отчётного месяца и истории расходов.</p>
+                  )}
+                </>
+              )}
             </article>
 
             <article className={styles.card} data-testid="month-exports">
@@ -909,39 +887,8 @@ export default function UiV2DataFilesPage() {
           </div>
 
           <details className={styles.technicalDisclosure}>
-            <summary>Технические выгрузки</summary>
+            <summary>Импорт MyBroker и справочник облигаций</summary>
             <div className={styles.technicalContent}>
-              <section className={styles.technicalCard}>
-                <p className={styles.kicker}>Дополнительный технический раздел</p>
-                <h3>Пакет для AI-анализа</h3>
-                <p>
-                  Полная доступная история и коды причин для проверки AI-контракта. Это локальный
-                  файл; перед ручной передачей проверь его состав.
-                </p>
-                <div className={styles.buttonRow}>
-                  <Button
-                    variant="primary"
-                    disabled={downloadsDisabled}
-                    onClick={() => void download("bundle-json", downloadAiAnalysisBundleJson)}
-                  >
-                    {downloadKind === "bundle-json"
-                      ? "Готовим JSON…"
-                      : "Скачать пакет анализа (JSON)"}
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    disabled={downloadsDisabled}
-                    onClick={() =>
-                      void download("bundle-markdown", downloadAiAnalysisBundleMarkdown)
-                    }
-                  >
-                    {downloadKind === "bundle-markdown"
-                      ? "Готовим Markdown…"
-                      : "Скачать Markdown-компаньон"}
-                  </Button>
-                </div>
-                {downloadNotice("bundle-markdown", "bundle-json")}
-              </section>
               <MyBrokerImportPanel />
             </div>
           </details>

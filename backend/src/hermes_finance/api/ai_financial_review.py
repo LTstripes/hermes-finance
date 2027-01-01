@@ -19,7 +19,7 @@ from hermes_finance.services.ai_financial_review import (
     assemble_ai_financial_review,
     canonical_json,
 )
-from hermes_finance.services.ai_review_pair import NoSpendingHistory, assemble_review_pair
+from hermes_finance.services.ai_review_pair import NoSpendingHistory, PairMode, assemble_review_pair
 from hermes_finance.services.benchmark import ExportInput
 from hermes_finance.services.bond_ratings import DropThreshold
 from hermes_finance.services.monthly_summary import DEFAULT_FORECAST_VERSION
@@ -82,63 +82,36 @@ def download_with_comparison(
 @router.get("/ai-reviews/zip")
 def download_review_pair(
     request: Request,
-    include_purchases: bool = Query(default=False),
-    detailed_reference: bool = Query(default=False),
-    overview: bool = Query(default=False),
+    mode: PairMode,
     drop_threshold_percent: DropThreshold = None,
     session: Session = Depends(session_for_request),
 ) -> Response:
-    return _pair_response(
-        request,
-        session,
-        include_purchases,
-        None,
-        detailed_reference,
-        overview,
-        drop_threshold_percent,
-    )
+    return _pair_response(request, session, mode, None, drop_threshold_percent)
 
 
 @router.post("/ai-reviews/zip")
 def download_comparison_pair(
     request: Request,
+    mode: PairMode,
     selection: ExportInput,
-    include_purchases: bool = Query(default=False),
-    detailed_reference: bool = Query(default=False),
-    overview: bool = Query(default=False),
     drop_threshold_percent: DropThreshold = None,
     session: Session = Depends(session_for_request),
 ) -> Response:
-    return _pair_response(
-        request,
-        session,
-        include_purchases,
-        selection,
-        detailed_reference,
-        overview,
-        drop_threshold_percent,
-    )
+    return _pair_response(request, session, mode, selection, drop_threshold_percent)
 
 
-def _pair_response(
-    request,
-    session,
-    include_purchases,
-    selection,
-    detailed_reference,
-    overview,
-    drop_threshold_percent,
-):
+def _pair_response(request, session, mode, selection, drop_threshold_percent):
+    params = request.query_params
+    if len(params.getlist("mode")) != 1 or set(params) - {"mode", "drop_threshold_percent"}:
+        raise HTTPException(422, "Choose one ZIP mode and omit retired flags")
     try:
         filename, content = assemble_review_pair(
             session,
             prices=_prices(request),
-            overview=overview,
-            card_rights=_dividend_terms(request) if overview or include_purchases else (),
+            mode=mode,
+            card_rights=_dividend_terms(request),
             evaluated_on=moscow_today(request),
-            include_purchases=include_purchases,
             benchmark_selection=selection,
-            detailed_reference=detailed_reference,
             drop_threshold_percent=drop_threshold_percent,
         )
     except StaleComparison:

@@ -26,20 +26,6 @@ export function downloadJsonReport(monthId: number, signal?: AbortSignal): Promi
   });
 }
 
-export function downloadAiAnalysisBundleJson(signal?: AbortSignal): Promise<ApiDownload> {
-  return apiDownload("/api/export/ai-analysis-bundle", {
-    method: "POST",
-    signal,
-  });
-}
-
-export function downloadAiAnalysisBundleMarkdown(signal?: AbortSignal): Promise<ApiDownload> {
-  return apiDownload("/api/export/ai-analysis-bundle/markdown", {
-    method: "POST",
-    signal,
-  });
-}
-
 export function downloadAiFinancialReviewJson(
   includePurchases = false,
   signal?: AbortSignal,
@@ -59,16 +45,11 @@ export function downloadAiFinancialReviewJson(
 }
 
 export function downloadAiReviewsZip(
-  includePurchases = false,
+  mode: "overview" | "full",
   signal?: AbortSignal,
   comparison?: BenchmarkExport,
-  detailedReference = false,
-  overview = false,
 ): Promise<ApiDownload> {
-  const params = new URLSearchParams();
-  if (overview) params.set("overview", "true");
-  if (includePurchases && !overview) params.set("include_purchases", "true");
-  if (detailedReference && !overview) params.set("detailed_reference", "true");
+  const params = new URLSearchParams({ mode });
   addThreshold(params);
   const query = params.size ? `?${params}` : "";
   return apiDownload(`/api/export/ai-reviews/zip${query}`, {

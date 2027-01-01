@@ -33,7 +33,7 @@ from hermes_finance.services.reporting_months import create_reporting_month
 
 
 def _pairs(client):
-    for query in ("include_purchases=true&detailed_reference=true", "overview=true"):
+    for query in ("mode=full", "mode=overview"):
         yield _read_zip(client.get("/api/export/ai-reviews/zip?" + query))
 
 

@@ -149,7 +149,7 @@ def test_pdf_pair_binds_two_accounts_and_preserves_financial_values(statement_pa
         assert two["early_rating_check"] is False
         with db.session_factory() as session:
             assert review(session, PREVIOUS, DAY) == original
-        for options in ({"overview": True}, {"include_purchases": True}):
+        for options in ({"mode": "overview"}, {"mode": "full"}):
             report, _ = _read_zip(
                 client.get(
                     "/api/export/ai-reviews/zip", params=options | {"drop_threshold_percent": 15}

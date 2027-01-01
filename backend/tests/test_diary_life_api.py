@@ -1228,7 +1228,7 @@ def test_legacy_linked_bank_mortgage_uses_paid_amount_once_across_report_and_his
             assert chart["items"][0]["total_kopecks"] == 12304
             dashboard = get(client, f"/api/months/{mid}/dashboard")
             assert dashboard["kpis"]["mandatory_expenses"]["amount"] == "123.04"
-            first, second = _read_zip(client.get("/api/export/ai-reviews/zip"))
+            first, second = _read_zip(client.get("/api/export/ai-reviews/zip?mode=full"))
             assert first["pair_scope"]["comparable_months"] == [MONTH]
             (point,) = first["sections"]["historical_dynamics"]["data"]["history"]
             assert point["mandatory_expenses"]["value"]["amount"] == "123.04"

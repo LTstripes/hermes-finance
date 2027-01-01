@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hermes-finance.local/schema/ai-financial-review/3.33.0/schema.json",
+  "$ref": "https://hermes-finance.local/schema/ai-financial-review/3.32-33.common/schema.json",
+  "properties": {
+    "schema_version": {
+      "const": "3.33.0"
+    },
+    "$schema": {
+      "const": "https://hermes-finance.local/schema/ai-financial-review/3.33.0/schema.json"
+    }
+  }
+}

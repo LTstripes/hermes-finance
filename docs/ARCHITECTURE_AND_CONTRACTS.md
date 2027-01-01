@@ -15946,12 +15946,8 @@ API, persist an AI interpretation, or change financial data while generating it.
 
 This contract does not introduce a financial model. The exporter calls existing
 backend services and maps their results; it does not reproduce formulas.
-The two UI buttons use `POST /api/export/ai-analysis-bundle` (JSON) and
-`POST /api/export/ai-analysis-bundle/markdown` (Markdown), both format `1.5.0`.
-The `/api/export/ai-analysis-bundle/json` alias is removed. The `media` query
-selector is removed and returns `422` on either retained endpoint, with guidance
-to choose the endpoint instead; it never silently selects a different format.
-`forecast_version` and `generated_at` retain their existing validation.
+The standalone bundle JSON and Markdown routes are retired. The internal
+projection supplies the financial report, including income_summary.
 By the Owner decision of 2026-11-08, Finance UI is the sole AI-export API consumer;
 there are no external clients or scripts requiring these compatibility routes.
 
@@ -16258,15 +16254,14 @@ An empty history returns 404 with `no_spending_history`.
   already reduce these amounts. Confirmed links count once. Adding the
   financial review’s budget to these amounts would double-count expenses.
 - Standard category labels are retained. Personal categories receive file-local aliases.
-  The separate download includes large purchases. Only a standard or full pair contains the contribution ledger. Both modes omit
+  The separate download includes large purchases. Only a full pair contains the contribution ledger. Both modes omit
   counterparties, notes, account details, source files and internal identifiers.
 
 ### Paired financial and spending reviews
 
-For `GET /api/export/ai-reviews/zip`, the default pair (`mode=standard`)
-keeps spending lines with no purchase lots. `include_purchases=true` selects
-`full`. The explicit `overview=true` option takes precedence over purchase
-and reference options. It selects `overview`, reducing the same validated
+Both GET and POST on /api/export/ai-reviews/zip require a single mode.
+Full includes purchase lots, ledger and dated reference evidence. Overview
+reduces the same validated
 snapshot to headline sections, amounts, coverage, limits and large purchases.
 It omits free-form snapshot notes, the expense ledger, trade and lot details,
 full return records and the detailed catalogue. In the overview,

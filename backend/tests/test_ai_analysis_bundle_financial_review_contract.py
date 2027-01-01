@@ -137,12 +137,12 @@ def _at(document: dict[str, Any], path: tuple[str, ...]) -> dict[str, Any]:
 
 
 def test_every_v3_download_selects_its_original_schema():
-    for minor in range(32):
+    for minor in range(34):
         version = f"3.{minor}.0"
         assert _schema(version)["properties"]["schema_version"] == {"const": version}
 
 
-@pytest.mark.parametrize("version", ["3.28.0", "3.29.0", "3.30.0", "3.31.0"])
+@pytest.mark.parametrize("version", ["3.28.0", "3.29.0", "3.30.0", "3.31.0", "3.32.0", "3.33.0"])
 def test_statement_calendar_exact_twrr_is_nullable_and_strict(version):
     row = _schema(version)["$defs"]["statement_period_row"]
     assert "exact_twrr" in row["required"]

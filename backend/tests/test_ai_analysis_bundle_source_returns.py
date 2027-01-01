@@ -90,7 +90,7 @@ def test_review_pair_shares_source_inputs_without_changing_either_download(datab
 
         def download(overview):
             _, data = pair.assemble_review_pair(
-                session, evaluated_on=stamp.date(), overview=overview, include_purchases=True
+                session, evaluated_on=stamp.date(), mode="overview" if overview else "full"
             )
             assert _SOURCE_SCOPE_READS not in session.info
             with ZipFile(BytesIO(data)) as z:
@@ -138,7 +138,7 @@ def test_current_clean_returns_match_ordinary_overview_and_card(database, monkey
         overview["annual_return"] = read_annual_return(session, overview["source_accounts"])
         isin = clean["accounts"][0]["instruments"][0]["isin"]
         card = returns_overall.read_clean_instrument_card(session, isin)
-    assert report["schema_version"] == "3.30.0"
+    assert report["schema_version"] == "3.32.0"
     assert report["sections"]["capital_flow_twrr"] == {
         "status": "unavailable",
         "reason_codes": ["performance_window_reporting_month_not_closed"],
@@ -540,7 +540,7 @@ def test_current_fifo_export_matches_card(database):
         assert compact.status_code == 200, compact.text
     assert response.status_code == 200, response.text
     report = response.json()
-    assert report["schema_version"] == "3.30.0"
+    assert report["schema_version"] == "3.32.0"
     data = report["sections"]["clean_returns"]["data"]
     assert data["purchase_method"] == "fifo_clean_price_and_sales_without_payouts_v1"
     account = data["accounts"][0]
@@ -574,9 +574,11 @@ def test_current_fifo_export_matches_card(database):
     validate_ai_financial_review(compact_payload)
     validate_ai_financial_review(report)
     # The previous schema rejects totals, but still validates the saved price-only format.
-    saved = response.json()
+    from test_ai_analysis_bundle_export import as_saved_review
+
+    saved = as_saved_review(response.json())
     del saved["tax_year_review"]
-    saved["$schema"] = saved["$schema"].replace("3.30.0", "3.24.0")
+    saved["$schema"] = saved["$schema"].replace("3.32.0", "3.24.0")
     saved["schema_version"] = "3.24.0"
     with pytest.raises(AiFinancialReviewValidationError):
         validate_ai_financial_review(saved)
@@ -655,7 +657,7 @@ def test_pair_purchase_results_follow_current_rights_and_batch_two_issues(databa
             }
             return [dict(zip(output["columns"], row, strict=True)) for row in output["rows"]]
 
-        missing, _ = _read_zip(client.get(url + "overview=true"))
+        missing, _ = _read_zip(client.get(url + "mode=overview"))
         stock, bond = table(missing)
         assert stock["reason"] == "rights" and stock["payout_rub"] is None
         assert stock["result_rub"] is stock["return_percent"] is None
@@ -671,8 +673,8 @@ def test_pair_purchase_results_follow_current_rights_and_batch_two_issues(databa
         monkeypatch.setattr(
             purchase_rights, "_cash_rows", lambda *a, **kw: pytest.fail("per-ISIN read")
         )
-        full, _ = _read_zip(client.get(url + "include_purchases=true"))
-        brief, _ = _read_zip(client.get(url + "overview=true"))
+        full, _ = _read_zip(client.get(url + "mode=full"))
+        brief, _ = _read_zip(client.get(url + "mode=overview"))
         assert sum(bool(c.kwargs.get("whole_history")) for c in cash.call_args_list) == 2
         (account,) = full["sections"]["clean_returns"]["data"]["accounts"]
         for card, item in zip(cards, account["instruments"], strict=True):
@@ -2003,6 +2005,9 @@ def test_v32_preserves_saved_v3_validation(database, monkeypatch, version):
         legacy.pop("annual_return", None)
         legacy["reading_guide"].pop("annual_return", None)
     # Recreate the historic payload shape without any later sections.
+    from test_ai_analysis_bundle_export import as_saved_review
+
+    report = as_saved_review(report)
     del report["tax_year_review"]
     for point in report["sections"]["historical_dynamics"]["data"]["history"]:
         for key in (

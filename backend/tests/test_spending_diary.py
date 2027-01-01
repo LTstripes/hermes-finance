@@ -2729,7 +2729,7 @@ def test_sber_partial_to_verified_ledger_preserves_manual_and_loan_and_closed_re
         session.commit()
         before = session.get(MonthDiaryExpense, month.id).receipt_json
         session.commit()
-        for query in ("?include_purchases=true", "?overview=true"):
+        for query in ("?mode=full", "?mode=overview"):
             finance, spending = _read_zip(client.get("/api/export/ai-reviews/zip" + query))
             row = spending["months"][0]
             assert row["total"] == "77.40" and not row["statement_coverage"][0]["full"]

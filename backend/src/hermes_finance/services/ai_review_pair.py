@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from decimal import Decimal
 from io import BytesIO
+from typing import Literal
 from uuid import UUID, uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -22,6 +23,8 @@ from hermes_finance.services.benchmark import ExportInput
 from hermes_finance.services.bond_ratings import DropThreshold
 from hermes_finance.services.source_monthly_returns import source_read_snapshot
 from hermes_finance.services.statement_closes import ClosePrices
+
+PairMode = Literal["overview", "full"]
 
 
 class NoSpendingHistory(LookupError):
@@ -84,7 +87,7 @@ def _common_months(financial: dict, spending: dict) -> list[str]:
     )
 
 
-def _pair_guide(context: dict, *, include_purchases: bool) -> str:
+def _pair_guide(context: dict) -> str:
     # Only aggregate scope and the requested mode belong in this prose.
     # Dates, exceptions and free text stay in their typed records.
     count = len(context["comparable_months"])
@@ -93,11 +96,7 @@ def _pair_guide(context: dict, *, include_purchases: bool) -> str:
         if count
         else "Сопоставимых месяцев нет. Анализируйте отчёты раздельно."
     )
-    purchases = (
-        "Запрошена история покупок. Сверьте партии с исполнениями по счёту и бумаге."
-        if include_purchases
-        else "История партий не запрошена. Отсутствие списка покупок не означает нулевых покупок."
-    )
+    purchases = "Запрошена история покупок. Сверьте партии с исполнениями по счёту и бумаге."
     if context["mode"] == "overview":
         purchases = (
             "Краткая пара. Сравните покупки в purchase_results, итоги позиций в position_results. "
@@ -125,15 +124,14 @@ def assemble_review_pair(
     *,
     evaluated_on: date,
     prices: ClosePrices | None = None,
-    include_purchases: bool = False,
+    mode: PairMode,
     card_rights: tuple = (),
-    detailed_reference: bool = False,
     benchmark_selection: ExportInput | None = None,
-    overview: bool = False,
     drop_threshold_percent: DropThreshold = None,
 ) -> tuple[str, bytes]:
-    if overview:
-        detailed_reference = False
+    if mode not in ("overview", "full"):
+        raise ValueError("Choose overview or full")
+    overview = mode == "overview"
     inputs = ReviewInputs(session)
     # Bundle, instrument results and reconciliation read the same source views.
     # Share their prepared inputs, retaining each projection's own period and flags.
@@ -143,9 +141,9 @@ def assemble_review_pair(
             prices=prices,
             _inputs=inputs,
             evaluated_on=evaluated_on,
-            include_purchases=overview or include_purchases,
+            include_purchases=True,
             card_rights=card_rights,
-            detailed_reference=detailed_reference,
+            detailed_reference=not overview,
             benchmark_selection=benchmark_selection,
             drop_threshold_percent=drop_threshold_percent,
         )
@@ -159,13 +157,12 @@ def assemble_review_pair(
         raise NoSpendingHistory
     token = str(uuid4())
     financial["export_pair_id"] = spending["export_pair_id"] = token
-    mode = "overview" if overview else "full" if include_purchases else "standard"
     context = {
         "mode": mode,
         **_boundaries(financial, spending),
         "comparable_months": _common_months(financial, spending),
     }
-    context["guide"] = _pair_guide(context, include_purchases=include_purchases)
+    context["guide"] = _pair_guide(context)
     financial["pair_scope"] = spending["pair_scope"] = context
     if overview:
         from hermes_finance.services.ai_review_overview import reduce_pair

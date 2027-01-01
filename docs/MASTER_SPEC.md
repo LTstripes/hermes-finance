@@ -1720,21 +1720,16 @@ initially and omits supported-status badges while retaining material limitations
 
 Scenario Lab freezes its base and supports only the accepted single-shock families and explicit applicability evidence. Currency tags alone do not authorize FX translation; issuer exposure cannot be guessed from names. Account WHAT-IF uses finite named assumptions under C7. Instrument WHAT-IF is the supported fixed-holding stock scenario; editing prose does not enable bonds or changing-quantity total return.
 
-The files page offers two independent AI downloads. The financial review keeps
-the short budget of its reporting period. The separate [spending review](ARCHITECTURE_AND_CONTRACTS.md#c10-ai-spending-review)
-summarizes the entire spending history by month, type and category, including
-refunds, coverage and unresolved items. It works without a closed investment
-report. Check custom category names before sharing. Neither download sends
-data to an AI service. The page shows the effective financial snapshot date and
-the range and number of recorded spending months. It signals different ending
-months without changing either download.
-
-«Краткая пара» и «Полная пара» сохраняют ZIP с финансовым обзором и расходами за одно чтение.
+В разделе «Экспорт и копии» выбери «Ежемесячный анализ» или «Подробная сверка».
+Оба варианта создают ZIP с финансами и расходами за одно чтение. Над кнопками
+видны дата снимка и период расходов. Если доступна только одна часть, можно
+скачать её JSON отдельно. При ошибке чтения повтори проверку. Сравнение с индексом
+и порог проверки облигаций действуют для обеих пар.
 Краткая пара содержит основные показатели, структуру портфеля, сверку потоков,
 обзор облигаций, крупные траты и ограничения. Для каждой покупки бумаги даётся
 строка сравнения по счёту и выпуску. Доступны результат по цене, выплаты,
 комиссии и итог за срок владения. Полная пара добавляет детализацию по
-операциям и бумагам, включая историю партий без дополнительной настройки.
+операциям и бумагам, включая историю партий и справочник с датами проверки полей.
 В обеих парах неизвестные показатели остаются пустыми с причиной. Результат
 покупок раскрывает состав результата бумаги, повторно его не прибавляют.
 Скачивание не передаёт данные модели. Каждый архив используют отдельно.
@@ -1854,10 +1849,9 @@ cost basis stays unknown, while an explicit zero stays zero.
 
 By the Owner decision of 2026-11-08, Finance UI is the sole API consumer; external
 clients and scripts do not use these AI exports. Older financial-review generation
-and its unsuffixed GET are retired. The technical AI Analysis Bundle retains only
-its JSON and Markdown `1.5.0` buttons, using `POST /api/export/ai-analysis-bundle`
-and `POST /api/export/ai-analysis-bundle/markdown`. Its `/json` alias and query
-format selector are retired. Retired selectors return an explicit 4xx error.
+and its unsuffixed GET are retired. AI Analysis Bundle serves as an internal data source.
+Its annual, trailing twelve-month and all-history income summaries are available
+under income_summary in both financial reviews. No separate download is offered.
 Schemas and v2 reference expansion remain available to read and validate already
 saved files; historical file compatibility does not enable old-format generation.
 

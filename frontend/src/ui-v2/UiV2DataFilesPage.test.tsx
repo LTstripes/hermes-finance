@@ -55,7 +55,9 @@ function downloadResponse(filename: string): Response {
   });
 }
 
+const emptyDiary = () => jsonResponse({ first: null, last: null, months: 0 });
 function setup({
+  spendingPeriod,
   months = uiV2Months,
   listedBackups = backups,
   pendingBackup,
@@ -68,6 +70,7 @@ function setup({
   comparisonPost,
   path = "/v2/data/files",
 }: {
+  spendingPeriod?: () => Response;
   months?: typeof uiV2Months;
   listedBackups?: BackupMetadata[];
   pendingBackup?: Promise<Response>;
@@ -95,7 +98,7 @@ function setup({
 
     if (method === "GET" && url.pathname === "/api/months") return jsonResponse(months);
     if (method === "GET" && url.pathname === "/api/export/ai-spending-review/period")
-      return jsonResponse({ first: "2031-01", last: "2031-08", months: 7 });
+      return spendingPeriod?.() ?? jsonResponse({ first: "2031-01", last: "2031-08", months: 7 });
     if (method === "GET" && url.pathname === "/api/backups") {
       return jsonResponse(listedBackups);
     }
@@ -127,7 +130,10 @@ function setup({
         `${suffix === "md" ? "finance_report" : "finance_data"}_2031-08.${suffix}`,
       );
     }
-    if (method === "POST" && url.pathname === "/api/export/ai-financial-review/json")
+    if (
+      method === "POST" &&
+      ["/api/export/ai-financial-review/json", "/api/export/ai-reviews/zip"].includes(url.pathname)
+    )
       return (
         comparisonPost?.() ??
         jsonResponse(
@@ -140,11 +146,6 @@ function setup({
     }
     if (method === "GET" && url.pathname === "/api/export/ai-financial-review/json") {
       return downloadResponse("hermes-ai-financial-review.json");
-    }
-    if (method === "POST" && /\/api\/export\/ai-analysis-bundle(\/markdown)?$/.test(url.pathname)) {
-      return downloadResponse(
-        `hermes-ai-analysis-bundle.${url.pathname.endsWith("/markdown") ? "md" : "json"}`,
-      );
     }
     throw new Error(`Unexpected request: ${method} ${url.pathname}`);
   });
@@ -178,43 +179,17 @@ async function openRestore(user: ReturnType<typeof userEvent.setup>, name: strin
 }
 
 describe("UI v2 Data files", () => {
-  it.each([
-    ["Скачать пакет анализа (JSON)", "/api/export/ai-analysis-bundle", "json"],
-    ["Скачать Markdown-компаньон", "/api/export/ai-analysis-bundle/markdown", "md"],
-  ])("downloads technical bundle with POST: %s", async (label, path, extension) => {
+  it("keeps MyBroker and the reference book, with no standalone bundles or history switches", async () => {
     const user = userEvent.setup();
-    const anchorClick = vi
-      .spyOn(HTMLAnchorElement.prototype, "click")
-      .mockImplementation(() => undefined);
-    vi.stubGlobal("URL", {
-      ...NativeURL,
-      createObjectURL: vi.fn(() => "blob:bundle"),
-      revokeObjectURL: vi.fn(),
-    });
-    const { calls, mount } = setup();
-    mount();
-    await user.click(await screen.findByText("Технические выгрузки"));
-    await user.click(screen.getByRole("button", { name: label }));
-    await waitFor(() => expect(anchorClick).toHaveBeenCalledTimes(1));
-    expect(calls.filter((call) => call.path.includes("ai-analysis-bundle"))).toEqual([
-      { method: "POST", path, body: undefined },
-    ]);
-    expect(anchorClick.mock.instances[0]).toHaveAttribute(
-      "download",
-      `hermes-ai-analysis-bundle.${extension}`,
-    );
-  });
-
-  it("keeps the technical bundle available without a standalone portfolio package", async () => {
-    const user = userEvent.setup();
-    const { mount } = setup();
-    mount();
-    await user.click(await screen.findByText("Технические выгрузки"));
-    expect(screen.getByRole("button", { name: "Скачать пакет анализа (JSON)" })).toBeVisible();
+    setup().mount();
+    await screen.findByRole("button", { name: "Ежемесячный анализ" });
+    await user.click(screen.getByText("Импорт MyBroker и справочник облигаций"));
     expect(
-      screen.queryByRole("button", { name: "Подготовить пакет для анализа" }),
-    ).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("Профиль пакета")).not.toBeInTheDocument();
+      screen.queryByRole("button", {
+        name: /пакет анализа|компаньон|Скачать расходы|Скачать финансы/,
+      }),
+    ).toBeNull();
+    expect(screen.queryByLabelText(/историю покупок|Подробный справочник/)).toBeNull();
   });
 
   it("keeps read-only exports and mutating backups in separate surfaces", async () => {
@@ -223,9 +198,9 @@ describe("UI v2 Data files", () => {
 
     expect(await screen.findByRole("heading", { name: "Экспорт и копии" })).toBeInTheDocument();
     expect(screen.getByTestId("files-exports")).toBeInTheDocument();
-    expect(await screen.findByText(/Отчёты заканчиваются в разные месяцы/)).toHaveTextContent(
-      "Январь 2031 — Август 2031 · 7 мес.",
-    );
+    expect(
+      (await screen.findByText(/Отчёты заканчиваются в разные месяцы/)).parentElement,
+    ).toHaveTextContent("Январь 2031 — Август 2031 · 7 мес.");
     expect(screen.getByText(/последний закрытый месяц/)).toHaveTextContent("31.07.2031");
     expect(screen.getByTestId("files-backups")).toBeInTheDocument();
     expect(
@@ -234,7 +209,9 @@ describe("UI v2 Data files", () => {
     expect(screen.queryByText("Изменяет данные")).not.toBeInTheDocument();
     expect(screen.queryByText("Необратимо")).not.toBeInTheDocument();
     expect(await screen.findByLabelText("Месяц отчёта")).toHaveValue("91");
-    expect(screen.getByText("Технические выгрузки").closest("details")).not.toHaveAttribute("open");
+    expect(
+      screen.getByText("Импорт MyBroker и справочник облигаций").closest("details"),
+    ).not.toHaveAttribute("open");
     expect(calls.map(({ method, path }) => `${method} ${path}`)).toEqual(
       expect.arrayContaining(["GET /api/months", "GET /api/backups"]),
     );
@@ -360,7 +337,6 @@ describe("UI v2 Data files", () => {
         const { calls, mount, fetchMock } = setup();
         const view = mount();
         expect(await screen.findByLabelText(/Включить сравнение с индексом/)).toBeChecked();
-        await user.click(screen.getByLabelText("Включить историю покупок бумаг"));
         if (reason === "removed") {
           storeSeries("");
           fireEvent(window, new StorageEvent("storage"));
@@ -369,22 +345,21 @@ describe("UI v2 Data files", () => {
         } else if (reason === "replaced") {
           storeSeries("NEW"); // The storage event may still be queued when the user clicks.
         }
-        await user.click(screen.getByRole("button", { name: "Выгрузить отчёт для AI" }));
+        await user.click(screen.getByRole("button", { name: "Подробная сверка" }));
         await waitFor(() => expect(anchor).toHaveBeenCalledTimes(1));
         if (reason !== "removed")
           expect(await screen.findByText(/Отчёт скачан без него/)).toBeInTheDocument();
         expect(screen.queryByLabelText(/Включить сравнение с индексом/)).not.toBeInTheDocument();
-        expect(screen.getByLabelText("Включить историю покупок бумаг")).toBeChecked();
-        await user.click(screen.getByRole("button", { name: "Выгрузить отчёт для AI" }));
+        await user.click(screen.getByRole("button", { name: "Подробная сверка" }));
         await waitFor(() => expect(anchor).toHaveBeenCalledTimes(2));
-        const downloads = calls.filter((c) => c.path.includes("ai-financial-review"));
+        const downloads = calls.filter((c) => c.path.includes("ai-reviews/zip"));
         expect(downloads.map((c) => c.method)).toEqual(
           reason === "server" ? ["POST", "GET", "GET"] : ["GET", "GET"],
         );
         for (const [url] of fetchMock.mock.calls.filter(([url]) =>
-          String(url).includes("ai-financial-review"),
+          String(url).includes("ai-reviews/zip"),
         ))
-          expect(String(url)).toContain("include_purchases=true");
+          expect(String(url)).toContain("mode=full");
         if (reason === "server") {
           expect(JSON.parse(downloads[0].body ?? "{}")).toEqual(selection);
           expect(savedSeries()).toBe(selection.csv);
@@ -438,9 +413,9 @@ describe("UI v2 Data files", () => {
               409,
             );
           });
-        const { calls, mount } = setup({ comparisonPost });
+        const { calls, mount } = setup({ comparisonPost, spendingPeriod: emptyDiary });
         mount();
-        const button = await screen.findByRole("button", { name: "Выгрузить отчёт для AI" });
+        const button = await screen.findByRole("button", { name: "Скачать финансы (JSON)" });
         await user.click(button);
         await waitFor(() => expect(anchor).toHaveBeenCalledTimes(1));
         expect(screen.getByLabelText(/Включить сравнение с индексом/)).toBeChecked();
@@ -458,38 +433,27 @@ describe("UI v2 Data files", () => {
     },
   );
 
-  it("downloads compact by default and includes purchases only on request", async () => {
+  it.each([true, false])(
+    "offers only an available single report or an empty state (%s)",
+    async (financial) => {
+      const { mount } = setup({ months: financial ? uiV2Months : [], spendingPeriod: emptyDiary });
+      mount();
+      await screen.findByText(
+        financial ? /Доступен только финансовый отчёт/ : /нет отчётного месяца и истории расходов/,
+      );
+      expect(screen.queryByRole("button", { name: /анализ|сверка|Скачать расходы/i })).toBeNull();
+      if (financial) expect(screen.getByRole("button", { name: /Скачать финансы/ })).toBeEnabled();
+      else expect(screen.queryByRole("button", { name: /Скачать финансы/ })).toBeNull();
+    },
+  );
+  it("retries an unreadable period without offering an incomplete download", async () => {
     const user = userEvent.setup();
-    const anchorClick = vi
-      .spyOn(HTMLAnchorElement.prototype, "click")
-      .mockImplementation(() => undefined);
-    vi.stubGlobal("URL", {
-      ...NativeURL,
-      createObjectURL: vi.fn(() => "blob:ai-review"),
-      revokeObjectURL: vi.fn(),
-    });
-    const { calls, fetchMock, mount } = setup();
-    mount();
-    await user.click(await screen.findByRole("button", { name: "Выгрузить отчёт для AI" }));
-    await waitFor(() => expect(anchorClick).toHaveBeenCalledTimes(1));
-    const request = fetchMock.mock.calls.find(([url]) =>
-      String(url).includes("ai-financial-review"),
-    );
-    expect(request).toBeDefined();
-    const url = new NativeURL(String(request?.[0]), "http://localhost");
-    expect([...url.searchParams.entries()]).toEqual([]);
-
-    await user.click(screen.getByRole("checkbox", { name: "Включить историю покупок бумаг" }));
-    await user.click(screen.getByRole("button", { name: "Выгрузить отчёт для AI" }));
-    await waitFor(() => expect(anchorClick).toHaveBeenCalledTimes(2));
-    const detailed = fetchMock.mock.calls.find(([url]) =>
-      String(url).includes("include_purchases=true"),
-    );
-    expect(detailed).toBeDefined();
-    expect([...new NativeURL(String(detailed?.[0]), "http://localhost").searchParams]).toEqual([
-      ["include_purchases", "true"],
-    ]);
-    expect(calls.some(({ method }) => method !== "GET")).toBe(false);
+    const period = vi.fn(emptyDiary).mockImplementationOnce(() => jsonResponse({}, 500));
+    setup({ spendingPeriod: period }).mount();
+    await screen.findByText(/Не удалось уточнить период/);
+    expect(screen.queryByRole("button", { name: /Скачать финансы/ })).toBeNull();
+    await user.click(screen.getByText("Повторить чтение"));
+    expect(await screen.findByRole("button", { name: /Скачать финансы/ })).toBeEnabled();
   });
 
   it("downloads distinct full and overview pairs without requiring purchase settings", async () => {
@@ -505,91 +469,25 @@ describe("UI v2 Data files", () => {
     const { fetchMock, mount } = setup({});
     mount();
     localStorage.setItem("hermes.bonds.ratingCheckDrop", "5");
-    await user.click(await screen.findByRole("button", { name: "Полная пара" }));
-    expect(screen.getByText(/доходность отдельных покупок бумаг/)).toBeVisible();
-    expect(screen.getByText(/комиссии по каждой покупке бумаги/)).toBeVisible();
+    await user.click(await screen.findByRole("button", { name: "Подробная сверка" }));
+    expect(screen.getByText(/Итоги месяца, бюджет/)).toBeVisible();
+    expect(screen.getByText(/подробный справочник с датами проверки/)).toBeVisible();
     expect(await screen.findByText(/hermes-pair.zip/)).toBeInTheDocument();
     expect(anchor).toHaveBeenCalledTimes(1);
     expect(anchor.mock.instances[0]).toHaveAttribute("download", "hermes-pair.zip");
     expect(fetchMock).toHaveBeenCalledWith(
-      "/api/export/ai-reviews/zip?include_purchases=true&drop_threshold_percent=5",
+      "/api/export/ai-reviews/zip?mode=full&drop_threshold_percent=5",
       expect.objectContaining({ method: "GET" }),
     );
-    await user.click(screen.getByLabelText(/Включить историю покупок бумаг/));
-    await user.click(screen.getByLabelText(/Подробный справочник/));
     localStorage.setItem("hermes.bonds.ratingCheckDrop", "10");
-    await user.click(screen.getByRole("button", { name: "Краткая пара" }));
+    await user.click(screen.getByRole("button", { name: "Ежемесячный анализ" }));
     expect(await screen.findByText(/hermes-pair.zip/)).toBeInTheDocument();
     expect(anchor).toHaveBeenCalledTimes(2);
     expect(fetchMock).toHaveBeenCalledWith(
-      "/api/export/ai-reviews/zip?overview=true&drop_threshold_percent=10",
+      "/api/export/ai-reviews/zip?mode=overview&drop_threshold_percent=10",
       expect.objectContaining({ method: "GET" }),
     );
     localStorage.setItem("hermes.bonds.ratingCheckDrop", "");
-    await user.click(screen.getByRole("button", { name: "Выгрузить отчёт для AI" }));
-    expect(fetchMock).toHaveBeenCalledWith(
-      expect.stringContaining("drop_threshold_percent=off"),
-      expect.objectContaining({ method: "GET" }),
-    );
-  });
-
-  it("downloads all spending independently of the selected month and both financial review options", async () => {
-    const user = userEvent.setup();
-    const anchor = vi
-      .spyOn(HTMLAnchorElement.prototype, "click")
-      .mockImplementation(() => undefined);
-    vi.stubGlobal("URL", {
-      ...NativeURL,
-      createObjectURL: vi.fn(() => "blob:spending"),
-      revokeObjectURL: vi.fn(),
-    });
-    const selection = {
-      csv: "TEST",
-      revision: "first",
-      account_id: 1,
-      start: "2030-01-31",
-      end: "2031-01-31",
-    };
-    storeSeries(selection.csv);
-    selectComparison({ label: "Synthetic", selection });
-    try {
-      const { fetchMock, mount } = setup({ path: "/v2/data/files?month=12" });
-      mount();
-      const review = within(await screen.findByRole("region", { name: "Финансовый обзор" }));
-      const spending = within(screen.getByRole("region", { name: "Расходы за все годы" }));
-      await user.click(review.getByLabelText("Включить историю покупок бумаг"));
-      expect(review.getByLabelText(/Включить сравнение с индексом/)).toBeChecked();
-      expect(spending.queryByRole("checkbox")).not.toBeInTheDocument();
-      const filename = "synthetic-spending.json";
-      let resolveDownload!: (response: Response) => void;
-      fetchMock.mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            resolveDownload = resolve;
-          }),
-      );
-      await user.click(spending.getByRole("button", { name: "Скачать расходы (JSON)" }));
-      expect(fetchMock).toHaveBeenLastCalledWith(
-        "/api/export/ai-spending-review/json",
-        expect.objectContaining({ method: "GET", body: undefined }),
-      );
-      expect(spending.getByRole("button", { name: "Готовим расходы…" })).toBeDisabled();
-      expect(review.getByRole("button")).toBeDisabled();
-      await user.click(
-        screen.getByRole("button", { name: `Действия с копией ${backups[0].name}` }),
-      );
-      expect(screen.getByRole("menuitem", { name: /Восстановить резервную копию/ })).toBeDisabled();
-      resolveDownload(downloadResponse(filename));
-      expect(await spending.findByRole("status")).toHaveTextContent(filename);
-      expect(anchor).toHaveBeenCalledTimes(1);
-      expect(anchor.mock.instances[0]).toHaveAttribute("download", filename);
-      expect(review.getByRole("button")).toBeEnabled();
-      expect(review.getByLabelText("Включить историю покупок бумаг")).toBeChecked();
-      expect(review.getByLabelText(/Включить сравнение с индексом/)).toBeChecked();
-    } finally {
-      selectComparison(null);
-      storeSeries("");
-    }
   });
 
   it("distinguishes missing spending from a failed request even without reporting months", async () => {
@@ -597,7 +495,7 @@ describe("UI v2 Data files", () => {
     const { fetchMock, mount } = setup({ months: [] });
     mount();
     await screen.findByTestId("files-no-months");
-    const spending = within(screen.getByRole("region", { name: "Расходы за все годы" }));
+    const spending = within(screen.getByTestId("files-exports"));
     const button = spending.getByRole("button", { name: "Скачать расходы (JSON)" });
     fetchMock.mockResolvedValueOnce(
       jsonResponse(
@@ -631,7 +529,7 @@ describe("UI v2 Data files", () => {
     mount();
 
     expect(await screen.findByTestId("files-no-months")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Выгрузить отчёт для AI" })).toBeEnabled();
+    expect(await screen.findByRole("button", { name: "Скачать расходы (JSON)" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Создать копию" })).toBeEnabled();
     expect(screen.queryByRole("button", { name: "Скачать Markdown" })).not.toBeInTheDocument();
   });

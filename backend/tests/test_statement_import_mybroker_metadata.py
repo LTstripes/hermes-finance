@@ -1192,7 +1192,7 @@ def test_closed_funding_survives_legacy_upgrade_next_account_and_catalogue_notes
     assert close.status_code == 200, close.text
 
     def readback():
-        topups = client.post("/api/export/ai-analysis-bundle").json()["statement_top_ups"]
+        topups = client.get("/api/export/ai-financial-review/json").json()["statement_top_ups"]
         assert topups["months"][0]["accepted_event_count"] == 1
         current = client.get("/api/broker-months/funded").json()["targets"][0]
         assert current["effective"] and current["target_id"] == original

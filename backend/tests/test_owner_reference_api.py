@@ -1098,7 +1098,7 @@ def test_independent_bond_prices_match_both_pairs_without_revaluing_statements(s
         with database.session_factory() as session:
             assert review(session, PREVIOUS, DAY) == before
             assert before["twrr_percentage_points"] is None
-        for options in ({"overview": True}, {"include_purchases": True}):
+        for options in ({"mode": "overview"}, {"mode": "full"}):
             report, _ = _read_zip(client.get("/api/export/ai-reviews/zip", params=params | options))
             [record] = report["bond_review"]["records"]
             assert record["drop_threshold_percent"] == 15
@@ -1354,8 +1354,8 @@ def test_bond_signal_and_outlook_match_the_card_in_both_pairs_and_download(clien
         params = dict(drop_threshold_percent=10)
         for report in (
             client.get(single, params=params).json(),
-            _read_zip(client.get(zip_path, params=params | {"include_purchases": True}))[0],
-            _read_zip(client.get(zip_path, params=params | {"overview": True}))[0],
+            _read_zip(client.get(zip_path, params=params | {"mode": "full"}))[0],
+            _read_zip(client.get(zip_path, params=params | {"mode": "overview"}))[0],
         ):
             [row] = report["bond_review"]["records"]
             assert row["drop_threshold_percent"] == card["drop_threshold_percent"] == 10
@@ -1451,7 +1451,7 @@ def test_comparison_download_validates_signal_and_preserves_the_selected_thresho
     signal["early_rating_check"] = False
     with pytest.raises(AiFinancialReviewValidationError):
         validate_ai_financial_review(report)
-    for path in (url, "/api/export/ai-reviews/zip"):
+    for path in (url, "/api/export/ai-reviews/zip?mode=full"):
         assert (
             client.post(path, params={"drop_threshold_percent": 0}, json=request).status_code == 422
         )
@@ -1461,7 +1461,7 @@ def test_invalid_threshold_and_agency_dates_are_rejected(client):
     for path in (
         PREFIX + "/bonds",
         "/api/export/ai-financial-review/json",
-        "/api/export/ai-reviews/zip",
+        "/api/export/ai-reviews/zip?mode=full",
     ):
         for invalid in ("0", "101", "7.5", "bad", ""):
             assert client.get(path, params={"drop_threshold_percent": invalid}).status_code == 422

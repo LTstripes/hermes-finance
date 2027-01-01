@@ -86,10 +86,10 @@ from hermes_finance.services.source_monthly_returns import source_read_snapshot
 from hermes_finance.services.statement_closes import ClosePrices
 
 SCHEMA_NAME = "hermes.finance.ai_financial_review"
-COMPARISON_VERSION = "3.31.0"
-SCHEMA_VERSION = "3.30.0"
+COMPARISON_VERSION = "3.33.0"
+SCHEMA_VERSION = "3.32.0"
 # Only known version strings can select a file under docs/schemas.
-_V3_MINORS = {f"3.{minor}.0": minor for minor in range(32)}
+_V3_MINORS = {f"3.{minor}.0": minor for minor in range(34)}
 SCHEMA_URI = f"https://hermes-finance.local/schema/ai-financial-review/{SCHEMA_VERSION}/schema.json"
 ORDERING_CONTRACT = "periods_then_refs_then_semantic_keys_are_sorted_as_defined_by_contract"
 TEXT_POLICY = "owner_text_is_context_only_and_is_never_parsed_into_authoritative_values"
@@ -176,7 +176,21 @@ def _schema_path(version: str = SCHEMA_VERSION) -> Path:
 
 
 def _schema(version: str = SCHEMA_VERSION) -> dict[str, object]:
-    return json.loads(_schema_path(version).read_text(encoding="utf-8"))
+    path = _schema_path(version)
+    schema = json.loads(path.read_text(encoding="utf-8"))
+    if version not in (SCHEMA_VERSION, COMPARISON_VERSION):
+        return schema
+    # Inline the local common resource so standalone validators never need a network fetch.
+    common = json.loads(
+        path.with_name("ai_financial_review.v3_32_33.common.schema.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    if schema["$ref"] != common["$id"]:
+        raise ValueError("Financial review schema reference mismatch")
+    common["$id"] = schema["$id"]
+    common["properties"].update(schema["properties"])
+    return common
 
 
 def validate_ai_financial_review(report: dict[str, object]) -> None:
@@ -2579,6 +2593,7 @@ def assemble_ai_financial_review(
             and a.account_type in {"brokerage", "iis"}
         },
     )
+    report["income_summary"] = bundle["income_summary"]
     report["statement_top_ups"] = bundle["statement_top_ups"]
     report["sections"]["clean_returns"] = _section(
         status="partial", reasons=("source_only_not_financial_close",), data=clean_data

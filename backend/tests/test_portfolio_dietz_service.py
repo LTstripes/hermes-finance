@@ -165,8 +165,8 @@ def test_both_pairs_compare_only_identical_statement_accounts(
     with TestClient(create_app(database)) as client, _forbid_sql_writes(database.engine):
         url = "/api/export/ai-reviews/zip"
         expected = client.get("/api/returns/statement-periods", params={"end": str(END)}).json()
-        full, _ = _read_zip(client.get(url, params={"include_purchases": True}))
-        overview, _ = _read_zip(client.get(url, params={"overview": True}))
+        full, _ = _read_zip(client.get(url, params={"mode": "full"}))
+        overview, _ = _read_zip(client.get(url, params={"mode": "overview"}))
     for report in (full, overview):
         summary = report["sections"]["returns_summary"]["data"]
         calendar = summary["statement_calendar"]

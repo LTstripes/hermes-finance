@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Generator
 from datetime import date, datetime
 from decimal import Decimal
@@ -29,7 +28,6 @@ from hermes_finance.services.reporting_months import close_reporting_month, crea
 pytestmark = [pytest.mark.import_export, pytest.mark.ci_integrations]
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SCHEMA_PATH = REPO_ROOT / "docs" / "schemas" / "ai_financial_review.v3_30.schema.json"
 GENERATED_AT = "2038-06-01T12:00:00+03:00"
 LINKED_PAIR_ERROR_CODE = "linked_pair_read_model_unavailable"
 
@@ -68,7 +66,9 @@ def app_context(tmp_path: Path) -> Generator[tuple[TestClient, Database], None, 
 
 
 def _validator() -> Draft202012Validator:
-    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    from hermes_finance.services.ai_financial_review import _schema
+
+    schema = _schema()
     return Draft202012Validator(schema, format_checker=FormatChecker())
 
 
@@ -251,7 +251,7 @@ def test_linked_pairs_surface_canonical_balances_and_counting_semantics(
     payload = _report(client)
     current = payload["sections"]["current_capital"]["data"]
     linked_pairs = current["linked_pairs"]
-    assert payload["schema_version"] == "3.30.0"
+    assert payload["schema_version"] == "3.32.0"
     assert "linked_pair_read_model" in payload["provenance_summary"]["financial_sources"]
     assert len(linked_pairs) == len(specs)
     assert [item["ref"] for item in linked_pairs] == sorted(item["ref"] for item in linked_pairs)

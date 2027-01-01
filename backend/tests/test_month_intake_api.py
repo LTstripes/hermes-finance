@@ -182,8 +182,8 @@ def test_closed_unknown_income_survives_both_review_pairs_and_next_month(db):
             session.get(ReportingMonth, mid).status = "closed"
             session.commit()
         with _forbid_sql_writes(db.engine):
-            for mode in ("overview", "include_purchases"):
-                report, _ = _read_zip(client.get(f"/api/export/ai-reviews/zip?{mode}=true"))
+            for mode in ("overview", "full"):
+                report, _ = _read_zip(client.get(f"/api/export/ai-reviews/zip?mode={mode}"))
                 assert "20.01" in str(report)
         mid2 = _month(db, 2)
         client.put(

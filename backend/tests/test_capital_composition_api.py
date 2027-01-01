@@ -2110,7 +2110,7 @@ def test_gold_bridge_uses_only_attested_calendar_movements(client, case):
         with client.app.state.database.session_factory() as session:
             upload(session, md_file(month="2031-02"), month="2031-02", source="manual_md")
             session.commit()
-        for params in ({"include_purchases": True}, {"overview": True}):
+        for params in ({"mode": "full"}, {"mode": "overview"}):
             report, _ = _read_zip(client.get("/api/export/ai-reviews/zip", params=params))
             bridge = report["sections"]["monthly_capital_bridge"]["data"]
             assert (bridge["period_start"], bridge["period_end"]) == ("2031-02-01", "2031-02-28")

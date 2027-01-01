@@ -31,7 +31,7 @@ def test_review_pair_is_one_consistent_snapshot_and_two_readable_files(db):
     from hermes_finance.services.ai_review_pair import paired_months
 
     def read_pair(client):
-        response = client.get("/api/export/ai-reviews/zip?include_purchases=true")
+        response = client.get("/api/export/ai-reviews/zip?mode=full")
         assert response.status_code == 200, response.content[:200]
         assert response.headers["content-type"] == "application/zip"
         assert response.headers["cache-control"] == "no-store"
@@ -76,9 +76,7 @@ def test_review_pair_is_one_consistent_snapshot_and_two_readable_files(db):
         with _forbid_sql_writes(db.engine):
             first, expenses = read_pair(client)
             second, other_expenses = read_pair(client)
-            compact, brief = _read_zip(
-                client.get("/api/export/ai-reviews/zip?overview=true&include_purchases=true")
-            )
+            compact, brief = _read_zip(client.get("/api/export/ai-reviews/zip?mode=overview"))
         assert first["pair_scope"]["mode"] == "full"
         assert compact["pair_scope"]["mode"] == "overview"
         for report in (first, compact):
@@ -239,10 +237,10 @@ def test_pair_reads_each_month_once_without_expanding_the_diary_or_building_omit
     with TestClient(create_app(db)) as client, _forbid_sql_writes(db.engine):
         event.listen(db.engine, "before_cursor_execute", record)
         try:
-            for mode in ("overview", "include_purchases"):
+            for mode in ("overview", "full"):
                 reads.clear()
                 ledger.reset_mock()
-                _, spending = _read_zip(client.get(f"/api/export/ai-reviews/zip?{mode}=true"))
+                _, spending = _read_zip(client.get(f"/api/export/ai-reviews/zip?mode={mode}"))
                 assert [row["month"] for row in spending["months"]] == [MONTH, later]
                 assert reads == {"2030-09": 1, MONTH: 1, later: 1, "positions": 1, "deposits": 1}
                 assert ledger.call_count == (0 if mode == "overview" else 2)
@@ -619,12 +617,11 @@ def _read_zip(response):
     with ZipFile(BytesIO(response.content)) as bundle:
         financial, spending = [json.loads(bundle.read(name)) for name in bundle.namelist()]
     schemas = Path(__file__).resolve().parents[2] / "docs" / "schemas"
-    for data, schema in (
-        (financial, "ai_financial_review.v3_30"),
-        (spending, "ai_spending_review.v1_4"),
-    ):
-        spec = json.loads((schemas / (schema + ".schema.json")).read_text(encoding="utf-8"))
-        Draft202012Validator(spec, format_checker=FormatChecker()).validate(data)
+    from hermes_finance.services.ai_financial_review import validate_ai_financial_review
+
+    validate_ai_financial_review(financial)
+    spec = json.loads((schemas / "ai_spending_review.v1_4.schema.json").read_text(encoding="utf-8"))
+    Draft202012Validator(spec, format_checker=FormatChecker()).validate(spending)
     return financial, spending
 
 
@@ -696,8 +693,8 @@ def test_pair_preserves_annual_tax_checks_with_local_refs_only(db, monkeypatch):
 
         monkeypatch.setattr(tax_year_review, "export_rows", rows)
         with _forbid_sql_writes(db.engine):
-            full, _ = _read_zip(client.get("/api/export/ai-reviews/zip?include_purchases=true"))
-            brief, _ = _read_zip(client.get("/api/export/ai-reviews/zip?overview=true"))
+            full, _ = _read_zip(client.get("/api/export/ai-reviews/zip?mode=full"))
+            brief, _ = _read_zip(client.get("/api/export/ai-reviews/zip?mode=overview"))
 
     data = full["tax_year_review"]
     assert data == brief["tax_year_review"]
@@ -808,8 +805,8 @@ def test_pair_calendar_uses_portfolio_scopes_and_local_prices(db, monkeypatch, t
 
         monkeypatch.setattr(ai_review_calendar, "read_calendar", calendar_with_exact)
         with _forbid_sql_writes(db.engine):
-            full, _ = _read_zip(client.get("/api/export/ai-reviews/zip?include_purchases=true"))
-            brief, _ = _read_zip(client.get("/api/export/ai-reviews/zip?overview=true"))
+            full, _ = _read_zip(client.get("/api/export/ai-reviews/zip?mode=full"))
+            brief, _ = _read_zip(client.get("/api/export/ai-reviews/zip?mode=overview"))
 
     summary = full["sections"]["returns_summary"]["data"]
     calendar = summary["statement_calendar"]
@@ -837,7 +834,7 @@ def test_pair_calendar_uses_portfolio_scopes_and_local_prices(db, monkeypatch, t
     with pytest.raises(AiFinancialReviewValidationError):
         validate_ai_financial_review(
             full
-            | {"schema_version": "3.28.0", "$schema": full["$schema"].replace("3.30.0", "3.28.0")}
+            | {"schema_version": "3.28.0", "$schema": full["$schema"].replace("3.32.0", "3.28.0")}
         )
     assert a["rows"][0]["exact_twrr"] == {"basis": "statement_no_external_flows", "value": "0"}
     assert a["rows"][0]["daily_twrr"]["value"] == "0.012346"
@@ -887,7 +884,7 @@ def test_pair_interleaved_write_and_failed_second_assembly(db, monkeypatch):
             writer.commit()
         return original(session, **kwargs)
 
-    path = "/api/export/ai-reviews/zip"
+    path = "/api/export/ai-reviews/zip?mode=full"
     with TestClient(create_app(db), raise_server_exceptions=False) as client:
         monkeypatch.setattr(pair, "assemble_ai_spending_review", interleaved)
         first, second = _read_zip(client.get(path))
@@ -976,16 +973,14 @@ def test_pair_approved_sber_split_payments_and_manual_expense_match_month_and_le
         mid = month.id
 
     with TestClient(create_app(db)) as client:
-        first, second = _read_zip(client.get("/api/export/ai-reviews/zip"))
+        first, second = _read_zip(client.get("/api/export/ai-reviews/zip?mode=full"))
         assert first["pair_scope"]["comparable_months"] == [period]
         guide = second["pair_scope"]["guide"]
         assert "Сопоставимых месяцев по двум файлам — 1." in guide
-        assert "История партий не запрошена" in guide
+        assert "Запрошена история покупок" in guide
         assert "Остаток сверки" in guide and "1000.00" not in guide
         with _forbid_sql_writes(db.engine):
-            full, full_diary = _read_zip(
-                client.get("/api/export/ai-reviews/zip?detailed_reference=true")
-            )
+            full, full_diary = _read_zip(client.get("/api/export/ai-reviews/zip?mode=full"))
         assert full_diary["pair_scope"] == full["pair_scope"] == second["pair_scope"]
         assert full["reading_notes"]["detail"] == "full"
         assert full["reading_notes"]["guide"] == first["reading_notes"]["guide"]
@@ -1114,7 +1109,7 @@ def test_payroll_read_matches_both_reports_and_planner_even_when_the_bank_agrees
         planner = client.get(f"/api/tax-iis-planner?reporting_month_id={mid}").json()
         assert planner["salary_tax"]["taxable_gross_ytd"]["amount"] == data["gross"]["amount"]
         assert data["gross"]["amount"] == "1050.00"
-        financial, spending = _read_zip(client.get("/api/export/ai-reviews/zip"))
+        financial, spending = _read_zip(client.get("/api/export/ai-reviews/zip?mode=full"))
         (point,) = financial["sections"]["historical_dynamics"]["data"]["history"]
         for field in ("payroll_check", "salary_net_basis"):
             assert point[field] == data[field]
@@ -1196,7 +1191,7 @@ def test_monthly_income_details_distinguish_inclusion_posting_and_cashback_candi
         )
         session.commit()
     with TestClient(create_app(db)) as client, _forbid_sql_writes(db.engine):
-        first, diary = _read_zip(client.get("/api/export/ai-reviews/zip"))
+        first, diary = _read_zip(client.get("/api/export/ai-reviews/zip?mode=full"))
         facts = first["expense_reconciliation"]["months"][0]["analysis"]["financial"]
         (point,) = first["sections"]["historical_dynamics"]["data"]["history"]
         assert point["expense_basis"] == "manual"
